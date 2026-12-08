@@ -152,7 +152,7 @@ class DiscordButtonsTest(unittest.TestCase):
         from nekodeals.notifiers.discord import DiscordWebhook as D
         row = D.button_row({"url": "https://store.steampowered.com/app/620/", "store": "steam",
                             "steam_appid": 620, "price_final": 0, "title": "Portal 2"}, many=False)
-        self.assertEqual([b["label"] for b in row["components"]], ["領取", "價格紀錄"])
+        self.assertEqual([b["label"] for b in row["components"]], ["免費領取", "價格紀錄"])
         self.assertIsNone(D.button_row({"url": "steam://run/1", "store": "epic"}, many=True))
         sent = []
 
@@ -163,6 +163,26 @@ class DiscordButtonsTest(unittest.TestCase):
         self.assertEqual([len(b["embeds"]) for _, b in sent], [5, 2])
         self.assertTrue(sent[0][0].endswith("?with_components=true"))
         self.assertEqual(len(sent[0][1]["components"]), 5)
+
+
+class DownloadButtonTest(unittest.TestCase):
+    def test_only_when_url_set(self):
+        from unittest import mock
+        from nekodeals.notifiers import discord as dm
+        sent = []
+
+        class H:
+            def post_json(self, url, body): sent.append(body)
+        n = dm.DiscordWebhook("d", {"type": "discord_webhook", "url": "https://discord.com/api/webhooks/1/x"}, H(), None)
+        items = [{"title": str(i), "store": "epic", "url": f"https://e/{i}"} for i in range(5)]
+        n.send("r", items)
+        self.assertNotIn("下載 NekoDeals", str(sent))
+        sent.clear()
+        with mock.patch.object(dm, "DOWNLOAD_URL", "https://github.com/x/y/releases/latest"):
+            n.send("r", items)
+        self.assertEqual([len(b["embeds"]) for b in sent], [4, 1])
+        self.assertNotIn("下載 NekoDeals", str(sent[0]))
+        self.assertEqual(sent[1]["components"][-1]["components"][0]["label"], "下載 NekoDeals")
 
 
 class EpicDecimalsTest(unittest.TestCase):

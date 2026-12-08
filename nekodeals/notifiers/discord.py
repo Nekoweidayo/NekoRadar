@@ -5,6 +5,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+from .. import DOWNLOAD_URL
 from ..models import format_price
 from ..registry import notifier
 from . import Notifier, PartialSend
@@ -45,10 +46,12 @@ class DiscordWebhook(Notifier):
         url = self.cfg["url"]
         if not url:
             raise ValueError(f"通知「{self.name}」沒有設定 url")
-        # 5 games per message: Discord allows 5 rows of buttons, one row per game
-        for i in range(0, len(items), 5):
+        # Discord allows 5 rows of buttons: one per game, plus one for 「下載 NekoDeals」
+        download = self.cfg["buttons"] and DOWNLOAD_URL.startswith("https://")
+        size = 4 if download else 5
+        for i in range(0, len(items), size):
             embeds = []
-            chunk = items[i:i + 5]
+            chunk = items[i:i + size]
             for v in chunk:
                 embed = self.embed(rule, v, template)
                 embeds.append(embed)
@@ -60,6 +63,9 @@ class DiscordWebhook(Notifier):
                 head = f"**{rule}**" + (f" · {len(items)} 款" if len(items) > 1 else "")
                 body["content"] = (self.cfg["mention"] + " " + head).strip() if self.cfg["mention"] else head
             rows = [r for r in (self.button_row(v, many=len(chunk) > 1) for v in chunk) if r] if self.cfg["buttons"] else []
+            if download and i + size >= len(items):  # once, under the last message
+                rows.append({"type": 1, "components": [
+                    {"type": 2, "style": 5, "label": "下載 NekoDeals", "url": DOWNLOAD_URL}]})
             target = url
             if rows:
                 body["components"] = rows
@@ -122,12 +128,12 @@ class DiscordWebhook(Notifier):
         buttons = []
         url = v.get("url") or ""
         if url.startswith(("https://", "http://")):
-            label = "領取" if v.get("price_final") == 0 and not v.get("upcoming") else "前往商店"
-            if many:
-                title = str(v.get("title") or "")
-                label = f"{label}：{title[:40]}{'…' if len(title) > 40 else ''}"
+            label = "免費領取" if v.get("price_final") == 0 and not v.get("upcoming") else "前往商店"
+            if many:  # which row is which game: a short name is enough
+                title = str(v.get("title") or "").strip()
+                label = title[:12] + ("…" if len(title) > 12 else "") or label
             buttons.append({"type": 2, "style": 5, "label": label[:80], "url": url[:512]})
         appid = v.get("steam_appid")
         if v.get("store") == "steam" and appid:
-            buttons.append({"type": 2, "style": 5, "label": "價格紀錄", "url": f"https://steamdb.info/app/{int(appid)}/"})
+            buttons.append({"type": 2, "style": 5, "label": "價格" if many else "價格紀錄", "url": f"https://steamdb.info/app/{int(appid)}/"})
         return {"type": 1, "components": buttons} if buttons else None

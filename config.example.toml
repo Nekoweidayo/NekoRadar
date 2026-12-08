@@ -103,7 +103,12 @@ limit = 10
 [[rules]]
 name = "喜歡的類型"
 enabled = false
-expr = "discount_pct >= 50 and price_final <= 300 and has(tags, '角色扮演', 'Roguelike', '類銀河戰士惡魔城') and not has(tags, '搶先體驗')"
+conditions = [
+  { field = "discount_pct", op = ">=", value = 50 },
+  { field = "price_final", op = "<=", value = 300 },
+  { field = "tags", op = "contains_any", value = ["角色扮演", "Roguelike", "類銀河戰士惡魔城"] },
+  { field = "tags", op = "contains_none", value = ["搶先體驗"] },
+]
 
 [[rules]]
 name = "本機記錄的史低"

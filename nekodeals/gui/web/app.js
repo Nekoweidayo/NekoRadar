@@ -492,7 +492,82 @@ function condText(c) {
   if (c.op === "exists") return `${fieldLabel(c.field)}${c.value === false ? "沒有資料" : "有資料"}`;
   return `${fieldLabel(c.field)} ${opLabel(c.field, c.op)} ${v}${unit && unit !== "%" ? " " : ""}${unit}`;
 }
+// The everyday rule editor: a checklist of plain sentences. Each line is one condition.
+const SIMPLE = [
+  { id: "free", text: "限時免費的遊戲", cond: { field: "free_to_keep", op: "==", value: true } },
+  { id: "disc", text: "折扣至少", field: "discount_pct", op: ">=", unit: "%", def: 70 },
+  { id: "price", text: "價格不超過", field: "price_final", op: "<=", unit: "元", def: 300 },
+  { id: "rev", text: "好評率至少", field: "review_pct", op: ">=", unit: "%", def: 85 },
+  { id: "cnt", text: "評論數至少", field: "review_count", op: ">=", unit: "則", def: 1000 },
+  { id: "tags", text: "標籤有其中一個", field: "tags", op: "contains_any", list: true, ph: "例如：角色扮演、Roguelike" },
+  { id: "notags", text: "排除這些標籤", field: "tags", op: "contains_none", list: true, ph: "例如：搶先體驗" },
+  { id: "title", text: "名稱包含", field: "title", op: "contains", text_value: true, ph: "例如：Resident Evil" },
+  { id: "low", text: "現在是這台電腦記錄到的最低價", cond: { field: "at_history_low", op: "==", value: true } },
+  { id: "owned", text: "不要通知我已經擁有的（需登入 Steam）", cond: { field: "owned", op: "!=", value: true } },
+];
+
+const isTrue = (c) => (c.op === "==" && c.value === true) || (c.op === "!=" && c.value === false);
+
+/** {id: value} when every condition fits the checklist, else null. */
+function parseSimple(conds, match, expr) {
+  if ((match && match !== "all") || (expr && expr.trim())) return null;
+  const out = {};
+  for (const c0 of conds || []) {
+    let c = c0;
+    if (c.op === ">" && Number.isInteger(c.value)) c = { ...c, op: ">=", value: c.value + 1 };  // 折扣 > 0 → 至少 1
+    const s = SIMPLE.find((x) => x.cond ? x.cond.field === c.field : x.field === c.field && x.op === c.op);
+    if (!s || out[s.id] !== undefined) return null;
+    if (s.cond) {
+      if (s.id === "owned" ? !(c.op === "!=" && c.value === true) : !isTrue(c)) return null;
+      out[s.id] = true;
+    } else {
+      if (c.op !== s.op) return null;
+      out[s.id] = s.list ? [].concat(c.value) : c.value;
+    }
+  }
+  return out;
+}
+
+function simpleText(r) {
+  const v = parseSimple(r.conditions, r.match, r.expr);
+  if (!v) return null;
+  const parts = SIMPLE.filter((s) => v[s.id] !== undefined).map((s) =>
+    s.cond ? s.text : `${s.text} ${s.list ? v[s.id].join("、") : v[s.id]}${s.unit && s.unit !== "%" ? " " : ""}${s.unit || ""}`);
+  return parts.length ? parts.join("、") : "所有特價";
+}
+
+function simpleEditor(values, onChange) {
+  const rows = SIMPLE.map((s) => {
+    const on = h("input", { type: "checkbox", checked: values[s.id] !== undefined });
+    let input = null;
+    if (!s.cond) {
+      const v = values[s.id] ?? (s.list || s.text_value ? "" : s.def);
+      input = h("input", s.list || s.text_value
+        ? { type: "text", value: s.list ? [].concat(v).join("、") : v, placeholder: s.ph, class: "sc-text" }
+        : { type: "number", value: v, min: 0, class: "sc-num" });
+      input.addEventListener("input", () => { on.checked = input.value.trim() !== ""; onChange(); });
+      input.addEventListener("focus", () => { if (!on.checked && input.value.trim() !== "") { on.checked = true; onChange(); } });
+    }
+    on.addEventListener("change", onChange);
+    const row = h("label", { class: "sc-row" }, on, h("span", {}, s.text), input, s.unit ? h("span", { class: "muted" }, s.unit) : null);
+    row.read = () => {
+      if (!on.checked) return null;
+      if (s.cond) return { ...s.cond };
+      const raw = input.value.trim();
+      if (raw === "") return null;
+      if (s.list) return { field: s.field, op: s.op, value: raw.split(/[、,，]/).map((x) => x.trim()).filter(Boolean) };
+      if (s.text_value) return { field: s.field, op: s.op, value: raw };
+      return { field: s.field, op: s.op, value: +raw };
+    };
+    return row;
+  });
+  const el = h("div", { class: "simple-conds" }, rows);
+  return { el, read: () => rows.map((r) => r.read()).filter(Boolean) };
+}
+
 function ruleSummary(r) {
+  const simple = simpleText(r);
+  if (simple) return simple;
   const parts = (r.conditions || []).map(condText);
   if (r.expr) parts.push("自訂運算式");
   if (!parts.length) return "所有特價";
@@ -583,12 +658,16 @@ function editRule(index) {
   const conds = h("div", { class: "conds" });
   const addCond = (c) => conds.append(conditionRow(c, preview));
   (orig.conditions || []).forEach(addCond);
+  const start = parseSimple(orig.conditions, orig.match, orig.expr);
+  let mode = start ? "simple" : "custom";
+  let simple = simpleEditor(start || {}, () => preview());
+  const condArea = h("div", { class: "field" });
   const notify = chipSelect(visibleNotifiers().map((s) => [s, s]), orig.notify, null);
   const prev = h("div", { class: "preview" }, "計算中…");
 
   // advanced
   const sources = chipSelect(Object.keys(raw.sources || {}).map((s) => [s, s]), orig.sources, preview);
-  const stores = chipSelect(Object.entries(STORE), orig.stores, preview);
+  const stores = chipSelect(Object.entries(STORE), orig.stores, () => preview());
   const renotify = select(orig.renotify || "better", RENOTIFY, () => {});
   const cooldown = h("input", { type: "number", value: orig.cooldown_hours || 0, min: 0 });
   const priority = h("input", { type: "number", value: orig.priority || 0 });
@@ -601,13 +680,39 @@ function editRule(index) {
   const expr = h("textarea", { class: "code", rows: 2, placeholder: "例如：discount_pct >= 70 and has(tags, '角色扮演', 'Roguelike')" }, orig.expr || "");
   expr.addEventListener("input", debounce(preview, 400));
   const template = h("textarea", { class: "code", rows: 2, placeholder: "留空就用通知方式本身的格式" }, orig.template || "");
-  const hasAdvanced = orig.sources || orig.stores || orig.renotify || orig.cooldown_hours || orig.priority || orig.stop || orig.sort || orig.limit || orig.expr || orig.template;
+  const hasAdvanced = orig.sources || orig.renotify || orig.cooldown_hours || orig.priority || orig.stop || orig.sort || orig.limit || orig.template;
+
+  const toCustom = () => {
+    conds.replaceChildren(); simple.read().forEach(addCond); match = "all"; matchSel.value = "all";
+    mode = "custom"; renderConds(); preview();
+  };
+  const toSimple = () => {
+    const now = parseSimple($$(".cond", conds).map((row) => row.read()), match, expr.value);
+    if (!now) { toast("目前的條件比較複雜，沒辦法用簡單模式顯示", "error"); return; }
+    simple = simpleEditor(now, () => preview()); mode = "simple"; renderConds(); preview();
+  };
+  function renderConds() {
+    const storeField = h("div", { class: "sc-stores" }, h("span", {}, "商店"), stores, h("span", { class: "muted" }, "都不選＝全部"));
+    condArea.replaceChildren(...(mode === "simple" ? [
+      h("span", {}, "通知符合這些條件的特價（打勾的都要符合）"),
+      simple.el, storeField,
+      h("div", { class: "help" }, "需要「或」、排除標籤之類更細的條件？", h("button", { type: "button", class: "linkish", onclick: toCustom }, "改用自訂條件")),
+    ] : [
+      h("div", { class: "cond-head" }, "符合以下", matchSel, "條件"),
+      conds,
+      h("div", {}, h("button", { type: "button", class: "btn small", onclick: () => { addCond({ field: "review_pct", op: ">=", value: 80 }); preview(); } }, icon("plus"), "加一個條件")),
+      storeField,
+      field("自訂運算式（選填）", expr, "和上面的條件同時成立才算符合。可用 and、or、not，has(tags, '標籤')，match('文字', title)。"),
+      h("div", { class: "help" }, h("button", { type: "button", class: "linkish", onclick: toSimple }, "改回簡單模式")),
+    ]));
+  }
+  renderConds();
 
   function read() {
     const r = { ...orig, name: name.value.trim(), enabled: orig.enabled !== false };
     const set = (k, v, empty) => { if (v === empty || v === "" || (Array.isArray(v) && !v.length)) delete r[k]; else r[k] = v; };
-    set("match", match, "all");
-    r.conditions = $$(".cond", conds).map((row) => row.read());
+    set("match", mode === "simple" ? "all" : match, "all");
+    r.conditions = mode === "simple" ? simple.read() : $$(".cond", conds).map((row) => row.read());
     if (!r.conditions.length) delete r.conditions;
     set("notify", notify.value(), null);
     set("sources", sources.value(), null);
@@ -618,7 +723,7 @@ function editRule(index) {
     set("stop", stop.checked, false);
     set("sort", sortField.value ? sortDir.value + sortField.value : "", "");
     set("limit", +limit.value || 0, 0);
-    set("expr", expr.value.trim(), "");
+    set("expr", mode === "simple" ? "" : expr.value.trim(), "");
     set("template", template.value.trim(), "");
     return r;
   }
@@ -635,20 +740,16 @@ function editRule(index) {
 
   const body = [
     field("名稱", name),
-    h("div", { class: "field" },
-      h("div", { class: "cond-head" }, "符合以下", matchSel, "條件"),
-      conds,
-      h("div", {}, h("button", { type: "button", class: "btn small", onclick: () => { addCond({ field: "review_pct", op: ">=", value: 80 }); preview(); } }, icon("plus"), "加一個條件"))),
+    condArea,
     prev,
     field("通知方式", notify, "都不選就用「通知方式」頁面裡標為預設的。"),
     h("details", { class: "more", open: !!hasAdvanced }, h("summary", {}, "進階選項"),
       h("div", {},
-        h("div", { class: "cols" }, field("只看這些資料來源", sources, "不選＝全部"), field("只看這些商店", stores, "不選＝全部")),
+        field("只看這些資料來源", sources, "不選＝全部"),
         h("div", { class: "cols" }, field("什麼時候再通知", renotify), field("冷卻時間（小時）", cooldown, "選「每次檢查都通知」時才用得到")),
         h("div", { class: "cols" }, field("排序", sortField), field("順序", sortDir), field("每次最多通知幾款", limit, "0＝不限")),
         h("div", { class: "cols" }, field("優先順序", priority, "數字大的規則先判斷"),
           h("div", { class: "field" }, h("span", {}, "獨佔"), h("label", { class: "check" }, stop, "符合這條規則的遊戲，不再交給後面的規則"))),
-        field("自訂運算式", expr, "和上面的條件同時成立才算符合。可用 and、or、not，has(tags, '標籤')，match('文字', title)。"),
         field("通知內容格式", template, "例如：{title} {off_text} 現在 {price_text} {url}"))),
   ];
   const close = openModal(isNew ? "新增規則" : "編輯規則", body, [

@@ -273,3 +273,10 @@ details.settings-more > summary { padding: 4px 0; }
 .sale-row .pct { justify-self: start; }
 .linkish { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .steps.guide { gap: 10px; line-height: 1.6; max-width: 560px; }
+.simple-conds { display: grid; gap: 2px; margin-top: 6px; border: 1px solid var(--line); border-radius: 10px; padding: 6px; }
+.sc-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; cursor: pointer; min-height: 38px; }
+.sc-row:hover { background: var(--hover, rgba(127,127,127,.08)); }
+.sc-row input[type=checkbox] { width: 18px; height: 18px; flex: none; }
+.sc-row .sc-num { width: 96px; }
+.sc-row .sc-text { flex: 1; min-width: 160px; }
+.sc-stores { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }

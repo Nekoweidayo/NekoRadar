@@ -217,6 +217,8 @@ details.more { border-top: 1px solid var(--line); padding-top: 12px; }
 details.more > summary { cursor: pointer; color: var(--muted); font-size: 13px; font-weight: 600; }
 details.more[open] > summary { margin-bottom: 12px; }
 details.more > div { display: flex; flex-direction: column; gap: 14px; }
+details.settings-more { border-top: 0; padding-top: 0; max-width: 860px; }
+details.settings-more > summary { padding: 4px 0; }
 
 /* ---------- settings ---------- */
 .settings { display: flex; flex-direction: column; gap: 18px; max-width: 860px; }

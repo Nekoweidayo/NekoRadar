@@ -13,6 +13,7 @@ from . import Notifier
 @notifier("console")
 class Console(Notifier):
     label = "主控台"
+    advanced = True
     schema = [{"key": "template", "label": "內容格式", "type": "textarea", "help": "可用 {title} 名稱、{off_text} 折扣或「免費」、{price_text} 價格、{original_text} 原價、{ends_hint} 結束時間、{url} 連結"}]
 
     def send(self, rule, items, template=""):
@@ -25,6 +26,7 @@ class Console(Notifier):
 class File(Notifier):
     """Append to a file: format = "jsonl" (one deal per line) or "text"."""
     label = "寫入檔案"
+    advanced = True
     defaults = {"path": "data/notifications.log", "format": "text"}
     schema = [{"key": "path", "label": "檔案路徑", "type": "text"},
               {"key": "format", "label": "格式", "type": "select", "options": ["text", "jsonl"]}, {"key": "template", "label": "內容格式", "type": "textarea", "help": "可用 {title} 名稱、{off_text} 折扣或「免費」、{price_text} 價格、{original_text} 原價、{ends_hint} 結束時間、{url} 連結"}]
@@ -47,7 +49,8 @@ class File(Notifier):
 class Webhook(Notifier):
     """POST JSON {"rule", "deals": [...]} to any URL (Home Assistant, n8n, ntfy...).
     With `body_template`, POSTs that rendered text per deal instead."""
-    label = "Webhook（進階）"
+    label = "Webhook（自訂）"
+    advanced = True
     defaults = {"url": "", "headers": {}, "body_template": ""}
     schema = [{"key": "url", "label": "網址", "type": "secret"},
               {"key": "headers", "label": "HTTP 標頭", "type": "kv"},
@@ -71,6 +74,7 @@ class Webhook(Notifier):
 class Command(Notifier):
     """Run your own program; it gets {"rule", "deals"} as JSON on stdin."""
     label = "執行程式"
+    advanced = True
     defaults = {"args": [], "timeout": 60}
     schema = [{"key": "args", "label": "指令與參數", "type": "list", "help": "例如 python, C:\\my\\script.py"},
               {"key": "timeout", "label": "逾時（秒）", "type": "number"}]

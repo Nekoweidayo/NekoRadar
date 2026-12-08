@@ -45,6 +45,7 @@ def render(template: str, values: dict[str, Any]) -> str:
 class Notifier:
     type_name = "base"
     label = ""
+    advanced = False   # True: not offered when adding a notifier in the app (config file only)
     defaults: dict[str, Any] = {}
     schema: list[dict[str, Any]] = []
 

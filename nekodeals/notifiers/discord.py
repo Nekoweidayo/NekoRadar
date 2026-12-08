@@ -9,15 +9,15 @@ COLORS = {"steam": 0x1B2838, "epic": 0x2A2A2A}
 
 @notifier("discord_webhook")
 class DiscordWebhook(Notifier):
-    label = "Discord Webhook"
+    label = "Discord"
     schema = [
         {"key": "url", "label": "Webhook 網址", "type": "secret", "help": "Discord 頻道設定 → 整合 → Webhook → 複製網址"},
-        {"key": "username", "label": "顯示名稱", "type": "text"},
-        {"key": "avatar_url", "label": "頭像圖片網址", "type": "text"},
-        {"key": "mention", "label": "要提及的人", "type": "text", "help": "選填。例如 <@使用者ID> 或 <@&身分組ID>"},
-        {"key": "embed_title", "label": "標題格式", "type": "text"},
-        {"key": "show_image", "label": "顯示圖片", "type": "bool"},
-        {"key": "template", "label": "內容格式", "type": "textarea", "help": "可用 {title} 名稱、{off_text} 折扣或「免費」、{price_text} 價格、{original_text} 原價、{ends_hint} 結束時間、{url} 連結"},
+        {"key": "show_image", "label": "顯示遊戲圖片", "type": "bool"},
+        {"key": "username", "label": "顯示名稱", "type": "text", "advanced": True},
+        {"key": "avatar_url", "label": "頭像圖片網址", "type": "text", "advanced": True},
+        {"key": "mention", "label": "要提及的人", "type": "text", "advanced": True, "help": "例如 <@使用者ID> 或 <@&身分組ID>"},
+        {"key": "embed_title", "label": "標題格式", "type": "text", "advanced": True},
+        {"key": "template", "label": "內容格式", "type": "textarea", "advanced": True, "help": "可用 {title} 名稱、{off_text} 折扣或「免費」、{price_text} 價格、{original_text} 原價、{ends_hint} 結束時間、{url} 連結"},
     ]
     defaults = {"url": "", "username": "NekoDeals", "avatar_url": "", "mention": "",
                 "embed_title": "{title}  {off_text}", "show_image": True,

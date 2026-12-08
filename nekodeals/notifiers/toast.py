@@ -89,9 +89,9 @@ class WindowsToast(Notifier):
     label = "Windows 通知"
     schema = [
         {"key": "max_each", "label": "一次最多跳幾則通知", "type": "number", "help": "超過就合併成一則，列出所有遊戲名稱"},
-        {"key": "show_image", "label": "顯示圖片", "type": "bool"},
-        {"key": "toast_title", "label": "標題格式", "type": "text"},
-        {"key": "template", "label": "內容格式", "type": "textarea", "help": "可用 {title} 名稱、{off_text} 折扣或「免費」、{price_text} 價格、{original_text} 原價、{ends_hint} 結束時間、{url} 連結"},
+        {"key": "show_image", "label": "顯示遊戲圖片", "type": "bool"},
+        {"key": "toast_title", "label": "標題格式", "type": "text", "advanced": True},
+        {"key": "template", "label": "內容格式", "type": "textarea", "advanced": True, "help": "可用 {title} 名稱、{off_text} 折扣或「免費」、{price_text} 價格、{original_text} 原價、{ends_hint} 結束時間、{url} 連結"},
     ]
     """max_each: up to this many deals get their own toast; more become one summary."""
     defaults = {"max_each": 3, "show_image": True,

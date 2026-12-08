@@ -76,7 +76,8 @@ class Api:
             "source_types": {k: {"label": c.label or k, "description": c.description,
                                  "schema": c.schema, "defaults": c.defaults}
                              for k, c in registry.SOURCES.items()},
-            "notifier_types": {k: {"label": c.label or k, "schema": c.schema, "defaults": c.defaults}
+            "notifier_types": {k: {"label": c.label or k, "schema": c.schema, "defaults": c.defaults,
+                                   "advanced": c.advanced}
                                for k, c in registry.NOTIFIERS.items()},
             "autostart": autostart.enabled(),
             "autostart_supported": autostart.supported(),

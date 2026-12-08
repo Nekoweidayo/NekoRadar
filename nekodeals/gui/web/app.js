@@ -608,7 +608,8 @@ const STEAM_PRESETS = [["specials", "1", "特價中"], ["category1", "998", "只
   ["sort_by", "Reviews_DESC", "依評價排序"], ["supportedlang", "tchinese", "支援繁中"]];
 
 function schemaForm(schema, values, defaults) {
-  const rows = [], readers = [];
+  const rows = [], readers = [], adv = [];
+  let advUsed = false;
   for (const s of schema) {
     const v = values[s.key] ?? defaults?.[s.key];
     let input, read;
@@ -650,10 +651,14 @@ function schemaForm(schema, values, defaults) {
       if (s.type === "secret") input.addEventListener("focus", () => (input.type = "text"));
       read = () => input.value.trim() || undefined;
     }
-    rows.push(s.type === "kv" || s.type === "bool" ? h("div", { class: "field" }, h("span", {}, s.label), input, s.help ? h("div", { class: "help" }, s.help) : null)
-      : field(s.label, input, s.help));
+    const el = s.type === "kv" || s.type === "bool" ? h("div", { class: "field" }, h("span", {}, s.label), input, s.help ? h("div", { class: "help" }, s.help) : null)
+      : field(s.label, input, s.help);
+    (s.advanced ? adv : rows).push(el);
+    if (s.advanced && values[s.key] !== undefined && values[s.key] !== "") advUsed = true;
     readers.push([s.key, read]);
   }
+  if (adv.length) rows.push(h("details", { class: "more", open: advUsed }, h("summary", {}, "進階選項"),
+    h("div", { class: "conds", style: { gap: "14px" } }, adv)));
   return { el: h("div", { class: "conds", style: { gap: "14px" } }, rows), read: () => Object.fromEntries(readers.map(([k, r]) => [k, r()])) };
 }
 
@@ -666,9 +671,10 @@ function renameRefs(c, kind, from, to) {
 
 function entityEditor(kind, name) {
   const raw = S.config;
-  const types = Object.fromEntries(Object.entries(kind === "sources" ? S.info.source_types : S.info.notifier_types)
-    .filter(([k]) => k !== "console"));
   const isNew = name === null;
+  const current = isNew ? null : S.config[kind][name]?.type;
+  const types = Object.fromEntries(Object.entries(kind === "sources" ? S.info.source_types : S.info.notifier_types)
+    .filter(([k, t]) => k === current || (k !== "console" && !t.advanced)));
   const orig = isNew ? { type: Object.keys(types)[0] } : clone(raw[kind][name]);
   const noun = kind === "sources" ? "資料來源" : "通知方式";
   const nameI = h("input", { type: "text", value: isNew ? "" : name, placeholder: kind === "sources" ? "例如：我的願望清單" : "例如：Discord 頻道" });
@@ -807,7 +813,7 @@ VIEWS.settings = () => {
   const st = raw.settings || {};
   const ui = S.ui;
   const row = (title, sub, control) => h("div", { class: "setting" }, h("div", { class: "txt" }, h("b", {}, title), sub ? h("small", {}, sub) : null), control);
-  const group = (title, ...rows) => h("div", { class: "group" }, h("h3", {}, title), h("div", { class: "box" }, rows));
+  const group = (title, ...rows) => h("div", { class: "group" }, title ? h("h3", {}, title) : null, h("div", { class: "box" }, rows));
   const saveSetting = async (k, v, msg) => {
     const c = clone(raw); c.settings = c.settings || {};
     if (v === undefined) delete c.settings[k]; else c.settings[k] = v;
@@ -856,14 +862,16 @@ VIEWS.settings = () => {
       row("多久檢查一次", "個別資料來源可以另外設定", select(minutes, hourOpts, (v) => saveSetting("interval_minutes", +v))),
       row("勿擾時段", "這段時間不跳通知，結束後再一起通知", h("div", { style: { display: "flex", gap: "8px", alignItems: "center" } }, qStart, "到", qEnd, quietSw))),
     group("忽略",
-      row("名稱含有這些字就不顯示", "用 | 分隔，不分大小寫", regex),
+      row("名稱含有這些字就不顯示", "多個字用 | 隔開，例如：原聲帶|soundtrack", regex),
       h("div", { class: "setting", style: { alignItems: "flex-start" } }, h("div", { class: "txt" }, h("b", {}, "不再顯示的遊戲"), h("small", {}, "在特價詳細資料按「不再顯示這款」加入")), ignoreBox)),
-    group("進階",
-      row("對同一個網站的請求間隔", "秒。太短可能被商店暫時封鎖", h("input", { type: "number", min: 0.5, step: 0.5, value: st.request_interval_seconds ?? 1.5, style: { width: "90px" },
-        onchange: (e) => saveSetting("request_interval_seconds", +e.target.value) })),
-      row("設定檔", "所有選項都在這個檔案裡，包含畫面上沒有的", h("button", { class: "btn", onclick: editRawConfig }, "編輯設定檔")),
-      row("資料夾", S.info.config_path, h("button", { class: "btn", onclick: () => call("open_folder") }, "打開")),
-      row("版本", `NekoDeals ${S.info.version}`, h("span"))));
+    group("其他",
+      row("資料夾", "設定和紀錄都存在這裡", h("button", { class: "btn", onclick: () => call("open_folder") }, "打開")),
+      row("版本", `NekoDeals ${S.info.version}`, h("span"))),
+    h("details", { class: "more settings-more" }, h("summary", {}, "進階設定（一般不需要調整）"),
+      group("",
+        row("對同一個網站的請求間隔", "秒。太短可能被商店暫時封鎖", h("input", { type: "number", min: 0.5, step: 0.5, value: st.request_interval_seconds ?? 1.5, style: { width: "90px" },
+          onchange: (e) => saveSetting("request_interval_seconds", +e.target.value) })),
+        row("設定檔", "所有選項都在這個檔案裡，包含畫面上沒有的", h("button", { class: "btn", onclick: editRawConfig }, "編輯設定檔")))));
 };
 
 async function editRawConfig() {

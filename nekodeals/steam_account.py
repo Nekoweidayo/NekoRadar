@@ -299,7 +299,8 @@ class SteamAccount:
                           {"Origin": STORE, "Referer": STORE + "/"})
             info = r.json() or {}
             for t in info.get("transfer_info") or []:
-                if "store.steampowered.com" not in t.get("url", ""):
+                u = urllib.parse.urlsplit(t.get("url", ""))
+                if u.scheme != "https" or u.hostname != "store.steampowered.com":
                     continue
                 tr = self.send("POST", t["url"], {**{k: str(v) for k, v in (t.get("params") or {}).items()},
                                                   "steamID": str(info.get("steamID") or st["steamid"])},

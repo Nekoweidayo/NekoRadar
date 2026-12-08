@@ -6,6 +6,8 @@ import json
 import logging
 import sys
 import threading
+import urllib.parse
+import webbrowser
 import time
 import tomllib
 from logging.handlers import RotatingFileHandler
@@ -286,6 +288,37 @@ def _own_window() -> int | None:
     return found[0] if found else None
 
 
+def _is_own_page(uri: str) -> bool:
+    """Our UI is served by pywebview's local server (or file://). Anything else is foreign."""
+    u = urllib.parse.urlsplit(uri)
+    return (u.scheme == "http" and u.hostname == "127.0.0.1") or u.scheme == "file" or uri == "about:blank"
+
+
+def _lock_navigation(window) -> None:
+    """Runs on the UI thread before the first page loads. Blocks dropped files/links and
+    any navigation away from our own page; web links open in the normal browser instead."""
+    try:
+        wv = window.native.browser.webview
+    except AttributeError:
+        log.error("無法鎖定視窗導覽：找不到 WebView2")
+        return
+
+    def guard(_sender, args) -> None:
+        uri = str(args.Uri)
+        if _is_own_page(uri):
+            return
+        args.Cancel = True
+        log.warning("已阻擋視窗內開啟外部頁面：%s", uri[:200])
+        if uri.startswith(("https://", "http://")):
+            webbrowser.open(uri)
+
+    wv.NavigationStarting += guard
+    try:
+        wv.AllowExternalDrop = False
+    except Exception as e:  # older WebView2 SDK: the navigation guard still applies
+        log.info("AllowExternalDrop unavailable: %s", e)
+
+
 def _system_light() -> bool:
     try:
         import winreg
@@ -349,6 +382,7 @@ def main(argv: list[str] | None = None) -> int:
     ctl.window = webview.create_window(
         TITLE, url=str(WEB / "index.html"), js_api=api, width=1320, height=860, min_size=(960, 640),
         background_color="#16161c" if dark else "#f5f5f8", hidden=ctl.start_hidden, text_select=False)
+    ctl.window.events.before_show += _lock_navigation
     ctl.window.events.closing += ctl.on_closing
     ctl.window.events.shown += lambda: ctl.apply_titlebar()
     ctl.start_tray()

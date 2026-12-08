@@ -16,9 +16,18 @@ log = logging.getLogger("nekodeals.net")
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) NekoDeals/0.1"
 
 
+def _short(url: str) -> str:
+    """scheme://host/path without query, and without the secret part of webhook URLs."""
+    u = urllib.parse.urlsplit(url)
+    path = u.path
+    if "/webhooks/" in path or "/hooks/" in path or "/api/webhook" in path:
+        path = path.split("hooks/", 1)[0] + "hooks/…"
+    return f"{u.scheme}://{u.hostname or ''}{path}"
+
+
 class HttpError(Exception):
     def __init__(self, url: str, status: int | None, message: str):
-        super().__init__(f"{status or 'ERR'} {message} ({url})")
+        super().__init__(f"{status or 'ERR'} {message} ({_short(url)})")
         self.url = url
         self.status = status
 

@@ -184,6 +184,9 @@ def eval_expr(tree: ast.Expression, values: dict[str, Any]) -> Any:
             a, b = ev(n.left), ev(n.right)
             if a is None or b is None:
                 return None
+            if (isinstance(n.op, ast.Mult) and any(isinstance(x, (str, list, tuple)) for x in (a, b))
+                    and any(isinstance(x, int) and x > 1000 for x in (a, b))):
+                raise RuleError("運算式的結果太大")
             return _BIN[type(n.op)](a, b)
         if isinstance(n, ast.IfExp):
             return ev(n.body) if ev(n.test) else ev(n.orelse)

@@ -325,14 +325,18 @@ function priceChart(hist, currency) {
   const svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
     <line x1="${P.l}" x2="${W - P.r}" y1="${Y(hi)}" y2="${Y(hi)}" stroke="currentColor" stroke-opacity=".15"/>
     <line x1="${P.l}" x2="${W - P.r}" y1="${Y(lo)}" y2="${Y(lo)}" stroke="currentColor" stroke-opacity=".15"/>
-    <text x="0" y="${Y(hi) + 4}">${hi}</text><text x="0" y="${Y(lo) + 4}">${lo}</text>
-    <text x="${P.l}" y="${H - 4}">${fmtTime(xs[0])}</text><text x="${W - P.r}" y="${H - 4}" text-anchor="end">現在</text>
+    <text x="0" y="${Y(hi) + 4}">${esc(hi)}</text><text x="0" y="${Y(lo) + 4}">${esc(lo)}</text>
+    <text x="${P.l}" y="${H - 4}">${esc(fmtTime(xs[0]))}</text><text x="${W - P.r}" y="${H - 4}" text-anchor="end">現在</text>
     <path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2"/>
-    ${pts.map((p) => `<circle cx="${X(p.ts)}" cy="${Y(p.price_final)}" r="3" fill="var(--accent)"><title>${fmtTime(p.ts)}　${currency} ${p.price_final}（-${p.discount_pct}%）</title></circle>`).join("")}
+    ${pts.map((p) => `<circle cx="${X(p.ts)}" cy="${Y(p.price_final)}" r="3" fill="var(--accent)"><title>${esc(fmtTime(p.ts))}　${esc(currency)} ${esc(p.price_final)}（-${esc(p.discount_pct)}%）</title></circle>`).join("")}
   </svg>`;
   const wrap = h("div", { style: { color: "var(--text)" } });
-  wrap.innerHTML = svg;
+  wrap.innerHTML = svg;  // every interpolated value above is a number or passed through esc()
   return wrap;
+}
+
+function esc(v) {
+  return String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
 
 // ------------------------------------------------------------------ dialogs

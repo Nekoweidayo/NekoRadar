@@ -200,6 +200,16 @@ class StoreTest(unittest.TestCase):
         s.save_deals("src", [], now=4)
         self.assertEqual(s.active_deals(), [])
 
+    def test_finished_sale_returns_to_original_price(self):
+        s = Store(":memory:")
+        d = Deal(store="steam", id="1", title="x", price_final=50, price_original=200, discount_pct=75, ends_at=500)
+        s.save_deals("src", [d], now=100)
+        self.assertEqual([h["price_final"] for h in s.price_history(d.key, now=400)], [50])   # still on sale
+        hist = s.price_history(d.key, now=900)
+        self.assertEqual([(h["ts"], h["price_final"], h["discount_pct"]) for h in hist], [(100, 50, 75), (500, 200, 0)])
+        s.save_deals("src", [], now=900)                       # gone from the sale list: same answer
+        self.assertEqual(len(s.price_history(d.key, now=900)), 2)
+
     def test_removed_source_deals_are_hidden(self):
         s = Store(":memory:")
         s.save_deals("old", [Deal(store="steam", id="1", title="A", price_final=1)], now=1)

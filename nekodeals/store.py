@@ -97,9 +97,20 @@ class Store:
         return {r["key"]: json.loads(r["data"]).get("title", "") for r in rows}
 
     @locked
-    def price_history(self, key: str) -> list[dict[str, Any]]:
-        rows = self.db.execute("SELECT * FROM prices WHERE key=? ORDER BY ts", (key,)).fetchall()
-        return [dict(r) for r in rows]
+    def price_history(self, key: str, now: int | None = None) -> list[dict[str, Any]]:
+        """Recorded price changes, oldest first. A sale whose end time has passed gets a closing
+        point back at the original price (a finished sale drops out of the store's sale list,
+        so no scan ever sees the price go back up)."""
+        now = int(time.time()) if now is None else now
+        rows = [dict(r) for r in self.db.execute("SELECT * FROM prices WHERE key=? ORDER BY ts", (key,))]
+        last = rows[-1] if rows else None
+        if last and last["discount_pct"] and last["price_original"]:
+            row = self.db.execute("SELECT data FROM deals WHERE key=?", (key,)).fetchone()
+            ends = json.loads(row["data"]).get("ends_at") if row else None
+            if ends and last["ts"] < ends <= now:
+                rows.append({**last, "ts": int(ends), "price_final": last["price_original"],
+                             "discount_pct": 0, "ended": True})
+        return rows
 
     @locked
     def lowest_price(self, key: str) -> float | None:

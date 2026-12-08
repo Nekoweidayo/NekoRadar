@@ -179,7 +179,20 @@ label.check { display: inline-flex; align-items: center; gap: 8px; cursor: point
 .kv > div:nth-child(odd) { color: var(--muted); }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .tags span { font-size: 12px; padding: 1px 8px; border-radius: 4px; background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); }
-.chart { width: 100%; height: 150px; display: block; }
+.chart-box { display: flex; flex-direction: column; gap: 6px; }
+.chart { width: 100%; height: 180px; display: block; cursor: crosshair; }
+.chart .wave { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.chart .area { fill: var(--accent); fill-opacity: .12; }
+.chart .orig { stroke: var(--muted); stroke-dasharray: 4 4; stroke-opacity: .6; vector-effect: non-scaling-stroke; }
+.chart .axis { stroke: var(--line); vector-effect: non-scaling-stroke; }
+.chart .cursor { stroke: var(--muted); stroke-opacity: .5; vector-effect: non-scaling-stroke; }
+.chart .dot { fill: var(--accent); stroke: var(--panel); stroke-width: 2; }
+.chart .pct-label { fill: var(--accent); font-weight: 700; font-size: 11px; }
+.chart-readout { font-size: 13px; font-weight: 600; min-height: 18px; }
+.sale-list { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; font-size: 13px; }
+.sale-head { color: var(--muted); font-weight: 600; margin-bottom: 4px; }
+.sale-row { display: grid; grid-template-columns: 1fr 64px 100px; align-items: center; padding: 4px 0; border-top: 1px solid var(--line); }
+.sale-row b { text-align: right; }
 .chart text { fill: var(--muted); font-size: 10.5px; font-family: var(--font); }
 h3.sub { margin: 4px 0 0; font-size: 13px; font-weight: 600; color: var(--muted); }
 
@@ -257,3 +270,4 @@ details.settings-more > summary { padding: 4px 0; }
   #side .brand span, #side .nav span, .nav .count { display: none; }
   .nav { justify-content: center; padding: 9px 0; }
 }
+.sale-row .pct { justify-self: start; }

@@ -305,34 +305,99 @@ function kvGrid(rows) {
   return h("div", { class: "kv" }, rows.filter(Boolean).map(([k, v]) => [h("div", {}, k), h("div", {}, v)]));
 }
 
+function fmtDay(ts) {
+  const d = new Date(ts * 1000), y = new Date().getFullYear();
+  return `${d.getFullYear() !== y ? d.getFullYear() + "/" : ""}${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function svgNode(tag, attrs = {}, ...kids) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  for (const k of kids.flat()) if (k != null) el.append(k);
+  return el;
+}
+
+// Price over time as a "wave": flat at the original price, dipping during each sale.
 function priceChart(hist, currency) {
   const pts = hist.filter((p) => p.price_final != null);
-  if (pts.length < 2) {
-    return h("div", { class: "muted", style: { fontSize: "13px" } }, pts.length
-      ? `目前只有一筆記錄：${fmtTime(pts[0].ts)} ${currency} ${pts[0].price_final}。價格變動時會再記一筆。`
-      : "還沒有記錄。");
-  }
-  const W = 456, H = 150, P = { l: 48, r: 10, t: 10, b: 22 };
-  const xs = [pts[0].ts, Math.max(now(), pts[pts.length - 1].ts)];
-  const prices = pts.map((p) => p.price_final);
-  let lo = Math.min(...prices), hi = Math.max(...prices);
-  if (hi === lo) { hi += 1; lo = Math.max(0, lo - 1); }
-  const X = (t) => P.l + (t - xs[0]) / Math.max(1, xs[1] - xs[0]) * (W - P.l - P.r);
-  const Y = (v) => P.t + (1 - (v - lo) / (hi - lo)) * (H - P.t - P.b);
-  let d = "";
-  pts.forEach((p, i) => { d += i === 0 ? `M${X(p.ts)},${Y(p.price_final)}` : `H${X(p.ts)}V${Y(p.price_final)}`; });
-  d += `H${X(xs[1])}`;
-  const svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
-    <line x1="${P.l}" x2="${W - P.r}" y1="${Y(hi)}" y2="${Y(hi)}" stroke="currentColor" stroke-opacity=".15"/>
-    <line x1="${P.l}" x2="${W - P.r}" y1="${Y(lo)}" y2="${Y(lo)}" stroke="currentColor" stroke-opacity=".15"/>
-    <text x="0" y="${Y(hi) + 4}">${esc(hi)}</text><text x="0" y="${Y(lo) + 4}">${esc(lo)}</text>
-    <text x="${P.l}" y="${H - 4}">${esc(fmtTime(xs[0]))}</text><text x="${W - P.r}" y="${H - 4}" text-anchor="end">現在</text>
-    <path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2"/>
-    ${pts.map((p) => `<circle cx="${X(p.ts)}" cy="${Y(p.price_final)}" r="3" fill="var(--accent)"><title>${esc(fmtTime(p.ts))}　${esc(currency)} ${esc(p.price_final)}（-${esc(p.discount_pct)}%）</title></circle>`).join("")}
-  </svg>`;
-  const wrap = h("div", { style: { color: "var(--text)" } });
-  wrap.innerHTML = svg;  // every interpolated value above is a number or passed through esc()
-  return wrap;
+  if (!pts.length) return h("div", { class: "muted", style: { fontSize: "13px" } }, "還沒有記錄。");
+  const money = (v) => `${currency} ${Math.round(v * 100) / 100}`;
+  const end = Math.max(now(), pts[pts.length - 1].ts);
+  const start = Math.min(pts[0].ts, end - 86400);
+  const original = Math.max(...pts.map((p) => p.price_original || p.price_final));
+  const W = 460, H = 180, P = { l: 8, r: 8, t: 22, b: 24 };
+  const hi = original * 1.12 || 1;
+  const X = (t) => P.l + (t - start) / (end - start) * (W - P.l - P.r);
+  const Y = (v) => P.t + (1 - v / hi) * (H - P.t - P.b);
+  const base = Y(0);
+
+  // step line: each price holds until the next change
+  let line = `M${X(pts[0].ts)},${Y(pts[0].price_final)}`;
+  pts.slice(1).forEach((p) => { line += `H${X(p.ts)}V${Y(p.price_final)}`; });
+  line += `H${X(end)}`;
+  const area = `${line}V${base}H${X(pts[0].ts)}Z`;
+
+  // sale periods: from a discounted point to the next point at a different discount
+  const sales = [];
+  pts.forEach((p, i) => {
+    if (!p.discount_pct) return;
+    const next = pts[i + 1];
+    const prev = sales[sales.length - 1];
+    if (prev && prev.open && prev.pct === p.discount_pct && prev.price === p.price_final) return;
+    if (prev?.open) prev.to = p.ts, prev.open = false;
+    sales.push({ from: p.ts, to: next ? next.ts : null, open: !next, pct: p.discount_pct, price: p.price_final });
+  });
+  sales.forEach((s, i) => { if (s.to == null && sales[i + 1]) s.to = sales[i + 1].from; });
+
+  let lastX = -99;   // skip a label only when it would sit on top of the previous one
+  const labels = sales.map((s) => {
+    const x = Math.min(W - P.r - 16, Math.max(P.l + 16, (X(s.from) + X(s.to ?? end)) / 2));
+    if (x - lastX < 34) return null;
+    lastX = x;
+    return svgNode("text", { x, y: Math.min(base - 4, Y(s.price) + 14), "text-anchor": "middle", class: "pct-label" }, `-${s.pct}%`);
+  });
+
+  const cursor = svgNode("line", { y1: P.t - 8, y2: base, class: "cursor", visibility: "hidden" });
+  const dot = svgNode("circle", { r: 4, class: "dot", visibility: "hidden" });
+  const lowest = pts.reduce((a, b) => (b.price_final < a.price_final ? b : a));
+  const defaultText = sales.length
+    ? `記錄中最低：${money(lowest.price_final)}（${fmtDay(lowest.ts)}${lowest.discount_pct ? `，-${lowest.discount_pct}%` : ""}）`
+    : `目前 ${money(pts[pts.length - 1].price_final)}，記錄期間沒有特價`;
+  const readout = h("div", { class: "chart-readout" }, defaultText);
+
+  const svg = svgNode("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none" },
+    svgNode("line", { x1: P.l, x2: W - P.r, y1: Y(original), y2: Y(original), class: "orig" }),
+    svgNode("text", { x: W - P.r, y: Y(original) - 5, "text-anchor": "end" }, `原價 ${money(original)}`),
+    svgNode("line", { x1: P.l, x2: W - P.r, y1: base, y2: base, class: "axis" }),
+    svgNode("path", { d: area, class: "area" }),
+    svgNode("path", { d: line, class: "wave" }),
+    labels, cursor, dot,
+    svgNode("text", { x: P.l, y: H - 6 }, fmtDay(start)),
+    svgNode("text", { x: W - P.r, y: H - 6, "text-anchor": "end" }, "現在"));
+
+  const at = (t) => { let cur = pts[0]; for (const p of pts) if (p.ts <= t) cur = p; return cur; };
+  svg.addEventListener("mousemove", (e) => {
+    const r = svg.getBoundingClientRect();
+    const t = start + Math.min(1, Math.max(0, (e.clientX - r.left) / r.width * W - P.l) / (W - P.l - P.r)) * (end - start);
+    const p = at(t), x = X(t);
+    cursor.setAttribute("x1", x); cursor.setAttribute("x2", x); cursor.setAttribute("visibility", "visible");
+    dot.setAttribute("cx", x); dot.setAttribute("cy", Y(p.price_final)); dot.setAttribute("visibility", "visible");
+    readout.textContent = `${fmtDay(t)}：${money(p.price_final)}${p.discount_pct ? `（-${p.discount_pct}%）` : "（原價）"}`;
+  });
+  svg.addEventListener("mouseleave", () => {
+    cursor.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden");
+    readout.textContent = defaultText;
+  });
+
+  const list = sales.length ? h("div", { class: "sale-list" },
+    h("div", { class: "sale-head" }, `特價紀錄（${sales.length} 次）`),
+    sales.slice().reverse().slice(0, 8).map((s) => h("div", { class: "sale-row" },
+      h("span", {}, `${fmtDay(s.from)} – ${s.to ? fmtDay(s.to) : "現在"}`),
+      h("span", { class: "pct" }, `-${s.pct}%`),
+      h("b", {}, s.price === 0 ? "免費" : money(s.price))))) : null;
+
+  return h("div", { class: "chart-box" }, readout, svg, list,
+    h("div", { class: "help" }, `從 ${fmtDay(pts[0].ts)} 開始記錄。NekoDeals 每次檢查時記下價格，用越久越完整。`));
 }
 
 function esc(v) {

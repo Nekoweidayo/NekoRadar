@@ -41,7 +41,10 @@ Steam 登入不會存你的密碼，只會存登入憑證，而且用 Windows �
 看看 Windows「設定 → 系統 → 通知」裡 NekoRadar 有沒有被關掉，或是不是開著勿擾模式。
 
 **設定和資料存在哪？**
-`%APPDATA%\NekoRadar`。要移除程式，刪掉程式資料夾和這個資料夾就好。
+`%APPDATA%\NekoRadar`。
+
+**怎麼移除？**
+執行程式資料夾裡的 `Uninstall.cmd`。它會關閉程式、取消開機自動執行，並問你要不要一起刪除設定和資料。
 
 **價格歷史從哪來？**
 程式每次檢查都會記下價格。另外會下載本專案每天整理的 Steam 台灣區特價紀錄（只下載，不會上傳任何東西）。想看更久以前的價格，可以在進階設定填自己的 [IsThereAnyDeal](https://isthereanydeal.com/) API 金鑰。

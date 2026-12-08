@@ -125,6 +125,17 @@ class SteamAccountTest(unittest.TestCase):
         self.assertIn("429", self.acc._refusal(Response(429, {}, b""), None))
         self.assertIn("需要主程式的 DLC", self.acc._refusal(Response(200, {}, b"[]"), []))
 
+    def test_gzipped_refusal_is_readable(self):
+        import gzip
+        from nekoradar.steam_account import _inflate
+        body = _inflate(gzip.compress(b'{"purchaseresultdetail":24}'))
+        self.assertEqual(body, b'{"purchaseresultdetail":24}')
+        self.assertEqual(_inflate(b"plain"), b"plain")
+        msg = self.acc._refusal(Response(500, {}, body), {"purchaseresultdetail": 24})
+        self.assertIn("主程式", msg)
+        self.assertNotIn("�", msg)
+        self.assertIn("代碼 999", self.acc._refusal(Response(500, {}, b""), {"purchaseresultdetail": 999}))
+
     def test_not_logged_in(self):
         with self.assertRaises(SteamError):
             self.acc.claim(1)

@@ -176,6 +176,18 @@ class AutoClaimTest(EngineTest):
         dlc.extra["steam_parent_appid"] = 1                          # base game owned
         self.assertTrue(app.claim_one(dlc))
 
+    def test_old_dlc_without_parent_info_is_looked_up(self):
+        app = self.make()
+        app.steam = FakeAccount()
+        app.http = type("H", (), {"get_json": lambda self, url, params=None: {"response": {"store_items": [
+            {"name": "Base Game", "related_items": {"parent_appid": 99}}]}}})()
+        dlc = Deal(store="steam", id="3", title="Pack", kind="dlc", price_final=0, price_original=100,
+                   discount_pct=100, free_to_keep=True, extra={"steam_appid": 3, "steam_packageid": 7})
+        from nekoradar.steam_account import SteamError
+        with self.assertRaises(SteamError):
+            app.claim_one(dlc)
+        self.assertEqual(app.steam.claimed, [])
+
     def test_off_by_default(self):
         app = self.make()
         app.steam = FakeAccount()

@@ -145,18 +145,24 @@ def item_to_deal(item: dict[str, Any], tag_names: dict[int, str], source_name: s
     )
 
 
-def app_name(http: Any, appid: int, cc: str = "tw", language: str = "tchinese") -> str:
-    """A game's store name, for messages. Falls back to the app id."""
+def item_info(http: Any, appid: int, cc: str = "tw", language: str = "tchinese") -> dict[str, Any]:
+    """{"name", "parent_appid"} of one store item; {} when Steam can't be reached."""
     try:
         payload = {"ids": [{"appid": int(appid)}], "context": {"language": language, "country_code": cc.upper()},
                    "data_request": {"include_basic_info": True}}
         data = http.get_json(GET_ITEMS, {"input_json": json.dumps(payload)})
         items = (data.get("response") or {}).get("store_items") or []
-        if items and items[0].get("name"):
-            return items[0]["name"]
+        if items:
+            return {"name": items[0].get("name") or "",
+                    "parent_appid": (items[0].get("related_items") or {}).get("parent_appid")}
     except Exception:
         pass
-    return f"AppID {appid}"
+    return {}
+
+
+def app_name(http: Any, appid: int, cc: str = "tw", language: str = "tchinese") -> str:
+    """A game's store name, for messages. Falls back to the app id."""
+    return item_info(http, appid, cc, language).get("name") or f"AppID {appid}"
 
 
 def _currency(formatted: str) -> str:

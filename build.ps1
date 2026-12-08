@@ -29,7 +29,8 @@ if ($LASTEXITCODE -ne 0) { throw "pyinstaller failed" }
 
 & $py tools\collect_licenses.py dist\NekoRadar\licenses
 if ($LASTEXITCODE -ne 0) { throw "license collection failed" }
-Copy-Item README.md, LICENSE dist\NekoRadar\
+Copy-Item README.md, LICENSE, packaging\Uninstall.cmd dist\NekoRadar\
+Copy-Item packaging\uninstall.ps1 dist\NekoRadar\_internal\
 
 $version = (& $py -c "import nekoradar; print(nekoradar.__version__)").Trim()
 $zip = "dist\NekoRadar-$version-win64.zip"

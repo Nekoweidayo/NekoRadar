@@ -15,6 +15,7 @@ Only free (price 0) packages are ever claimed. Nothing is ever bought.
 from __future__ import annotations
 
 import base64
+import gzip
 import html
 import re
 import json
@@ -125,6 +126,32 @@ class Response:
 Transport = Callable[[str, str, "dict[str, str] | None", "dict[str, str]"], Response]
 
 
+def _inflate(body: bytes) -> bytes:
+    """Steam sometimes gzips error answers even when we did not ask for it."""
+    if body[:2] == bytes((0x1F, 0x8B)):
+        try:
+            return gzip.decompress(body)
+        except (OSError, EOFError):
+            pass
+    return body
+
+
+# Steam's EPurchaseResultDetail, for the codes a free license can actually hit
+PURCHASE_RESULT = {
+    5: "這個項目目前不能領取（可能已經下架或活動結束）",
+    9: "你已經擁有這個項目了",
+    13: "你所在的地區不能領取這個項目",
+    19: "你所在的地區不能領取這個項目",
+    20: "你的 Steam 帳號被限制，不能領取",
+    21: "你的 Steam 帳號還沒驗證 Email，先到 Steam 帳號設定驗證",
+    24: "這是 DLC，要先擁有主程式才能領取",
+    44: "你的 Steam 帳號被鎖定，不能領取",
+    46: "已經達到 Steam 的領取上限，過一陣子再試",
+    53: "領取太頻繁了，Steam 要你過一陣子再試",
+    54: "你擁有的某個遊戲和這個項目衝突，Steam 不讓你領取",
+}
+
+
 def urllib_transport(method: str, url: str, form: dict[str, str] | None, headers: dict[str, str]) -> Response:
     data = urllib.parse.urlencode(form).encode() if form is not None else None
     hdrs = {"User-Agent": USER_AGENT, **headers}
@@ -142,12 +169,12 @@ def urllib_transport(method: str, url: str, form: dict[str, str] | None, headers
             heads: dict[str, list[str]] = {}
             for k, v in r.headers.items():
                 heads.setdefault(k.lower(), []).append(v)
-            return Response(r.status, heads, r.read())
+            return Response(r.status, heads, _inflate(r.read()))
     except urllib.error.HTTPError as e:
         heads = {}
         for k, v in (e.headers or {}).items():
             heads.setdefault(k.lower(), []).append(v)
-        return Response(e.code, heads, e.read() or b"")
+        return Response(e.code, heads, _inflate(e.read() or b""))
     except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
         raise SteamError(f"連不上 Steam：{getattr(e, 'reason', e)}") from None
 
@@ -378,6 +405,9 @@ class SteamAccount:
     @staticmethod
     def _refusal(r: Response, body: Any) -> str:
         """Why Steam turned a free license down, in words, with what Steam itself said."""
+        if isinstance(body, dict) and "purchaseresultdetail" in body:
+            code = int(body.get("purchaseresultdetail") or 0)
+            return PURCHASE_RESULT.get(code) or f"Steam 拒絕了這次領取（錯誤代碼 {code}）"
         text = re.sub(r"<(script|style)\b.*?</\1>", " ", r.body.decode("utf-8", "replace"), flags=re.S | re.I)
         text = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text))).strip()
         said = f"Steam 的回應：{text[:160]}" if text and not isinstance(body, list) else ""

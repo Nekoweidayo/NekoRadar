@@ -131,12 +131,15 @@ class App:
                 and deal.extra.get("steam_packageid")):
             raise SteamError("只有 Steam 限時免費的遊戲可以領取")
         appid = deal.extra.get("steam_appid")
+        from .config import LANG
+        from .sources.steam import app_name, item_info
+        region = str(self.config.settings.get("region") or "tw")
+        lang = LANG.get(region, ("english",))[0]
         parent = deal.extra.get("steam_parent_appid")
+        if "steam_parent_appid" not in deal.extra and deal.kind == "dlc" and appid:
+            parent = item_info(self.http, int(appid), region, lang).get("parent_appid")  # saved before this was kept
         if parent and int(parent) not in self.steam.owned()["apps"]:
-            from .sources.steam import app_name
-            region = str(self.config.settings.get("region") or "tw")
-            from .config import LANG
-            name = app_name(self.http, int(parent), region, LANG.get(region, ("english",))[0])
+            name = app_name(self.http, int(parent), region, lang)
             raise SteamError(f"這是《{name}》的 DLC，你的收藏庫裡沒有主程式，Steam 不讓你領。"
                              "先把主程式加入收藏庫（如果主程式免費，到商店頁按「開始遊戲」或「加入收藏庫」）再領")
         ok = self.steam.claim(int(deal.extra["steam_packageid"]), int(appid) if appid else None)

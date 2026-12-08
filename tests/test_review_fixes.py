@@ -157,7 +157,8 @@ class DownloadButtonTest(unittest.TestCase):
             def post_json(self, url, body): sent.append(body)
         n = dm.DiscordWebhook("d", {"type": "discord_webhook", "url": "https://discord.com/api/webhooks/1/x"}, H(), None)
         items = [{"title": str(i), "store": "epic", "url": f"https://e/{i}"} for i in range(5)]
-        n.send("r", items)
+        with mock.patch.object(dm, "DOWNLOAD_URL", ""):
+            n.send("r", items)
         self.assertNotIn("下載 NekoRadar", str(sent))
         sent.clear()
         with mock.patch.object(dm, "DOWNLOAD_URL", "https://github.com/x/y/releases/latest"):

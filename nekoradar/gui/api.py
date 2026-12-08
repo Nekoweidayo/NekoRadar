@@ -17,7 +17,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-from .. import __version__, autostart, qr, registry, tomlw
+from .. import AUTHOR, HOMEPAGE, __version__, autostart, qr, registry, tomlw
 from ..config import DEFAULT_SETTINGS, ConfigError, builtin_about, builtin_sources, load
 from ..engine import App
 from ..models import Deal
@@ -27,7 +27,7 @@ from ..steam_account import SteamError
 log = logging.getLogger("nekoradar.gui")
 
 UI_DEFAULTS = {"theme": "system", "accent": "", "close_to_tray": True, "start_minimized": False,
-               "card_size": "normal"}
+               "card_size": "normal", "check_updates": True}
 
 FIELD_LABELS = {
     "discount_pct": "折扣", "price_final": "售價", "price_original": "原價", "review_pct": "好評率",
@@ -78,6 +78,8 @@ class Api:
         registry.load_builtins()
         return {
             "version": __version__,
+            "homepage": HOMEPAGE,
+            "author": AUTHOR,
             "config_path": str(self._c.config_path),
             "fields": [{"key": k, "label": v} for k, v in FIELD_LABELS.items()],
             "ops": [{"key": k, "label": OP_LABELS.get(k, k)} for k in OPS],
@@ -159,6 +161,15 @@ class Api:
             hist.check_itad_key(key)
         hist.set_itad_key(key)
         return {"has_key": bool(key and key.strip())}
+
+    @safe
+    def check_update(self, force: bool = False) -> dict[str, Any]:
+        from .. import updates
+        try:
+            return updates.check(force=bool(force))
+        except Exception as e:
+            log.info("update check failed: %s", e)
+            raise ValueError("連不上 GitHub，稍後再試") from None
 
     @safe
     def open_url(self, url: str) -> bool:

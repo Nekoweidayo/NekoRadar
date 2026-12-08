@@ -25,6 +25,7 @@ function h(tag, attrs, ...kids) {
 }
 
 const ICONS = {
+  download: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
   tag: '<path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z"/><circle cx="7.5" cy="7.5" r="1.5"/>',
   filter: '<path d="M3 5h18M6 12h12M10 19h4"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
@@ -1213,7 +1214,9 @@ VIEWS.settings = () => {
         try { const r = await call("set_autostart", on); S.info.autostart = r.autostart; toast(r.autostart ? "已設定開機自動執行" : "已取消開機自動執行"); } catch { rerender(); }
       })) : null,
       row("關閉視窗時留在系統匣", "繼續在背景檢查和通知，而且幾乎不佔記憶體。要完全結束請在系統匣圖示按右鍵 → 結束。", switchEl(ui.close_to_tray, (on) => saveUi({ close_to_tray: on }))),
-      row("打開程式時不顯示視窗", "直接放在系統匣", switchEl(ui.start_minimized, (on) => saveUi({ start_minimized: on })))),
+      row("打開程式時不顯示視窗", "直接放在系統匣", switchEl(ui.start_minimized, (on) => saveUi({ start_minimized: on }))),
+      row("自動檢查新版本", "每天到 GitHub 看一次有沒有新版本，有的話在左下角提醒你。不會自動下載或安裝。",
+        switchEl(ui.check_updates !== false, (on) => saveUi({ check_updates: on })))),
     group("不想看到的",
       row("名稱有這些字就不顯示", "用頓號或逗號隔開，不分大小寫", words),
       h("div", { class: "setting", style: { alignItems: "flex-start" } }, h("div", { class: "txt" }, h("b", {}, "不再顯示的遊戲"), h("small", {}, "在特價詳細資料按「不再顯示這款」加入")), ignoreBox)),
@@ -1230,6 +1233,9 @@ VIEWS.settings = () => {
           onchange: (e) => saveSetting("request_interval_seconds", +e.target.value) })),
         row("設定檔", "所有選項都在這個檔案裡，包含畫面上沒有的", h("button", { class: "btn", onclick: editRawConfig }, "編輯設定檔")))),
     h("div", { class: "about" }, `NekoRadar ${S.info.version}`,
+      h("span", { class: "faint" }, "·"), h("span", {}, `由 ${S.info.author} 製作`),
+      h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: (e) => checkUpdate(true, e.currentTarget) }, "檢查更新"),
+      h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => call("open_url", S.info.homepage) }, "專案網頁"),
       h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => showGuide("start") }, "快速上手"),
       h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => call("open_folder") }, "打開資料夾")));
 };
@@ -1547,6 +1553,42 @@ window.nd = {
   },
 };
 
+// ------------------------------------------------------------------ updates
+async function checkUpdate(manual = false, btn = null) {
+  if (!manual && S.ui.check_updates === false) return;
+  const label = btn?.textContent;
+  if (btn) { btn.disabled = true; btn.textContent = "檢查中…"; }
+  try {
+    const r = manual ? await call("check_update", true) : await window.pywebview.api.check_update(false);
+    if (!r || r.error) return;
+    S.update = r;
+    showUpdatePill();
+    if (manual) {
+      if (r.newer) showUpdate();
+      else toast(r.latest ? `已經是最新版本（${r.current}）` : `目前是 ${r.current}，GitHub 上還沒有發布新的版本`, "ok", 5000);
+    }
+  } catch {} finally { if (btn) { btn.disabled = false; btn.textContent = label; } }
+}
+
+function showUpdatePill() {
+  $("#update-pill")?.remove();
+  if (!S.update?.newer) return;
+  const pill = h("button", { id: "update-pill", class: "update-pill", title: "有新版本", onclick: showUpdate },
+    icon("download"), h("span", {}, `新版本 ${S.update.latest}`));
+  $("#side .spacer").after(pill);
+}
+
+function showUpdate() {
+  const u = S.update;
+  const close = openModal(`NekoRadar ${u.latest} 可以下載了`, [
+    h("div", { class: "help" }, `你現在用的是 ${u.current}。下載新版的 zip，解壓縮後覆蓋原本的程式資料夾就好，設定和資料都會保留。`),
+    u.notes ? h("pre", { class: "release-notes" }, u.notes) : null,
+  ], [
+    h("button", { class: "btn", onclick: () => close() }, "之後再說"),
+    h("button", { class: "btn primary", onclick: () => { call("open_url", u.url); close(); } }, "前往下載"),
+  ]);
+}
+
 // ------------------------------------------------------------------ start
 async function boot() {
   $$("[data-icon]").forEach((i) => i.append(icon(i.dataset.icon)));
@@ -1566,5 +1608,6 @@ async function boot() {
   setInterval(() => { if (!document.hidden) refreshState(); }, 30000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshState(); });
   if (!S.ui.seen_intro) { showGuide("start"); saveUi({ seen_intro: true }); }
+  setTimeout(() => checkUpdate(), 4000);
 }
 window.addEventListener("pywebviewready", boot);

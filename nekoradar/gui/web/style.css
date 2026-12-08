@@ -477,3 +477,11 @@ h3.sub { margin: 6px 0 0; font: 700 15px/1.3 var(--display); }
 [data-theme="light"] .linkish:not(.muted), [data-theme="light"] .ev .items a { color: color-mix(in srgb, var(--accent) 68%, #000); }
 .tile .desc .terms { color: var(--text); margin-top: 2px; }
 .tile .foot select { height: 28px; font-size: 12.5px; padding: 0 6px; }
+.update-pill { display: flex; align-items: center; gap: 8px; margin: 0 10px 6px; padding: 8px 12px; border-radius: var(--r-m);
+  background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; text-align: left; }
+.update-pill:hover { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+.update-pill svg { width: 16px; height: 16px; flex: none; }
+.release-notes { white-space: pre-wrap; max-height: 260px; overflow: auto; background: var(--raise); border-radius: var(--r-m);
+  padding: 12px 14px; font: 13px/1.6 inherit; margin: 12px 0 0; }
+@media (max-width: 900px) { .update-pill span { display: none; } .update-pill { justify-content: center; padding: 8px; } }

@@ -15,8 +15,11 @@ if ($LASTEXITCODE -ne 0) { throw "tests failed" }
 
 & $py -m nekoradar.gui.icon nekoradar\gui\web\icon.ico | Out-Null
 
+& $py tools\version_info.py build\version_info.txt | Out-Null
+
 & $py -m PyInstaller --noconfirm --clean --windowed --onedir --name NekoRadar `
     --icon nekoradar\gui\web\icon.ico `
+    --version-file build\version_info.txt `
     --add-data "nekoradar\gui\web;nekoradar\gui\web" `
     --add-data "config.example.toml;." `
     --hidden-import pystray._win32 `

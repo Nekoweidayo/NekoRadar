@@ -21,6 +21,16 @@ class SecurityTest(unittest.TestCase):
         self.assertNotIn("123", str(e))
         self.assertIn("discord.com", str(e))
 
+    def test_only_web_urls_are_requested(self):
+        from nekodeals.net import Http
+        for bad in ("file:///C:/Windows/win.ini", "ftp://x/y", "C:/secret.txt"):
+            with self.assertRaises(HttpError):
+                Http(retries=0).request(bad)
+
+    def test_powershell_full_path(self):
+        from nekodeals.notifiers.toast import _powershell
+        self.assertTrue(_powershell().lower().endswith("/".join(["system32", "windowspowershell", "v1.0", "powershell.exe"]).replace("/", chr(92))))
+
     def test_huge_repeat_refused(self):
         with self.assertRaises(RuleError):
             eval_expr(compile_expr("'a' * 100000000 == ''"), {})

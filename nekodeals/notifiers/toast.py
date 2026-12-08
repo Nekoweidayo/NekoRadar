@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 from .. import paths
 from ..registry import notifier
@@ -76,6 +77,13 @@ foreach ($t in $items) {
 """
 
 
+def _powershell() -> str:
+    """Full path, so a powershell.exe in the current folder or on PATH can't stand in for it."""
+    root = os.environ.get("SystemRoot") or r"C:\Windows"
+    full = Path(root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    return str(full) if full.exists() else "powershell.exe"
+
+
 @notifier("windows_toast")
 class WindowsToast(Notifier):
     label = "Windows 通知"
@@ -107,7 +115,7 @@ class WindowsToast(Notifier):
         env = {**os.environ, "NEKODEALS_AUMID": app_id(), "NEKODEALS_TOAST": base64.b64encode(
             json.dumps(toasts, ensure_ascii=False).encode("utf-8")).decode("ascii")}
         result = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+            [_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
              "-Command", PS_SCRIPT],
             env=env, capture_output=True, timeout=60,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

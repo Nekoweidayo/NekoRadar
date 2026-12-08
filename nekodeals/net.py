@@ -53,7 +53,10 @@ class Http:
                 data: bytes | None = None, headers: dict[str, str] | None = None) -> bytes:
         if params:
             url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params, doseq=True)
-        host = urllib.parse.urlsplit(url).netloc
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme not in ("http", "https"):
+            raise HttpError(url, None, "只支援 http:// 或 https:// 網址")
+        host = parts.netloc
         hdrs = {"User-Agent": self.user_agent, "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8"}
         hdrs.update(headers or {})
         last_err: HttpError | None = None

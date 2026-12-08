@@ -1,5 +1,5 @@
 # Shared price history: twice a day, record the prices of every Steam game on sale
-# (Taiwan region) into the `price-data` branch. NekoDeals reads these files to draw
+# (Taiwan region) into the `price-data` branch. NekoRadar reads these files to draw
 # price history. Only this workflow writes; the app only downloads.
 name: price-data
 

@@ -98,7 +98,7 @@ def parse_quiet_hours(text: str) -> tuple[int, int] | None:
 def load(path: Path | str) -> Config:
     path = Path(path).resolve()
     if not path.exists():
-        raise ConfigError([f"找不到設定檔 {path}，先執行 `python -m nekodeals init`"])
+        raise ConfigError([f"找不到設定檔 {path}，先執行 `python -m nekoradar init`"])
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     except tomllib.TOMLDecodeError as e:

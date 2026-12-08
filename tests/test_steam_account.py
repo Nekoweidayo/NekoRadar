@@ -7,9 +7,9 @@ import urllib.parse
 
 import helpers  # noqa: F401  (puts the repo on sys.path)
 
-from nekodeals import qr, secret, steam_account
-from nekodeals.steam_account import Response, SteamAccount, SteamError, pb
-from nekodeals.store import Store
+from nekoradar import qr, secret, steam_account
+from nekoradar.steam_account import Response, SteamAccount, SteamError, pb
+from nekoradar.store import Store
 
 
 def jwt(claims):

@@ -5,7 +5,7 @@ Every run looks at all Steam games on sale in one region and appends a point to
 sale last run but are not any more are looked up again, so the moment a sale
 ends (price back to normal) is recorded too.
 
-NekoDeals downloads these files to draw the price wave, so everyone gets the
+NekoRadar downloads these files to draw the price wave, so everyone gets the
 same history without an API key, and nobody uploads anything.
 
 Usage: python tools/price_collector.py --data DIR [--cc tw] [--max-pages 400]
@@ -21,10 +21,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from nekodeals.net import Http  # noqa: E402
-from nekodeals.sources import Context  # noqa: E402
-from nekodeals.sources.steam import SteamApps, SteamSearch  # noqa: E402
-from nekodeals.store import Store  # noqa: E402
+from nekoradar.net import Http  # noqa: E402
+from nekoradar.sources import Context  # noqa: E402
+from nekoradar.sources.steam import SteamApps, SteamSearch  # noqa: E402
+from nekoradar.store import Store  # noqa: E402
 
 log = logging.getLogger("collector")
 FORMAT = 1

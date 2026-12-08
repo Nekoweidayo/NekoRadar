@@ -24,7 +24,7 @@ from ..models import Deal
 from ..rules import OPS, Rule, RuleError, sort_values
 from ..steam_account import SteamError
 
-log = logging.getLogger("nekodeals.gui")
+log = logging.getLogger("nekoradar.gui")
 
 UI_DEFAULTS = {"theme": "system", "accent": "", "close_to_tray": True, "start_minimized": False,
                "card_size": "normal"}
@@ -69,7 +69,7 @@ def safe(fn):
 
 class Api:
     def __init__(self, controller):
-        self._c = controller   # nekodeals.gui.app.Controller
+        self._c = controller   # nekoradar.gui.app.Controller
 
     # ------------------------------------------------------------ meta
     @safe
@@ -309,7 +309,7 @@ class Api:
             notifier = cls(name, cfg, app.http, app.config.base)
         else:
             notifier = app.notifiers[name]
-        sample = Deal(store="steam", id="0", title="NekoDeals 測試通知", url="https://store.steampowered.com/",
+        sample = Deal(store="steam", id="0", title="NekoRadar 測試通知", url="https://store.steampowered.com/",
                       currency="TWD", price_final=0, price_original=299, discount_pct=100, free_to_keep=True,
                       ends_at=int(time.time()) + 86400 * 3, tags=["測試"], source="test")
         notifier.send("測試", [{**sample.fields(), "rule": "測試"}])
@@ -363,5 +363,5 @@ def backup(path: Path) -> None:
 
 
 def dump(raw: dict[str, Any]) -> str:
-    return tomlw.dumps(raw, header="# NekoDeals 設定檔（由程式寫入；也可以手動編輯）")
+    return tomlw.dumps(raw, header="# NekoRadar 設定檔（由程式寫入；也可以手動編輯）")
 

@@ -1,5 +1,5 @@
 # Packages the desktop program needs (pinned; tested with Python 3.13).
-# The core scanner (python -m nekodeals) uses only the standard library.
+# The core scanner (python -m nekoradar) uses only the standard library.
 pywebview==6.2.1
 pystray==0.19.5
 pillow==13.0.0

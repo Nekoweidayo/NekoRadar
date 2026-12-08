@@ -1,4 +1,4 @@
-/* NekoDeals UI. Plain JS; talks to Python through window.pywebview.api. */
+/* NekoRadar UI. Plain JS; talks to Python through window.pywebview.api. */
 "use strict";
 
 // ------------------------------------------------------------------ helpers
@@ -473,7 +473,7 @@ function priceChart(hist, currency) {
       h("b", {}, s.price === 0 ? "免費" : money(s.price))))) : null;
 
   const srcs = new Set(pts.map((p) => p.src || "local"));
-  const from = [srcs.has("local") ? "這台電腦的紀錄" : null, srcs.has("shared") ? "NekoDeals 共享紀錄" : null,
+  const from = [srcs.has("local") ? "這台電腦的紀錄" : null, srcs.has("shared") ? "NekoRadar 共享紀錄" : null,
     srcs.has("itad") ? "IsThereAnyDeal" : null].filter(Boolean).join("、");
   return h("div", { class: "chart-box" }, readout, svg, list,
     h("div", { class: "help" }, `${fmtDay(pts[0].ts)} 起的紀錄，資料來自${from}。`,
@@ -1096,7 +1096,7 @@ VIEWS.sources = () => {
   const regionOpts = REGIONS.some(([r]) => r === region) ? REGIONS : [[region, region.toUpperCase()], ...REGIONS];
   const builtin = list.filter((s) => s.builtin), extra = list.filter((s) => !s.builtin);
   return h("div", {},
-    intro("NekoDeals 會定時到這些地方找特價。查詢方式都已經設定好，只要決定要不要開。", "sources"),
+    intro("NekoRadar 會定時到這些地方找特價。查詢方式都已經設定好，只要決定要不要開。", "sources"),
     h("div", { class: "tiles" }, builtin.map(card)),
     extra.length ? [h("div", { class: "stack-title", style: { margin: "32px 0 12px" } }, "其他來源（寫在設定檔裡）"), h("div", { class: "tiles" }, extra.map(card))] : null,
     h("div", { class: "stack" }, h("div", { class: "stack-title" }, "檢查方式"),
@@ -1151,7 +1151,7 @@ VIEWS.activity = () => {
 };
 
 // ------------------------------------------------------------------ settings
-const ACCENTS = ["#ff8a3d", "#ff5c8a", "#4c9dff", "#22c3b0", "#5cc96b", "#a57cff"];
+const ACCENTS = ["#a98bff", "#ff8a3d", "#ff5c8a", "#4c9dff", "#22c3b0", "#5cc96b"];
 
 VIEWS.settings = () => {
   const raw = S.config || {};
@@ -1214,13 +1214,13 @@ VIEWS.settings = () => {
           if (!(await confirmBox("忘記已經通知過哪些特價？", "下次檢查時，目前符合規則的特價會重新通知一次。", "確定"))) return;
           const r = await call("forget_notified"); toast(`已清除 ${r.removed} 筆通知記錄`);
         } }, "重新通知…")),
-        row("下載共享價格紀錄", "從 NekoDeals 專案下載每天自動記錄的 Steam 價格，看得到更早的特價。只下載，不會上傳任何東西。",
+        row("下載共享價格紀錄", "從 NekoRadar 專案下載每天自動記錄的 Steam 價格，看得到更早的特價。只下載，不會上傳任何東西。",
           switchEl(st.shared_history !== false, (on) => saveSetting("shared_history", on, on ? "已開啟" : "已關閉"))),
         itadRow(row),
         row("對同一個網站的請求間隔", "秒。太短可能被商店暫時封鎖", h("input", { type: "number", min: 0.5, step: 0.5, value: st.request_interval_seconds ?? 1.5, style: { width: "90px" },
           onchange: (e) => saveSetting("request_interval_seconds", +e.target.value) })),
         row("設定檔", "所有選項都在這個檔案裡，包含畫面上沒有的", h("button", { class: "btn", onclick: editRawConfig }, "編輯設定檔")))),
-    h("div", { class: "about" }, `NekoDeals ${S.info.version}`,
+    h("div", { class: "about" }, `NekoRadar ${S.info.version}`,
       h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => showGuide("start") }, "快速上手"),
       h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => call("open_folder") }, "打開資料夾")));
 };
@@ -1250,7 +1250,7 @@ const GUIDES = {
   sources: {
     title: "資料來源是什麼",
     steps: [
-      "NekoDeals 會定時到 Steam 和 Epic 查詢特價，這些查詢方式都已經內建好了。",
+      "NekoRadar 會定時到 Steam 和 Epic 查詢特價，這些查詢方式都已經內建好了。",
       "Epic 免費遊戲：每週的免費遊戲和下週預告。Steam 限時免費：原本要錢、現在可以免費領的遊戲。",
       "Steam 特價：評價最高的 200 款特價遊戲。Steam 願望清單：登入 Steam 後，你願望清單裡的特價。",
       "不需要的關掉即可。「商店地區」決定價格和遊戲名稱用哪個地區的。",
@@ -1281,7 +1281,7 @@ const GUIDES = {
       "在 Discord 打開你要收通知的伺服器（需要有「管理 Webhook」權限，自己的伺服器就有）。",
       "伺服器名稱 → 「伺服器設定」 → 「整合」 → 「Webhook」。",
       "按「新 Webhook」，選擇要發訊息的頻道，名稱可以隨便取。",
-      "按「複製 Webhook 網址」，回到 NekoDeals 貼到「Webhook 網址」，按「傳送測試」確認。",
+      "按「複製 Webhook 網址」，回到 NekoRadar 貼到「Webhook 網址」，按「傳送測試」確認。",
       "這個網址等於發文的鑰匙，不要分享給別人。",
     ],
   },
@@ -1289,9 +1289,9 @@ const GUIDES = {
     title: "怎麼申請 IsThereAnyDeal 金鑰",
     steps: [
       "到 IsThereAnyDeal 網站註冊並登入帳號（免費）。建議驗證 email，使用上限會比較高。",
-      "打開「My Apps」頁面（按下面的按鈕），註冊一個新的應用程式，名稱可以填 NekoDeals。",
+      "打開「My Apps」頁面（按下面的按鈕），註冊一個新的應用程式，名稱可以填 NekoRadar。",
       "註冊完成後頁面會顯示 API Key，把它複製起來。",
-      "回到 NekoDeals 的「設定 → 進階設定 → IsThereAnyDeal 金鑰」，貼上後按「儲存」。",
+      "回到 NekoRadar 的「設定 → 進階設定 → IsThereAnyDeal 金鑰」，貼上後按「儲存」。",
       "之後打開 Steam 遊戲的詳細資料，價格圖就會包含以前的特價紀錄。",
     ],
     url: ["打開 My Apps 頁面", "https://isthereanydeal.com/apps/my/"],
@@ -1438,7 +1438,7 @@ function steamLogin() {
     pass.addEventListener("keydown", (e) => { if (e.key === "Enter") go.click(); });
     pane.replaceChildren(h("div", { class: "conds", style: { maxWidth: "360px" } },
       field("帳號", user), field("密碼", pass), h("div", {}, go),
-      h("div", { class: "help" }, "密碼只用來向 Steam 登入，NekoDeals 不會保存。")));
+      h("div", { class: "help" }, "密碼只用來向 Steam 登入，NekoRadar 不會保存。")));
     say("");
     setTimeout(() => user.focus(), 0);
   }
@@ -1464,7 +1464,7 @@ function steamLogin() {
       h("button", { class: mode === "password" ? "on" : "", onclick: () => mode !== "password" && showPassword() }, "用帳號密碼"));
   }
   const close = openModal("登入 Steam", [tabs, pane, status,
-    h("div", { class: "help" }, "登入資料只存在這台電腦，並用 Windows 加密。NekoDeals 只會領免費遊戲，不會購買。")], [
+    h("div", { class: "help" }, "登入資料只存在這台電腦，並用 Windows 加密。NekoRadar 只會領免費遊戲，不會購買。")], [
     h("button", { class: "btn", onclick: () => close() }, "取消")],
   { onClose: () => { if (alive) { alive = false; window.pywebview.api.steam_login_cancel(); } } });
   showQr();

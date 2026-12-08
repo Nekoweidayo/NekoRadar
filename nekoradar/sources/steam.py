@@ -205,7 +205,7 @@ class SteamWishlist(SteamSource):
 
     def app_ids(self) -> list[int]:
         steamid = str(self.cfg.get("steamid", "")).strip()
-        if steamid == "auto":  # the account signed in to NekoDeals
+        if steamid == "auto":  # the account signed in to NekoRadar
             steamid = str((self.ctx.store.get("steam:account") or {}).get("steamid") or "")
             if not steamid:
                 return []  # not signed in: nothing to do, not an error

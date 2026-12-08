@@ -1,20 +1,21 @@
-/* NekoDeals UI
+/* NekoRadar UI
    A game-store layout: big artwork, a hero for giveaways, tiles instead of forms.
    Spacing scale 4/8/12/16/24/32, radii 8/12/16. Plain CSS (no blur, no filters)
    so it stays cheap to render without the GPU. */
 :root {
-  --accent: #ff8a3d;            /* the cat's orange; overridden by the user's choice */
+  --accent: #a98bff;            /* the radar's violet glow; overridden by the user's choice */
   --on-accent: #1b1006;
   --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", system-ui, sans-serif;
   --display: "Segoe UI Variable Display", "Segoe UI", "Microsoft JhengHei UI", system-ui, sans-serif;
   --mono: "Cascadia Mono", Consolas, monospace;
   --r-s: 8px; --r-m: 12px; --r-l: 16px;
+  --content-max: 1680px;
   --sale: #3ddc84; --on-sale: #052e16; --gold: #ffc94d;
 }
 [data-theme="dark"] {
-  --bg: #0f1116; --bg-glow: rgba(255,138,61,.10);
-  --side: #0b0d11; --panel: #171a21; --panel-2: #1d2129; --panel-3: #262b35; --raise: #2c323e;
-  --line: #242934; --line-strong: #323946; --edge: rgba(255,255,255,.05);
+  --bg: #0f0e17; --bg-glow: rgba(169,139,255,.10);
+  --side: #0b0a12; --panel: #17161f; --panel-2: #1d1b27; --panel-3: #272435; --raise: #2d2a3c;
+  --line: #25222f; --line-strong: #34303f; --edge: rgba(255,255,255,.05);
   --text: #eef1f6; --muted: #a2aab9; --faint: #6c7486;
   --good: #3ddc84; --warn: #ffc94d; --bad: #ff6b6b;
   --hover: rgba(255,255,255,.04); --press: rgba(255,255,255,.07);
@@ -22,7 +23,7 @@
   color-scheme: dark;
 }
 [data-theme="light"] {
-  --bg: #f4f5f8; --bg-glow: rgba(255,138,61,.10);
+  --bg: #f5f4f9; --bg-glow: rgba(169,139,255,.12);
   --side: #eceef3; --panel: #ffffff; --panel-2: #f7f8fa; --panel-3: #eef0f4; --raise: #ffffff;
   --line: #e3e6ec; --line-strong: #d2d6de; --edge: rgba(255,255,255,.6);
   --text: #171a21; --muted: #5b6372; --faint: #8b93a3;
@@ -67,11 +68,13 @@ svg.ic { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-wid
 /* ---------- main ---------- */
 main { flex: 1; display: flex; flex-direction: column; min-width: 0;
   background: radial-gradient(1100px 420px at 70% -160px, var(--bg-glow), transparent 70%), var(--bg); }
-#top { display: flex; align-items: center; gap: 14px; padding: 18px 32px 6px; }
+#top { display: flex; align-items: center; gap: 14px; padding: 18px 44px 6px 32px; max-width: calc(var(--content-max) + 76px) !important; }
 #top h1 { margin: 0; font: 700 22px/1.25 var(--display); letter-spacing: -.2px; }
 #scan-status { font-size: 12.5px; }
-#view { flex: 1; overflow: auto; padding: 8px 32px 48px; scroll-behavior: smooth; }
-#view > div { max-width: 1240px; }
+#view { flex: 1; overflow: auto; padding: 8px 32px 48px; scroll-behavior: smooth; min-width: 0; }
+#top, #view > div { width: 100%; max-width: var(--content-max); margin-left: auto; margin-right: auto; }
+#top { box-sizing: border-box; }
+#view { scrollbar-gutter: stable; }
 #banner { margin: 0 32px 12px; padding: 12px 16px; border-radius: var(--r-m); font-size: 13px; white-space: pre-wrap;
   background: color-mix(in srgb, var(--bad) 12%, var(--panel)); border: 1px solid color-mix(in srgb, var(--bad) 35%, transparent);
   display: flex; gap: 12px; align-items: flex-start; }
@@ -262,7 +265,8 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
 .rows { display: flex; flex-direction: column; gap: 8px; }
 
 /* settings page */
-.settings { display: flex; flex-direction: column; gap: 24px; max-width: 860px; }
+.settings { display: flex; flex-direction: column; gap: 24px; }
+.settings > *, #view .stack, #view .rows, #view .log { max-width: 900px; }
 .group .box { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-l); overflow: hidden; }
 .group h3 { margin-bottom: 10px; }
 .setting { border: 0; border-radius: 0; background: transparent; border-top: 1px solid var(--line); }
@@ -438,13 +442,35 @@ h3.sub { margin: 6px 0 0; font: 700 15px/1.3 var(--display); }
 .toast.out { opacity: 0; transform: translateX(12px); }
 .toast.error { border-left-color: var(--bad); }
 
-@media (max-width: 1100px) {
-  #side { width: 68px; padding-left: 10px; padding-right: 10px; }
+/* Narrower windows (or Windows display scaling at 125-150%): step down gradually. */
+@media (max-width: 1180px) {
+  #side { width: 184px; }
+  #top { padding-left: 24px; padding-right: 36px; }
+  #view { padding-left: 24px; padding-right: 24px; }
+  .hero-grid { grid-template-columns: 1.4fr 1fr; }
+}
+@media (max-width: 900px) {
+  #side { width: 60px; padding-left: 8px; padding-right: 8px; }
   #side .brand span, #side .nav span, .nav .count { display: none; }
   .brand { justify-content: center; padding-left: 0; padding-right: 0; }
   .nav { justify-content: center; padding: 0; }
-  #top, #view { padding-left: 28px; padding-right: 28px; }
+  #top { padding-left: 20px; padding-right: 32px; }
+  #view { padding-left: 20px; padding-right: 20px; }
+  #scan-status { display: none; }
   .hero-grid { grid-template-columns: 1fr; }
+  .hero-card.main { min-height: 210px; }
+  .hero-side { flex-direction: row; }
+  .hero-side .hero-card { min-height: 96px; }
+  .section-title { flex-wrap: wrap; }
+  .search input { width: 180px; }
+  .tiles { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+  .scard, .setting { flex-wrap: wrap; }
+  .setting .txt { min-width: 220px; }
+}
+@media (max-width: 620px) {
+  .hero-side { flex-direction: column; }
+  .title-tools { width: 100%; }
+  .title-tools select { flex: 1; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 /* light theme: accent-coloured text needs more contrast than accent fills */

@@ -7,7 +7,7 @@ from pathlib import Path
 from . import paths
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-VALUE = "NekoDeals"
+VALUE = "NekoRadar"
 
 
 def supported() -> bool:
@@ -19,8 +19,25 @@ def command() -> str:
         return f'"{sys.executable}" --minimized'
     exe = Path(sys.executable)
     pythonw = exe.with_name("pythonw.exe")
-    launcher = paths.CODE_ROOT / "NekoDeals.pyw"
+    launcher = paths.CODE_ROOT / "NekoRadar.pyw"
     return f'"{pythonw if pythonw.exists() else exe}" "{launcher}" --minimized'
+
+
+def migrate() -> None:
+    """The app was called NekoDeals: move its start-with-Windows entry to the new name."""
+    if not supported():
+        return
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as k:
+            try:
+                winreg.QueryValueEx(k, paths.OLD_NAME)
+            except OSError:
+                return
+            winreg.DeleteValue(k, paths.OLD_NAME)
+            winreg.SetValueEx(k, VALUE, 0, winreg.REG_SZ, command())
+    except OSError:
+        pass
 
 
 def enabled() -> bool:

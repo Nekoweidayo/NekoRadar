@@ -1,4 +1,4 @@
-"""Price history from outside this PC, merged with what NekoDeals recorded itself.
+"""Price history from outside this PC, merged with what NekoRadar recorded itself.
 
 - Shared history: files written twice a day by tools/price_collector.py (GitHub
   Actions) into the project's `price-data` branch. Read-only, no key needed.
@@ -15,9 +15,9 @@ from typing import Any
 from . import secret
 from .net import Http, HttpError
 
-log = logging.getLogger("nekodeals.history")
+log = logging.getLogger("nekoradar.history")
 
-SHARED_URL = "https://raw.githubusercontent.com/Nekoweidayo/NekoDeals/price-data"
+SHARED_URL = "https://raw.githubusercontent.com/Nekoweidayo/NekoRadar/price-data"
 ITAD = "https://api.isthereanydeal.com"
 ITAD_STEAM_SHOP = 61   # GET /service/shops/v1: {"id": 61, "title": "Steam"}
 ITAD_KEY = "itad:key"

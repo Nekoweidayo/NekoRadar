@@ -3,10 +3,10 @@ import unittest
 
 from helpers import FakeHttp, fixture
 
-from nekodeals.sources import Context
-from nekodeals.sources.epic import parse_feed
-from nekodeals.sources.steam import SteamApps, SteamSearch, SteamWishlist, item_to_deal, parse_search_html
-from nekodeals.store import Store
+from nekoradar.sources import Context
+from nekoradar.sources.epic import parse_feed
+from nekoradar.sources.steam import SteamApps, SteamSearch, SteamWishlist, item_to_deal, parse_search_html
+from nekoradar.store import Store
 
 
 class EpicFeed(unittest.TestCase):

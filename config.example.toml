@@ -1,6 +1,6 @@
-# NekoDeals 設定檔（TOML）
-# 複製成 config.toml 後修改：python -m nekodeals init
-# 檢查：python -m nekodeals check      可用欄位：python -m nekodeals fields
+# NekoRadar 設定檔（TOML）
+# 複製成 config.toml 後修改：python -m nekoradar init
+# 檢查：python -m nekoradar check      可用欄位：python -m nekoradar fields
 
 [settings]
 interval_minutes = 360              # 來源預設掃描間隔（各來源可覆寫）
@@ -44,7 +44,7 @@ max_each = 3                        # 超過就合併成一則摘要
 
 # [notifiers.ha]
 # type = "webhook"                  # POST JSON 到任何網址
-# url = "http://127.0.0.1:8123/api/webhook/nekodeals"
+# url = "http://127.0.0.1:8123/api/webhook/nekoradar"
 
 # [notifiers.script]
 # type = "command"                  # 執行自己的程式，stdin 收到 JSON

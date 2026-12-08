@@ -28,7 +28,7 @@ class Source:
         self.name = name
         self.cfg = {**self.defaults, **cfg}
         self.ctx = ctx
-        self.log = logging.getLogger(f"nekodeals.source.{name}")
+        self.log = logging.getLogger(f"nekoradar.source.{name}")
 
     @property
     def interval_minutes(self) -> float:

@@ -5,10 +5,10 @@ from pathlib import Path
 
 from helpers import FakeHttp
 
-from nekodeals.history import SHARED_URL, History
-from nekodeals.models import Deal
-from nekodeals.net import HttpError
-from nekodeals.store import Store
+from nekoradar.history import SHARED_URL, History
+from nekoradar.models import Deal
+from nekoradar.net import HttpError
+from nekoradar.store import Store
 
 DAY = 86400
 DEAL = Deal(store="steam", id="10", title="X", currency="TWD", price_final=26, price_original=268,

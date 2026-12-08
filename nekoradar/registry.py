@@ -10,7 +10,7 @@ import logging
 from pathlib import Path
 from typing import Callable
 
-log = logging.getLogger("nekodeals.registry")
+log = logging.getLogger("nekoradar.registry")
 
 SOURCES: dict[str, type] = {}
 NOTIFIERS: dict[str, type] = {}
@@ -51,7 +51,7 @@ def load_plugins(folder: Path) -> list[str]:
     for path in sorted(folder.glob("*.py")):
         if path.name.startswith("_"):
             continue
-        spec = importlib.util.spec_from_file_location(f"nekodeals_plugin_{path.stem}", path)
+        spec = importlib.util.spec_from_file_location(f"nekoradar_plugin_{path.stem}", path)
         if not spec or not spec.loader:
             continue
         try:

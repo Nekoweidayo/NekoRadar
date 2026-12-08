@@ -11,9 +11,9 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-log = logging.getLogger("nekodeals.net")
+log = logging.getLogger("nekoradar.net")
 
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) NekoDeals/0.1"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) NekoRadar/0.1"
 
 
 def _short(url: str) -> str:

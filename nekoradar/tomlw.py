@@ -1,4 +1,4 @@
-"""Minimal TOML writer for the config shape NekoDeals uses (tomllib only reads)."""
+"""Minimal TOML writer for the config shape NekoRadar uses (tomllib only reads)."""
 from __future__ import annotations
 
 import math

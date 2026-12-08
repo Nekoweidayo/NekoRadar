@@ -1,6 +1,6 @@
-"""Copy the license texts of everything bundled into NekoDeals.exe into <dest>.
+"""Copy the license texts of everything bundled into NekoRadar.exe into <dest>.
 
-Usage: python tools/collect_licenses.py dist/NekoDeals/licenses
+Usage: python tools/collect_licenses.py dist/NekoRadar/licenses
 """
 from __future__ import annotations
 
@@ -19,9 +19,9 @@ def main(dest: Path) -> None:
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
-    lines = ["NekoDeals is free software under the GNU General Public License v3.0 (see NekoDeals-LICENSE.txt).",
+    lines = ["NekoRadar is free software under the GNU General Public License v3.0 (see NekoRadar-LICENSE.txt).",
              "", "It bundles the following third-party software, each under its own license:", ""]
-    shutil.copy(ROOT / "LICENSE", dest / "NekoDeals-LICENSE.txt")
+    shutil.copy(ROOT / "LICENSE", dest / "NekoRadar-LICENSE.txt")
 
     py_license = Path(sys.base_prefix) / "LICENSE.txt"
     if py_license.exists():

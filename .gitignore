@@ -7,5 +7,5 @@ __pycache__/
 build/
 dist/
 *.spec
-nekodeals/gui/web/icon.png
+
 *.bak

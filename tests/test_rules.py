@@ -2,9 +2,9 @@ import unittest
 
 import helpers  # noqa: F401  (sys.path)
 
-from nekodeals.models import Deal
-from nekodeals.notifiers import render
-from nekodeals.rules import Rule, RuleError, compile_expr, eval_expr
+from nekoradar.models import Deal
+from nekoradar.notifiers import render
+from nekoradar.rules import Rule, RuleError, compile_expr, eval_expr
 
 
 def deal(**kw):

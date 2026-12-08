@@ -2,7 +2,7 @@
 
 Sign-in uses Steam's own IAuthenticationService (the same flow as the Steam
 website): either a QR code scanned with the Steam mobile app, or account name +
-password (+ Steam Guard). NekoDeals never stores the password; it keeps only
+password (+ Steam Guard). NekoRadar never stores the password; it keeps only
 the refresh token, encrypted for the current Windows user (see secret.py).
 
 With the refresh token we get store.steampowered.com cookies and can
@@ -28,7 +28,7 @@ from typing import Any, Callable
 from . import secret
 from .net import USER_AGENT
 
-log = logging.getLogger("nekodeals.steam")
+log = logging.getLogger("nekoradar.steam")
 
 AUTH = "https://api.steampowered.com/IAuthenticationService/"
 STORE = "https://store.steampowered.com"
@@ -210,12 +210,12 @@ class SteamAccount:
 
     @staticmethod
     def _device() -> list[tuple[int, str, Any]]:
-        return [(1, "str", "NekoDeals (Windows)"), (2, "uint", 2)]  # platform: WebBrowser
+        return [(1, "str", "NekoRadar (Windows)"), (2, "uint", 2)]  # platform: WebBrowser
 
     # ------------------------------------------------ sign-in: QR code
     def begin_qr(self) -> dict[str, Any]:
         res = self._api("BeginAuthSessionViaQR", [
-            (1, "str", "NekoDeals (Windows)"), (2, "uint", 2), (3, "msg", self._device()), (4, "str", "Community")])
+            (1, "str", "NekoRadar (Windows)"), (2, "uint", 2), (3, "msg", self._device()), (4, "str", "Community")])
         self.pending = {"kind": "qr", "client_id": int(res["client_id"]),
                         "request_id": base64.b64decode(res["request_id"]),
                         "interval": float(res.get("interval") or 5), "challenge_url": res["challenge_url"]}
@@ -229,7 +229,7 @@ class SteamAccount:
         key = self._api("GetPasswordRSAPublicKey", [(1, "str", account)], get=True)
         enc = rsa_encrypt(password, key["publickey_mod"], key["publickey_exp"])
         res = self._api("BeginAuthSessionViaCredentials", [
-            (1, "str", "NekoDeals (Windows)"), (2, "str", account), (3, "str", enc),
+            (1, "str", "NekoRadar (Windows)"), (2, "str", account), (3, "str", enc),
             (4, "uint", int(key["timestamp"])), (5, "bool", True), (6, "uint", 2), (7, "uint", 1),
             (8, "str", "Community"), (9, "msg", self._device())])
         kinds = [int(c.get("confirmation_type", 0)) for c in res.get("allowed_confirmations") or []]

@@ -1,4 +1,4 @@
-"""NekoDeals desktop app: WebView2 window + tray icon + background scheduler."""
+"""NekoRadar desktop app: WebView2 window + tray icon + background scheduler."""
 from __future__ import annotations
 
 import ctypes
@@ -22,10 +22,10 @@ from ..steam_account import SteamAccount
 from ..store import Store
 from .api import UI_DEFAULTS, Api, backup, dump, validate_text
 
-log = logging.getLogger("nekodeals.gui")
+log = logging.getLogger("nekoradar.gui")
 WEB = Path(__file__).resolve().parent / "web"
-TITLE = "NekoDeals"
-SHOW_EVENT = "Local\\NekoDeals.Show"   # a second launch sets this to bring the window back
+TITLE = "NekoRadar"
+SHOW_EVENT = "Local\\NekoRadar.Show"   # a second launch sets this to bring the window back
 
 
 class Controller:
@@ -87,7 +87,7 @@ class Controller:
                 self.config_error, self.app = str(e), None
                 return
             if self.store is None:
-                self.store = Store(cfg.resolve(cfg.settings["data_dir"]) / "nekodeals.db")
+                self.store = Store(paths.db_file(cfg.resolve(cfg.settings["data_dir"])))
             self.app = App(cfg, store=self.store)
             self.config_error = None
         self._wake.set()  # intervals may have changed
@@ -166,7 +166,7 @@ class Controller:
             self.progress = f"正在掃描 {info['name']}…" if stage == "source" else ""
             self.push("scan_progress", {"text": self.progress})
             if self.tray:
-                self.tray.title = "NekoDeals：正在檢查特價…"
+                self.tray.title = "NekoRadar：正在檢查特價…"
 
         try:
             rep = app.scan(only=only, only_due=only_due, progress=progress, stored_only=stored_only)
@@ -206,7 +206,7 @@ class Controller:
                 ctypes.windll.user32.SetForegroundWindow(hwnd)
 
     def listen_for_show(self) -> None:
-        """Wait for a second NekoDeals launch to ask for the window."""
+        """Wait for a second NekoRadar launch to ask for the window."""
         if sys.platform != "win32":
             return
         k32 = ctypes.windll.kernel32
@@ -236,8 +236,8 @@ class Controller:
         # tray keeps checking in a few MB. Opening it again starts a fresh window.
         if not self.ui.get("tray_hint_shown"):
             try:
-                self.tray.notify("NekoDeals 會在背景繼續檢查特價。點右下角的圖示打開視窗；要完全關閉請按右鍵 → 結束。",
-                                 "NekoDeals 還在執行")
+                self.tray.notify("NekoRadar 會在背景繼續檢查特價。點右下角的圖示打開視窗；要完全關閉請按右鍵 → 結束。",
+                                 "NekoRadar 還在執行")
             except Exception:
                 pass
             self.save_ui({"tray_hint_shown": True})
@@ -273,7 +273,7 @@ class Controller:
     def update_tray_title(self) -> None:
         if self.tray and self.last_scan:
             n = sum(self.last_scan.get("sent", {}).values())
-            self.tray.title = f"NekoDeals：{time.strftime('%H:%M')} 檢查過" + (f"，有 {n} 則新通知" if n else "")
+            self.tray.title = f"NekoRadar：{time.strftime('%H:%M')} 檢查過" + (f"，有 {n} 則新通知" if n else "")
 
     def start_tray(self) -> None:
         try:
@@ -283,12 +283,12 @@ class Controller:
             log.warning("pystray 未安裝，沒有系統匣圖示")
             return
         menu = pystray.Menu(
-            pystray.MenuItem("打開 NekoDeals", lambda: self.show(), default=True),
+            pystray.MenuItem("打開 NekoRadar", lambda: self.show(), default=True),
             pystray.MenuItem("立即檢查特價", lambda: self.request_scan()),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("結束", lambda: self.quit()),
         )
-        self.tray = pystray.Icon("NekoDeals", make_icon(64), "NekoDeals", menu)
+        self.tray = pystray.Icon("NekoRadar", make_icon(32), "NekoRadar", menu)
         self.tray.run_detached()
 
 
@@ -381,7 +381,7 @@ def _single_instance() -> bool:
     k32.CreateMutexW.restype = ctypes.c_void_p
     k32.OpenEventW.restype = ctypes.c_void_p
     k32.SetEvent.argtypes = k32.CloseHandle.argtypes = [ctypes.c_void_p]
-    _single_instance.mutex = k32.CreateMutexW(None, False, "Local\\NekoDeals.SingleInstance")
+    _single_instance.mutex = k32.CreateMutexW(None, False, "Local\\NekoRadar.SingleInstance")
     if k32.GetLastError() != 183:  # ERROR_ALREADY_EXISTS
         return True
     if "--minimized" in sys.argv:
@@ -391,13 +391,13 @@ def _single_instance() -> bool:
         k32.SetEvent(ev)
         k32.CloseHandle(ev)
     else:
-        ctypes.windll.user32.MessageBoxW(None, "NekoDeals 已經在執行，請看右下角的系統匣圖示。", TITLE, 0x40)
+        ctypes.windll.user32.MessageBoxW(None, "NekoRadar 已經在執行，請看右下角的系統匣圖示。", TITLE, 0x40)
     return False
 
 
 def _setup_logging(home: Path) -> None:
     (home / "data").mkdir(parents=True, exist_ok=True)
-    handler = RotatingFileHandler(home / "data" / "nekodeals.log", maxBytes=1_000_000, backupCount=2,
+    handler = RotatingFileHandler(home / "data" / "nekoradar.log", maxBytes=1_000_000, backupCount=2,
                                   encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root = logging.getLogger()
@@ -415,18 +415,23 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
         try:  # own taskbar identity (icon grouping, toast attribution)
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("NekoDeals.App")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("NekoRadar.App")
         except Exception:
             pass
     import webview
 
     _setup_logging(paths.home())
+    try:  # the app was called NekoDeals: carry over its start-with-Windows entry
+        from .. import autostart
+        autostart.migrate()
+    except Exception:
+        log.exception("autostart migrate")
     try:
         ctl = Controller(start_hidden="--minimized" in argv)
     except Exception as e:  # e.g. the database file is damaged: say so instead of vanishing
         log.exception("startup")
-        ctypes.windll.user32.MessageBoxW(None, f"NekoDeals 無法啟動：\n{e}\n\n資料夾：{paths.home()}",
-                                         "NekoDeals", 0x10)
+        ctypes.windll.user32.MessageBoxW(None, f"NekoRadar 無法啟動：\n{e}\n\n資料夾：{paths.home()}",
+                                         "NekoRadar", 0x10)
         return 1
     api = Api(ctl)
     # A small, static UI does not need the GPU process: without it WebView2 uses ~160 MB

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable
 
-from . import registry
+from . import paths, registry
 from .config import Config, parse_quiet_hours
 from .history import History
 from .models import Deal
@@ -19,7 +19,7 @@ from .sources import Context, Source
 from .steam_account import SteamAccount, SteamError
 from .store import Store
 
-log = logging.getLogger("nekodeals")
+log = logging.getLogger("nekoradar")
 
 
 def friendly_error(e: Exception) -> str:
@@ -53,7 +53,7 @@ class App:
         self.config = config
         s = config.settings
         self.http = http or Http(min_interval=float(s["request_interval_seconds"]))
-        self.store = store or Store(config.resolve(s["data_dir"]) / "nekodeals.db")
+        self.store = store or Store(paths.db_file(config.resolve(s["data_dir"])))
         self.ctx = Context(self.http, self.store, s)
         self.sources: dict[str, Source] = {
             name: registry.SOURCES[c["type"]](name, c, self.ctx)

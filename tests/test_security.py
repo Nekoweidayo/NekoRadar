@@ -1,16 +1,16 @@
 import unittest
 
-from nekodeals.net import HttpError
-from nekodeals.rules import RuleError, compile_expr, eval_expr
-from nekodeals.steam_account import Response, SteamAccount
-from nekodeals.store import Store
+from nekoradar.net import HttpError
+from nekoradar.rules import RuleError, compile_expr, eval_expr
+from nekoradar.steam_account import Response, SteamAccount
+from nekoradar.store import Store
 
 
 class SecurityTest(unittest.TestCase):
     def test_only_own_pages_load_in_window(self):
-        from nekodeals.gui.app import _is_own_page
+        from nekoradar.gui.app import _is_own_page
         self.assertTrue(_is_own_page("http://127.0.0.1:51234/index.html"))
-        self.assertTrue(_is_own_page("file:///C:/NekoDeals/nekodeals/gui/web/index.html"))
+        self.assertTrue(_is_own_page("file:///C:/NekoRadar/nekoradar/gui/web/index.html"))
         for bad in ("https://evil.example/", "http://127.0.0.1.evil.example/", "http://localhost.evil/",
                     "javascript:alert(1)", "data:text/html,<b>x</b>"):
             self.assertFalse(_is_own_page(bad), bad)
@@ -22,13 +22,13 @@ class SecurityTest(unittest.TestCase):
         self.assertIn("discord.com", str(e))
 
     def test_only_web_urls_are_requested(self):
-        from nekodeals.net import Http
+        from nekoradar.net import Http
         for bad in ("file:///C:/Windows/win.ini", "ftp://x/y", "C:/secret.txt"):
             with self.assertRaises(HttpError):
                 Http(retries=0).request(bad)
 
     def test_powershell_full_path(self):
-        from nekodeals.notifiers.toast import _powershell
+        from nekoradar.notifiers.toast import _powershell
         self.assertTrue(_powershell().lower().endswith("/".join(["system32", "windowspowershell", "v1.0", "powershell.exe"]).replace("/", chr(92))))
 
     def test_huge_repeat_refused(self):

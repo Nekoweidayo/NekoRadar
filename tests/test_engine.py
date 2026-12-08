@@ -8,11 +8,11 @@ from pathlib import Path
 
 from helpers import ROOT, FakeHttp
 
-from nekodeals import tomlw
-from nekodeals.config import ConfigError, load
-from nekodeals.engine import App
-from nekodeals.models import Deal
-from nekodeals.store import Store
+from nekoradar import tomlw
+from nekoradar.config import ConfigError, load
+from nekoradar.engine import App
+from nekoradar.models import Deal
+from nekoradar.store import Store
 
 CONFIG = """
 [settings]
@@ -151,7 +151,7 @@ class AutoClaimTest(EngineTest):
         have = Deal(store="steam", id="1", title="Owned", price_final=0, price_original=100, discount_pct=100,
                     free_to_keep=True, extra={"steam_appid": 1, "steam_packageid": 6})
         app.claimable = lambda: [new, have]
-        from nekodeals.engine import ScanReport
+        from nekoradar.engine import ScanReport
         rep = ScanReport()
         self.assertEqual(app.auto_claim(rep, held=False), {"steam:2"})
         self.assertEqual(app.steam.claimed, [5])
@@ -165,7 +165,7 @@ class AutoClaimTest(EngineTest):
         app = self.make()
         app.steam = FakeAccount()
         app.claimable = lambda: 1 / 0
-        from nekodeals.engine import ScanReport
+        from nekoradar.engine import ScanReport
         self.assertEqual(app.auto_claim(ScanReport(), held=False), set())
 
 

@@ -38,14 +38,14 @@ class DiscordWebhook(Notifier):
         {"key": "embed_title", "label": "標題格式", "type": "text", "advanced": True},
         {"key": "template", "label": "內容格式", "type": "textarea", "advanced": True, "help": "留空使用內建排版。可用 {title} 名稱、{off_text} 折扣或「免費」、{price_text} 價格、{original_text} 原價、{ends_hint} 結束時間、{url} 連結"},
     ]
-    defaults = {"url": "", "username": "NekoDeals", "avatar_url": "", "mention": "",
+    defaults = {"url": "", "username": "NekoRadar", "avatar_url": "", "mention": "",
                 "embed_title": "{title}", "show_image": True, "template": ""}
 
     def send(self, rule, items, template=""):
         url = self.cfg["url"]
         if not url:
             raise ValueError(f"通知「{self.name}」沒有設定 url")
-        # Game titles are links already; the only button is 「下載 NekoDeals」 (once published).
+        # Game titles are links already; the only button is 「下載 NekoRadar」 (once published).
         download = DOWNLOAD_URL.startswith("https://")
         size = 10  # embeds per message
         for i in range(0, len(items), size):
@@ -64,7 +64,7 @@ class DiscordWebhook(Notifier):
             rows = []
             if download and i + size >= len(items):  # once, under the last message
                 rows.append({"type": 1, "components": [
-                    {"type": 2, "style": 5, "label": "下載 NekoDeals", "url": DOWNLOAD_URL}]})
+                    {"type": 2, "style": 5, "label": "下載 NekoRadar", "url": DOWNLOAD_URL}]})
             target = url
             if rows:
                 body["components"] = rows
@@ -114,7 +114,7 @@ class DiscordWebhook(Notifier):
             "description": desc[:4000],
             "color": _color(v),
             "fields": fields[:25],
-            "footer": {"text": f"NekoDeals · {rule}"},
+            "footer": {"text": f"NekoRadar · {rule}"},
             "timestamp": datetime.fromtimestamp(time.time(), timezone.utc).isoformat(),
         }
         if self.cfg["show_image"] and v.get("image"):

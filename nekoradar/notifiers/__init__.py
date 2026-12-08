@@ -70,7 +70,7 @@ class Notifier:
         self.name = name
         self.cfg = {**self.defaults, **cfg}
         self.http = http
-        self.log = logging.getLogger(f"nekodeals.notify.{name}")
+        self.log = logging.getLogger(f"nekoradar.notify.{name}")
 
     def text(self, values: dict[str, Any], template: str = "") -> str:
         return render(template or self.cfg.get("template") or DEFAULT_TEMPLATE, values)

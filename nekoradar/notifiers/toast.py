@@ -16,13 +16,13 @@ from .. import paths
 from ..registry import notifier
 from . import Notifier
 
-APP_ID = "NekoDeals.App"
+APP_ID = "NekoRadar.App"
 POWERSHELL_ID = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
 _registered: str | None = None
 
 
 def _icon_png() -> Path | None:
-    shipped = paths.CODE_ROOT / "nekodeals" / "gui" / "web" / "icon.png"
+    shipped = paths.CODE_ROOT / "nekoradar" / "gui" / "web" / "icon.png"
     if shipped.exists():
         return shipped
     out = paths.home() / "data" / "icon.png"
@@ -38,7 +38,7 @@ def _icon_png() -> Path | None:
 
 
 def app_id() -> str:
-    """Register NekoDeals as a toast sender so notifications say "NekoDeals"
+    """Register NekoRadar as a toast sender so notifications say "NekoRadar"
     with our icon instead of "Windows PowerShell". Falls back to PowerShell's id."""
     global _registered
     if _registered:
@@ -46,7 +46,7 @@ def app_id() -> str:
     try:
         import winreg
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\AppUserModelId\{APP_ID}") as k:
-            winreg.SetValueEx(k, "DisplayName", 0, winreg.REG_SZ, "NekoDeals")
+            winreg.SetValueEx(k, "DisplayName", 0, winreg.REG_SZ, "NekoRadar")
             icon = _icon_png()
             if icon:
                 winreg.SetValueEx(k, "IconUri", 0, winreg.REG_SZ, str(icon))
@@ -59,9 +59,9 @@ PS_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-$json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:NEKODEALS_TOAST))
+$json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:NEKORADAR_TOAST))
 $items = ConvertFrom-Json $json
-$appId = $env:NEKODEALS_AUMID
+$appId = $env:NEKORADAR_AUMID
 $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId)
 foreach ($t in $items) {
   $e = { param($s) [Security.SecurityElement]::Escape([string]$s) }
@@ -104,7 +104,7 @@ class WindowsToast(Notifier):
                     for v in items]
         names = "、".join(v.get("title", "") for v in items[:5])
         more = f" 等 {len(items)} 款" if len(items) > 5 else ""
-        return [{"title": f"NekoDeals：{rule}（{len(items)}）", "body": names + more,
+        return [{"title": f"NekoRadar：{rule}（{len(items)}）", "body": names + more,
                  "url": items[0].get("url") or "", "image": ""}]
 
     def build_batch(self, groups):
@@ -124,7 +124,7 @@ class WindowsToast(Notifier):
         head = rules[0] if len(rules) == 1 else "、".join(rules[:3])
         names = "、".join(v.get("title", "") for _, v, _ in flat[:5])
         more = f" 等 {len(flat)} 款" if len(flat) > 5 else ""
-        return [{"title": f"NekoDeals：{head}（{len(flat)} 款）", "body": names + more,
+        return [{"title": f"NekoRadar：{head}（{len(flat)} 款）", "body": names + more,
                  "url": flat[0][1].get("url") or "", "image": ""}]
 
     def send_batch(self, groups):
@@ -138,7 +138,7 @@ class WindowsToast(Notifier):
             return
         if sys.platform != "win32":
             raise RuntimeError("windows_toast 只能在 Windows 使用")
-        env = {**os.environ, "NEKODEALS_AUMID": app_id(), "NEKODEALS_TOAST": base64.b64encode(
+        env = {**os.environ, "NEKORADAR_AUMID": app_id(), "NEKORADAR_TOAST": base64.b64encode(
             json.dumps(toasts, ensure_ascii=False).encode("utf-8")).decode("ascii")}
         result = subprocess.run(
             [_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",

@@ -1,12 +1,12 @@
 """Regression tests for the robustness fixes found in the code review."""
 import unittest
 
-from nekodeals.config import ConfigError, load
-from nekodeals.engine import ScanReport, friendly_error
-from nekodeals.models import Deal
-from nekodeals.net import HttpError
-from nekodeals.rules import Rule, RuleError
-from nekodeals.store import Store
+from nekoradar.config import ConfigError, load
+from nekoradar.engine import ScanReport, friendly_error
+from nekoradar.models import Deal
+from nekoradar.net import HttpError
+from nekoradar.rules import Rule, RuleError
+from nekoradar.store import Store
 
 import test_engine
 from test_engine import CONFIG
@@ -120,7 +120,7 @@ class OneToastPerScanTest(EngineTest):
         self.assertTrue(calls)
 
     def test_toast_summary(self):
-        from nekodeals.notifiers.toast import WindowsToast
+        from nekoradar.notifiers.toast import WindowsToast
         t = WindowsToast("w", {"type": "windows_toast"}, None)
         one = t.build_batch([("free", [{"key": "a", "title": "A", "url": "u"}], "")])
         self.assertEqual(len(one), 1)
@@ -132,8 +132,8 @@ class OneToastPerScanTest(EngineTest):
 
 class DiscordPartialTest(unittest.TestCase):
     def test_reports_how_many_arrived(self):
-        from nekodeals.notifiers import PartialSend
-        from nekodeals.notifiers.discord import DiscordWebhook as Discord
+        from nekoradar.notifiers import PartialSend
+        from nekoradar.notifiers.discord import DiscordWebhook as Discord
         calls = []
 
         class H:
@@ -150,7 +150,7 @@ class DiscordPartialTest(unittest.TestCase):
 class DownloadButtonTest(unittest.TestCase):
     def test_only_when_url_set(self):
         from unittest import mock
-        from nekodeals.notifiers import discord as dm
+        from nekoradar.notifiers import discord as dm
         sent = []
 
         class H:
@@ -158,12 +158,12 @@ class DownloadButtonTest(unittest.TestCase):
         n = dm.DiscordWebhook("d", {"type": "discord_webhook", "url": "https://discord.com/api/webhooks/1/x"}, H(), None)
         items = [{"title": str(i), "store": "epic", "url": f"https://e/{i}"} for i in range(5)]
         n.send("r", items)
-        self.assertNotIn("下載 NekoDeals", str(sent))
+        self.assertNotIn("下載 NekoRadar", str(sent))
         sent.clear()
         with mock.patch.object(dm, "DOWNLOAD_URL", "https://github.com/x/y/releases/latest"):
             n.send("r", items)
         self.assertEqual([len(b["embeds"]) for b in sent], [5])
-        self.assertEqual(sent[0]["components"][-1]["components"][0]["label"], "下載 NekoDeals")
+        self.assertEqual(sent[0]["components"][-1]["components"][0]["label"], "下載 NekoRadar")
 
 
 class BuiltinSourcesTest(unittest.TestCase):
@@ -190,15 +190,15 @@ appids = [620]
         self.assertEqual(c.sources["mine"]["appids"], [620])                    # extra sources still work
 
     def test_wishlist_without_sign_in(self):
-        from nekodeals.sources import Context
-        from nekodeals.sources.steam import SteamWishlist
+        from nekoradar.sources import Context
+        from nekoradar.sources.steam import SteamWishlist
         w = SteamWishlist("w", {"steamid": "auto"}, Context(None, Store(":memory:"), {}))
         self.assertEqual(w.app_ids(), [])
 
 
 class EpicDecimalsTest(unittest.TestCase):
     def test_zero_decimals(self):
-        from nekodeals.sources import epic
+        from nekoradar.sources import epic
         src = open(epic.__file__, encoding="utf-8").read()
         self.assertIn("2 if dec is None else int(dec)", src)
 
@@ -225,3 +225,31 @@ class ConfigMinimumTest(EngineTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RenameMigrationTest(unittest.TestCase):
+    """The app was called NekoDeals: its database is picked up under the new name."""
+
+    def test_old_database_is_renamed(self):
+        import tempfile
+        from pathlib import Path
+        from nekoradar import paths
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "nekodeals.db").write_bytes(b"old")
+            (d / "nekodeals.db-wal").write_bytes(b"wal")
+            self.assertEqual(paths.db_file(d), d / "nekoradar.db")
+            self.assertEqual((d / "nekoradar.db").read_bytes(), b"old")
+            self.assertTrue((d / "nekoradar.db-wal").exists())
+            self.assertFalse((d / "nekodeals.db").exists())
+
+    def test_new_database_wins(self):
+        import tempfile
+        from pathlib import Path
+        from nekoradar import paths
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "nekodeals.db").write_bytes(b"old")
+            (d / "nekoradar.db").write_bytes(b"new")
+            paths.db_file(d)
+            self.assertEqual((d / "nekoradar.db").read_bytes(), b"new")

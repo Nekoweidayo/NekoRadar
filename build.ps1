@@ -1,4 +1,4 @@
-# Build NekoDeals.exe (folder build in dist\NekoDeals) and a portable zip.
+# Build NekoRadar.exe (folder build in dist\NekoRadar) and a portable zip.
 # Usage: powershell -ExecutionPolicy Bypass -File build.ps1
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
@@ -13,23 +13,23 @@ $py = ".\.venv\Scripts\python.exe"
 & $py -m unittest discover -s tests
 if ($LASTEXITCODE -ne 0) { throw "tests failed" }
 
-& $py -m nekodeals.gui.icon nekodeals\gui\web\icon.ico | Out-Null
+& $py -m nekoradar.gui.icon nekoradar\gui\web\icon.ico | Out-Null
 
-& $py -m PyInstaller --noconfirm --clean --windowed --onedir --name NekoDeals `
-    --icon nekodeals\gui\web\icon.ico `
-    --add-data "nekodeals\gui\web;nekodeals\gui\web" `
+& $py -m PyInstaller --noconfirm --clean --windowed --onedir --name NekoRadar `
+    --icon nekoradar\gui\web\icon.ico `
+    --add-data "nekoradar\gui\web;nekoradar\gui\web" `
     --add-data "config.example.toml;." `
     --hidden-import pystray._win32 `
-    --collect-submodules nekodeals `
-    NekoDeals.pyw
+    --collect-submodules nekoradar `
+    NekoRadar.pyw
 if ($LASTEXITCODE -ne 0) { throw "pyinstaller failed" }
 
-& $py tools\collect_licenses.py dist\NekoDeals\licenses
+& $py tools\collect_licenses.py dist\NekoRadar\licenses
 if ($LASTEXITCODE -ne 0) { throw "license collection failed" }
-Copy-Item README.md, LICENSE dist\NekoDeals\
+Copy-Item README.md, LICENSE dist\NekoRadar\
 
-$version = (& $py -c "import nekodeals; print(nekodeals.__version__)").Trim()
-$zip = "dist\NekoDeals-$version-win64.zip"
+$version = (& $py -c "import nekoradar; print(nekoradar.__version__)").Trim()
+$zip = "dist\NekoRadar-$version-win64.zip"
 if (Test-Path $zip) { Remove-Item $zip }
-Compress-Archive -Path dist\NekoDeals -DestinationPath $zip
-Write-Output "built dist\NekoDeals\NekoDeals.exe and $zip"
+Compress-Archive -Path dist\NekoRadar -DestinationPath $zip
+Write-Output "built dist\NekoRadar\NekoRadar.exe and $zip"

@@ -1,4 +1,4 @@
-"""Command line: python -m nekodeals <command>."""
+"""Command line: python -m nekoradar <command>."""
 from __future__ import annotations
 
 import argparse
@@ -52,7 +52,7 @@ def cmd_init(args) -> int:
         print(f"{target} 已存在；要覆蓋請加 --force")
         return 1
     shutil.copyfile(paths.example_config(), target)
-    print(f"已建立 {target}，編輯後執行 `python -m nekodeals check`")
+    print(f"已建立 {target}，編輯後執行 `python -m nekoradar check`")
     return 0
 
 
@@ -77,7 +77,7 @@ def cmd_scan(args) -> int:
 
 def cmd_run(args) -> int:
     app = _app(args)
-    print("NekoDeals 常駐中，Ctrl+C 結束。")
+    print("NekoRadar 常駐中，Ctrl+C 結束。")
     while True:
         rep = app.scan(only_due=True)
         if rep.fetched or rep.errors:
@@ -128,7 +128,7 @@ def cmd_test_notify(args) -> int:
         print(f"沒有名為 {args.name} 的通知；有：{', '.join(app.notifiers)}")
         return 1
     from .models import Deal
-    sample = Deal(store="steam", id="0", title="NekoDeals 測試通知", url="https://store.steampowered.com/",
+    sample = Deal(store="steam", id="0", title="NekoRadar 測試通知", url="https://store.steampowered.com/",
                   currency="TWD", price_final=0, price_original=299, discount_pct=100, free_to_keep=True,
                   ends_at=int(time.time()) + 86400 * 3, tags=["測試"], source="test")
     notifier.send("測試", [{**sample.fields(), "rule": "測試"}])
@@ -162,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
                         datefmt="%H:%M:%S")
-    p = argparse.ArgumentParser(prog="nekodeals", description="本地 Steam / Epic 特價監控")
+    p = argparse.ArgumentParser(prog="nekoradar", description="本地 Steam / Epic 特價監控")
     p.add_argument("--config", default=str(DEFAULT_CONFIG))
     p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="cmd", required=True)

@@ -3,9 +3,10 @@
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
+# Needs Python 3.13 (py -3.13). Packages are pinned in requirements-build.txt.
 if (-not (Test-Path ".venv\Scripts\python.exe")) {
-    python -m venv .venv
-    .\.venv\Scripts\python -m pip install pywebview pystray pillow pyinstaller
+    py -3.13 -m venv .venv
+    .\.venv\Scripts\python -m pip install -r requirements-build.txt
 }
 $py = ".\.venv\Scripts\python.exe"
 
@@ -22,6 +23,10 @@ if ($LASTEXITCODE -ne 0) { throw "tests failed" }
     --collect-submodules nekodeals `
     NekoDeals.pyw
 if ($LASTEXITCODE -ne 0) { throw "pyinstaller failed" }
+
+& $py tools\collect_licenses.py dist\NekoDeals\licenses
+if ($LASTEXITCODE -ne 0) { throw "license collection failed" }
+Copy-Item README.md, LICENSE dist\NekoDeals\
 
 $version = (& $py -c "import nekodeals; print(nekodeals.__version__)").Trim()
 $zip = "dist\NekoDeals-$version-win64.zip"

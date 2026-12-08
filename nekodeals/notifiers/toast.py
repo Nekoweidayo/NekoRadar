@@ -87,14 +87,13 @@ def _powershell() -> str:
 @notifier("windows_toast")
 class WindowsToast(Notifier):
     label = "Windows 通知"
+    batch = True
     schema = [
-        {"key": "max_each", "label": "一次最多跳幾則通知", "type": "number", "help": "超過就合併成一則，列出所有遊戲名稱"},
-        {"key": "show_image", "label": "顯示遊戲圖片", "type": "bool"},
+        {"key": "show_image", "label": "顯示遊戲圖片", "type": "bool", "help": "每次檢查最多只跳一則通知：一款就顯示詳細資料，多款就列出名稱"},
         {"key": "toast_title", "label": "標題格式", "type": "text", "advanced": True},
         {"key": "template", "label": "內容格式", "type": "textarea", "advanced": True, "help": "可用 {title} 名稱、{off_text} 折扣或「免費」、{price_text} 價格、{original_text} 原價、{ends_hint} 結束時間、{url} 連結"},
     ]
-    """max_each: up to this many deals get their own toast; more become one summary."""
-    defaults = {"max_each": 3, "show_image": True,
+    defaults = {"max_each": 1, "show_image": True,
                 "toast_title": "{title}  {off_text}",
                 "template": "{price_text}（原價 {original_text}）{ends_hint}"}
 
@@ -108,10 +107,37 @@ class WindowsToast(Notifier):
         return [{"title": f"NekoDeals：{rule}（{len(items)}）", "body": names + more,
                  "url": items[0].get("url") or "", "image": ""}]
 
+    def build_batch(self, groups):
+        """Everything from one check as a single toast."""
+        seen, flat = set(), []
+        for rule, items, template in groups:
+            for v in items:
+                if v.get("key") not in seen:
+                    seen.add(v.get("key"))
+                    flat.append((rule, v, template))
+        if not flat:
+            return []
+        if len(flat) == 1:
+            rule, v, template = flat[0]
+            return self.build(rule, [v], template)
+        rules = list(dict.fromkeys(r for r, _, _ in flat))
+        head = rules[0] if len(rules) == 1 else "、".join(rules[:3])
+        names = "、".join(v.get("title", "") for _, v, _ in flat[:5])
+        more = f" 等 {len(flat)} 款" if len(flat) > 5 else ""
+        return [{"title": f"NekoDeals：{head}（{len(flat)} 款）", "body": names + more,
+                 "url": flat[0][1].get("url") or "", "image": ""}]
+
+    def send_batch(self, groups):
+        self._show(self.build_batch(groups))
+
     def send(self, rule, items, template=""):
+        self._show(self.build(rule, items, template))
+
+    def _show(self, toasts):
+        if not toasts:
+            return
         if sys.platform != "win32":
             raise RuntimeError("windows_toast 只能在 Windows 使用")
-        toasts = self.build(rule, items, template)
         env = {**os.environ, "NEKODEALS_AUMID": app_id(), "NEKODEALS_TOAST": base64.b64encode(
             json.dumps(toasts, ensure_ascii=False).encode("utf-8")).decode("ascii")}
         result = subprocess.run(

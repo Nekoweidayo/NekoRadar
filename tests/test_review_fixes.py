@@ -87,6 +87,49 @@ class ClaimRetryTest(EngineTest):
         self.assertEqual(len(tries), 4)                       # tries again later
 
 
+class OneToastPerScanTest(EngineTest):
+    def _batched(self, app, fail=False):
+        calls = []
+        for n in app.notifiers.values():
+            n.batch = True
+            def send_batch(groups, n=n):
+                calls.append((n.name, [r for r, _, _ in groups]))
+                if fail:
+                    raise OSError("toast failed")
+            n.send_batch = send_batch
+        return calls
+
+    def test_one_call_per_scan_for_all_rules(self):
+        app = self.make()
+        calls = self._batched(app)
+        rep = app.scan()
+        self.assertEqual(len(calls), len({c[0] for c in calls}))   # each notifier once
+        self.assertGreaterEqual(len(calls[0][1]), 2)               # several rules in that one call
+        self.assertTrue(rep.sent)
+        calls.clear()
+        app.scan()
+        self.assertEqual(calls, [])                                # already notified
+
+    def test_failed_batch_is_retried_next_scan(self):
+        app = self.make()
+        self._batched(app, fail=True)
+        rep = app.scan()
+        self.assertFalse(rep.sent)
+        calls = self._batched(app)
+        app.scan()
+        self.assertTrue(calls)
+
+    def test_toast_summary(self):
+        from nekodeals.notifiers.toast import WindowsToast
+        t = WindowsToast("w", {"type": "windows_toast"}, None)
+        one = t.build_batch([("free", [{"key": "a", "title": "A", "url": "u"}], "")])
+        self.assertEqual(len(one), 1)
+        many = t.build_batch([("free", [{"key": "a", "title": "A", "url": "u"}], ""),
+                              ("big", [{"key": "b", "title": "B"}, {"key": "a", "title": "A"}], "")])
+        self.assertEqual(len(many), 1)
+        self.assertIn("2 款", many[0]["title"])
+
+
 class DiscordPartialTest(unittest.TestCase):
     def test_reports_how_many_arrived(self):
         from nekodeals.notifiers import PartialSend

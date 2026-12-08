@@ -63,6 +63,7 @@ class App:
         self.steam = SteamAccount(self.store)
         self.history = History(self.http, self.store, s)
         self._owned: tuple[float, set[int] | None] = (0.0, None)
+        self._batch: dict[str, list] | None = None
 
     # ------------------------------------------------------------ helpers
     def due_at(self, name: str) -> float:
@@ -183,6 +184,9 @@ class App:
                     notifier = self.notifiers.get(n)
                     if notifier is None:
                         continue
+                    if notifier.batch and self._batch is not None:
+                        self._batch.setdefault(n, []).append(("自動領取", items, "已加入你的 Steam 收藏庫"))
+                        continue
                     try:
                         notifier.send("自動領取", items, "已加入你的 Steam 收藏庫")
                     except Exception as e:
@@ -229,6 +233,8 @@ class App:
         held = not dry_run and self.in_quiet_hours(now)
         report.held = held
         auto: set[str] = set()
+        self._batch: dict[str, list] | None = {}   # notifier -> [(rule, items, template)]
+        deferred: list[tuple[Any, list, list, list[str]]] = []
         if not dry_run:
             try:
                 auto = self.auto_claim(report, held, now)
@@ -268,10 +274,14 @@ class App:
             report.matched[rule.name] = items
             if dry_run or held:
                 continue
-            ok, partial = 0, 0
+            ok, partial, waiting = 0, 0, []
             for n in rule.notify or self.config.settings["default_notify"]:
                 notifier = self.notifiers.get(n)
                 if notifier is None:
+                    continue
+                if notifier.batch:
+                    self._batch.setdefault(n, []).append((rule.name, items, rule.template))
+                    waiting.append(n)
                     continue
                 try:
                     notifier.send(rule.name, items, rule.template)
@@ -284,6 +294,9 @@ class App:
                     report.errors[f"notify:{n}"] = friendly_error(e)
                     log.warning("通知 %s 失敗：%s", n, e)
                     self.store.log_event("error", "notify", f"用「{n}」通知失敗：{friendly_error(e)}")
+            if not ok and waiting:  # decided after the batched notifiers have sent
+                deferred.append((rule, items, new, waiting))
+                continue
             if not ok and partial:  # don't send the part that already arrived again
                 by_key = {d.key: d for d in new}
                 for v in items[:partial]:
@@ -298,4 +311,25 @@ class App:
                                        "discount_pct": v["discount_pct"], "price_text": v["price_text"]}
                                       for v in items])
         progress("done", {})
+        delivered: set[str] = set()
+        for n, groups in (self._batch or {}).items():
+            try:
+                self.notifiers[n].send_batch(groups)
+                delivered.add(n)
+            except Exception as e:
+                report.errors[f"notify:{n}"] = friendly_error(e)
+                log.warning("通知 %s 失敗：%s", n, e)
+                self.store.log_event("error", "notify", f"用「{n}」通知失敗：{friendly_error(e)}")
+        self._batch = None
+        for rule, items, new, waiting in deferred:
+            if not delivered.intersection(waiting):
+                continue
+            by_key = {d.key: d for d in new}
+            for v in items:
+                self.store.mark_notified(rule.name, by_key[v["key"]], int(now))
+            report.sent[rule.name] = len(items)
+            self.store.log_event("info", "notify", f"「{rule.name}」通知了 {len(items)} 款",
+                                 [{"key": v["key"], "title": v["title"], "url": v["url"],
+                                   "discount_pct": v["discount_pct"], "price_text": v["price_text"]}
+                                  for v in items])
         return report

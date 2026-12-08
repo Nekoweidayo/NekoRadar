@@ -51,6 +51,14 @@ class PartialSend(Exception):
 
 
 class Notifier:
+    # batch = True: the engine collects everything from one scan and calls
+    # send_batch once (one Windows notification per check instead of many).
+    batch = False
+
+    def send_batch(self, groups: list[tuple[str, list[dict[str, Any]], str]]) -> None:
+        for rule, items, template in groups:
+            self.send(rule, items, template)
+
     type_name = "base"
     label = ""
     advanced = False   # True: not offered when adding a notifier in the app (config file only)

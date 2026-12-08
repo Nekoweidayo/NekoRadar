@@ -71,7 +71,7 @@ class Http:
                 if e.code not in (429, 500, 502, 503, 504):
                     raise last_err from None
                 retry_after = e.headers.get("Retry-After") if e.headers else None
-                delay = float(retry_after) if retry_after and retry_after.isdigit() else 0
+                delay = min(60.0, float(retry_after)) if retry_after and retry_after.isdigit() else 0
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
                 last_err = HttpError(url, None, str(getattr(e, "reason", e)))
                 delay = 0

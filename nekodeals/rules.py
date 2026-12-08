@@ -245,6 +245,11 @@ class Rule:
             raise RuleError("每條規則都需要 name")
         conds = []
         for c in d.get("conditions", []):
+            if c.get("op") in ("regex", "not_regex"):
+                try:
+                    re.compile(str(c.get("value", "")))
+                except re.error as e:
+                    raise RuleError(f"規則「{d['name']}」的正規表示式寫錯了：{c.get('value')}（{e}）") from None
             if c.get("op") not in OPS:
                 raise RuleError(f"規則「{d['name']}」的條件運算子無效：{c.get('op')!r}，可用：{', '.join(OPS)}")
             if not c.get("field"):

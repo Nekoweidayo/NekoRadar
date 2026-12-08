@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -30,7 +31,16 @@ def _point(ts: float, final: float, original: float | None, pct: int | None, src
 
 class History:
     def __init__(self, http: Http, store, settings: dict[str, Any]):
-        self.http, self.store, self.settings = http, store, settings
+        # Someone is waiting with the window open: one quick try, no retries.
+        self.http = Http(min_interval=0.2, timeout=8, retries=0) if isinstance(http, Http) else http
+        self.store, self.settings = store, settings
+        self._offline_until = 0.0
+
+    def _online(self) -> bool:
+        return time.monotonic() >= self._offline_until
+
+    def _went_offline(self) -> None:
+        self._offline_until = time.monotonic() + 300  # don't make every chart wait for 8 s
 
     # ------------------------------------------------------------ shared (GitHub)
     def shared(self, appid: int, cc: str, currency: str) -> list[dict[str, Any]]:
@@ -39,12 +49,16 @@ class History:
         cache_key = f"hist:shared:{cc}:{appid}"
         data = self.store.get(cache_key, max_age=6 * 3600)
         if data is None:
+            if not self._online():
+                return []
             base = str(self.settings.get("shared_history_url") or SHARED_URL).rstrip("/")
             try:
                 data = self.http.get_json(f"{base}/steam/{cc}/{int(appid)}.json")
             except HttpError as e:
                 if e.status != 404:
                     log.info("shared history unavailable: %s", e)
+                    if e.status is None:
+                        self._went_offline()
                     return []
                 data = {}  # not recorded yet
             except ValueError:
@@ -79,6 +93,8 @@ class History:
         cache_key = f"hist:itad:{cc}:{appid}"
         rows = self.store.get(cache_key, max_age=DAY)
         if rows is None:
+            if not self._online():
+                return []
             rows = self._itad_fetch(key, appid, cc)
             if rows is None:
                 return []
@@ -97,6 +113,8 @@ class History:
                 "since": "2000-01-01T00:00:00Z"}, headers=auth)  # without `since` only 3 months
         except (HttpError, ValueError) as e:
             log.warning("IsThereAnyDeal: %s", e)
+            if isinstance(e, HttpError) and e.status is None:
+                self._went_offline()
             return None
         rows = []
         for h in hist or []:

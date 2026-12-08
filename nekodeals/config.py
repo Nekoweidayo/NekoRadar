@@ -82,6 +82,12 @@ def load(path: Path | str) -> Config:
             problems.append(f"ignore_title_regex 無效：{e}")
     if isinstance(settings["default_notify"], str):
         settings["default_notify"] = [settings["default_notify"]]
+    for key, low in (("interval_minutes", 15), ("request_interval_seconds", 0.5)):
+        try:
+            settings[key] = max(low, float(settings[key]))
+        except (TypeError, ValueError):
+            problems.append(f"{key} 必須是數字（目前是 {settings[key]!r}）")
+            settings[key] = DEFAULT_SETTINGS[key]
 
     cfg = Config(path, settings, {}, {})
     registry.load_builtins()

@@ -59,6 +59,7 @@ class Store:
         with self.db:
             for d in deals:
                 keys.append(d.key)
+                self._close_finished_sale(d, now)
                 self.db.execute(
                     "INSERT INTO deals(key, store, source, data, first_seen, last_seen, active) "
                     "VALUES (?,?,?,?,?,?,1) ON CONFLICT(key) DO UPDATE SET "
@@ -78,6 +79,24 @@ class Store:
             self.db.execute(
                 f"UPDATE deals SET active=0 WHERE source=? AND key NOT IN ({marks})" if keys
                 else "UPDATE deals SET active=0 WHERE source=?", (source, *keys))
+
+    def _close_finished_sale(self, d: Deal, now: int) -> None:
+        """If the previous sale ended while the game was out of the list, record the return to
+        the original price before the new price (otherwise two sales at the same price merge)."""
+        prev = self.db.execute("SELECT data, active, last_seen FROM deals WHERE key=?", (d.key,)).fetchone()
+        last = self.db.execute("SELECT ts, price_original, discount_pct FROM prices WHERE key=? "
+                               "ORDER BY ts DESC LIMIT 1", (d.key,)).fetchone()
+        if not prev or not last or not last["discount_pct"] or not last["price_original"]:
+            return
+        ends = json.loads(prev["data"]).get("ends_at")
+        if ends and last["ts"] < ends <= now:
+            at = int(ends)
+        elif not prev["active"]:
+            at = int(prev["last_seen"]) + 1
+        else:
+            return
+        self.db.execute("INSERT INTO prices VALUES (?,?,?,?,?,?)",
+                        (d.key, at, last["price_original"], last["price_original"], 0, d.currency))
 
     @locked
     def active_deals(self, sources: Iterable[str] | None = None) -> list[Deal]:

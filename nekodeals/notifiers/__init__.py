@@ -42,6 +42,14 @@ def render(template: str, values: dict[str, Any]) -> str:
         return f"[模板錯誤：{e}] {values.get('title', '')} {values.get('url', '')}"
 
 
+class PartialSend(Exception):
+    """Raised when the first `sent` items went out before a later part failed."""
+
+    def __init__(self, sent: int, cause: Exception):
+        super().__init__(str(cause))
+        self.sent, self.cause = sent, cause
+
+
 class Notifier:
     type_name = "base"
     label = ""

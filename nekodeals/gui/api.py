@@ -46,6 +46,14 @@ OP_LABELS = {
 }
 
 
+def _matches(rule, deal, values) -> bool:
+    try:
+        return rule.matches(deal, values)
+    except Exception as e:  # a broken rule must not hide every deal
+        log.warning("rule %s: %s", rule.name, e)
+        return False
+
+
 def safe(fn):
     @functools.wraps(fn)
     def run(*a, **kw):
@@ -116,7 +124,7 @@ class Api:
             v = app.values(d)
             if q and q not in d.title.casefold() and not any(q in t.casefold() for t in d.tags):
                 continue
-            v["matched_rules"] = [r.name for r in rules if r.matches(d, v)]
+            v["matched_rules"] = [r.name for r in rules if _matches(r, d, v)]
             v["notified_rules"] = notified.get(d.key, [])
             v["first_seen"] = meta.get(d.key, {}).get("first_seen")
             rows.append(v)
@@ -247,7 +255,7 @@ class Api:
             if app.ignored(d):
                 continue
             v = app.values(d)
-            if r.matches(d, v):
+            if r.matches(d, v):  # errors here are shown to the person editing the rule
                 hits.append(v)
         hits = sort_values(hits, r.sort)
         return {"count": len(hits), "limit": r.limit, "sample": [{"title": h["title"], "discount_pct": h["discount_pct"],

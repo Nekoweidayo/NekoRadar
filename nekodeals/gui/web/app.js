@@ -1080,7 +1080,11 @@ function steamLogin() {
     toast(`已登入 Steam：${r.account_name || ""}`);
     await refreshSteam(); await reloadDeals(); if (S.view === "settings") rerender();
   };
-  const fail = (e) => { status.textContent = String(e.message || e); status.style.color = "var(--bad)"; };
+  const fail = (e) => {
+    status.replaceChildren(String(e.message || e), mode === "qr"
+      ? h("button", { class: "btn small", style: { marginLeft: "10px" }, onclick: () => showQr() }, "重新產生 QR Code") : "");
+    status.style.color = "var(--bad)";
+  };
   const say = (t) => { status.textContent = t; status.style.color = ""; };
   async function pollLoop(interval) {
     const my = ++gen;  // only the newest loop keeps polling
@@ -1150,7 +1154,7 @@ function steamLogin() {
   }
   function setTabs() {
     tabs.replaceChildren(
-      h("button", { class: mode === "qr" ? "on" : "", onclick: () => mode !== "qr" && showQr() }, "用 Steam App 掃描"),
+      h("button", { class: mode === "qr" ? "on" : "", onclick: () => showQr() }, "用 Steam App 掃描"),
       h("button", { class: mode === "password" ? "on" : "", onclick: () => mode !== "password" && showPassword() }, "用帳號密碼"));
   }
   const close = openModal("登入 Steam", [tabs, pane, status,

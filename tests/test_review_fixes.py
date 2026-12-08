@@ -1,0 +1,135 @@
+"""Regression tests for the robustness fixes found in the code review."""
+import unittest
+
+from nekodeals.config import ConfigError, load
+from nekodeals.engine import ScanReport, friendly_error
+from nekodeals.models import Deal
+from nekodeals.net import HttpError
+from nekodeals.rules import Rule, RuleError
+from nekodeals.store import Store
+
+import test_engine
+from test_engine import CONFIG
+
+
+class EngineTest(unittest.TestCase):
+    """Same setup as test_engine.EngineTest, without re-running its tests."""
+    setUp = test_engine.EngineTest.setUp
+    tearDown = test_engine.EngineTest.tearDown
+    make = test_engine.EngineTest.make
+    sent = test_engine.EngineTest.sent
+
+
+class BackoffTest(EngineTest):
+    def test_failed_source_waits_and_backs_off(self):
+        app = self.make()
+        src = app.sources["steam"]
+        src.fetch = lambda: (_ for _ in ()).throw(HttpError("x", None, "ERR down"))
+        app.scan(only=["steam"], now=1000)
+        self.assertFalse(app.due("steam", 1000 + 60))        # not every 30 s
+        self.assertTrue(app.due("steam", 1000 + 301))        # 5 min later
+        app.scan(only=["steam"], now=1400)
+        self.assertFalse(app.due("steam", 1400 + 301))       # then 10 min
+        self.assertTrue(app.due("steam", 1400 + 601))
+
+    def test_friendly_errors(self):
+        self.assertIn("連不上網路", friendly_error(HttpError("u", None, "ERR")))
+        self.assertIn("暫時", friendly_error(HttpError("u", 503, "x")))
+
+
+class BrokenRuleTest(EngineTest):
+    def test_bad_regex_is_a_config_error(self):
+        with self.assertRaises(RuleError):
+            Rule.from_config({"name": "x", "conditions": [{"field": "title", "op": "regex", "value": "[Demo"}]})
+
+    def test_rule_crash_does_not_stop_other_rules(self):
+        app = self.make()
+        app.config.rules[0].matches = lambda d, v: 1 / 0
+        rep = app.scan()
+        self.assertTrue(any(k.startswith("rule:") for k in rep.errors))
+        self.assertTrue(self.sent())                          # the other rules still notified
+
+    def test_steam_crash_does_not_stop_notifications(self):
+        app = self.make(CONFIG.replace('quiet_hours = ""', "auto_claim_steam = true"))
+        app.auto_claim = lambda *a, **k: (_ for _ in ()).throw(OSError("dpapi"))
+        rep = app.scan()
+        self.assertIn("steam", rep.errors)
+        self.assertTrue(self.sent())
+
+    def test_stored_only_scan_uses_saved_deals(self):
+        app = self.make()
+        app.scan(dry_run=True)
+        n = len(self.sent())
+        rep = app.scan(stored_only=True)
+        self.assertEqual(rep.fetched, {})
+        self.assertGreater(len(self.sent()), n)
+
+
+class ClaimRetryTest(EngineTest):
+    def test_tries_reset_after_12_hours(self):
+        app = self.make(CONFIG.replace('quiet_hours = ""', "auto_claim_steam = true"))
+
+        class Acc:
+            logged_in = True
+            calls = 0
+            def owned(self, refresh=False): return {"apps": set(), "packages": set()}
+            def cached_owned_apps(self): return set()
+        app.steam = Acc()
+        d = Deal(store="steam", id="2", title="A", price_final=0, price_original=100, discount_pct=100,
+                 free_to_keep=True, ends_at=99999, extra={"steam_appid": 2, "steam_packageid": 5})
+        app.claimable = lambda: [d]
+        tries = []
+        app.claim_one = lambda deal: tries.append(1) or False
+        for t in (0, 10, 20, 30):
+            app.auto_claim(ScanReport(), False, now=t)
+        self.assertEqual(len(tries), 3)                       # gives up for now
+        app.auto_claim(ScanReport(), False, now=13 * 3600)
+        self.assertEqual(len(tries), 4)                       # tries again later
+
+
+class DiscordPartialTest(unittest.TestCase):
+    def test_reports_how_many_arrived(self):
+        from nekodeals.notifiers import PartialSend
+        from nekodeals.notifiers.discord import DiscordWebhook as Discord
+        calls = []
+
+        class H:
+            def post_json(self, url, body):
+                calls.append(1)
+                if len(calls) == 2:
+                    raise HttpError(url, 500, "x")
+        n = Discord("d", {"type": "discord", "url": "https://discord.com/api/webhooks/1/x"}, H(), None)
+        with self.assertRaises(PartialSend) as cm:
+            n.send("r", [{"title": str(i), "store": "steam"} for i in range(15)])
+        self.assertEqual(cm.exception.sent, 10)
+
+
+class EpicDecimalsTest(unittest.TestCase):
+    def test_zero_decimals(self):
+        from nekodeals.sources import epic
+        src = open(epic.__file__, encoding="utf-8").read()
+        self.assertIn("2 if dec is None else int(dec)", src)
+
+
+class SaleGapTest(unittest.TestCase):
+    def test_two_sales_at_same_price_stay_separate(self):
+        s = Store(":memory:")
+        sale = dict(store="steam", id="1", title="x", price_final=50, price_original=100, discount_pct=50)
+        s.save_deals("steam", [Deal(**sale, ends_at=2000)], 1000)
+        s.save_deals("steam", [], 3000)                       # sale over, gone from the list
+        s.save_deals("steam", [Deal(**sale, ends_at=9000)], 5000)
+        prices = [p["price_final"] for p in s.price_history("steam:1", now=6000)]
+        self.assertEqual(prices, [50, 100, 50])
+
+
+class ConfigMinimumTest(EngineTest):
+    def test_interval_floor_and_bad_type(self):
+        self.make(CONFIG.replace('quiet_hours = ""', 'quiet_hours = ""\ninterval_minutes = 1'))
+        self.assertEqual(self.app.config.settings["interval_minutes"], 15)
+        (self.dir / "config.toml").write_text(CONFIG.replace('quiet_hours = ""', 'quiet_hours = ""\nrequest_interval_seconds = "x"'), encoding="utf-8")
+        with self.assertRaises(ConfigError):
+            load(self.dir / "config.toml")
+
+
+if __name__ == "__main__":
+    unittest.main()

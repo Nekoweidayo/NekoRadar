@@ -60,8 +60,20 @@ class Controller:
             return {}
 
     def reload(self) -> None:
+        try:
+            self._reload()
+        except Exception as e:
+            log.exception("reload")
+            self.config_error, self.app = f"設定或資料讀不進來：{e}", None
+
+    def _reload(self) -> None:
         with self._lock:
-            text = self.config_path.read_text(encoding="utf-8-sig")
+            try:
+                text = self.config_path.read_text(encoding="utf-8-sig")
+            except UnicodeDecodeError:
+                self.raw, self.app = {}, None
+                self.config_error = "設定檔不是 UTF-8 編碼。請用記事本打開 config.toml，另存新檔時編碼選 UTF-8。"
+                return
             try:
                 self.raw = tomllib.loads(text)
             except tomllib.TOMLDecodeError as e:
@@ -116,21 +128,34 @@ class Controller:
     def scheduler(self) -> None:
         time.sleep(3)  # let the window come up first
         while not self.quitting:
-            manual, only = self._manual, self._pending
-            self._manual, self._pending = False, None
-            app = self.app
-            if app is not None and app.sources:
-                self.run_scan(app, only=only, only_due=not manual)
-            wait = 3600.0
-            if self.app is not None and self.app.sources:
-                wait = max(30.0, min(self.app.next_due_in(time.time()), 3600.0))
-                if self.last_scan and self.last_scan.get("held"):
-                    wait = min(wait, 600.0)
+            wait = 300.0
+            try:
+                wait = self._scheduler_step()
+            except Exception:  # keep scheduling whatever happens
+                log.exception("scheduler")
             self._wake.wait(wait)
             self._wake.clear()
 
-    def run_scan(self, app: App, only: list[str] | None, only_due: bool) -> None:
-        if only_due and not any(app.due(n, time.time()) for n in app.sources):
+    def _scheduler_step(self) -> float:
+        manual, only = self._manual, self._pending
+        self._manual, self._pending = False, None
+        app = self.app
+        if app is not None and app.sources:
+            held = bool(self.last_scan and self.last_scan.get("held"))
+            if held and not manual and not app.in_quiet_hours(time.time()) \
+                    and not any(app.due(n, time.time()) for n in app.sources):
+                self.run_scan(app, only=None, only_due=False, stored_only=True)
+            else:
+                self.run_scan(app, only=only, only_due=not manual)
+        if self.app is None or not self.app.sources:
+            return 3600.0
+        wait = max(30.0, min(self.app.next_due_in(time.time()), 3600.0))
+        if self.last_scan and self.last_scan.get("held"):
+            wait = min(wait, 300.0)
+        return wait
+
+    def run_scan(self, app: App, only: list[str] | None, only_due: bool, stored_only: bool = False) -> None:
+        if only_due and not stored_only and not any(app.due(n, time.time()) for n in app.sources):
             return
         self.scanning = True
         self.push("scan_start", {})
@@ -142,7 +167,7 @@ class Controller:
                 self.tray.title = "NekoDeals：正在檢查特價…"
 
         try:
-            rep = app.scan(only=only, only_due=only_due, progress=progress)
+            rep = app.scan(only=only, only_due=only_due, progress=progress, stored_only=stored_only)
             self.last_scan = {"time": time.time(), "fetched": rep.fetched, "errors": rep.errors,
                               "matched": {k: len(v) for k, v in rep.matched.items()},
                               "sent": rep.sent, "held": rep.held, "claimed": rep.claimed}
@@ -375,8 +400,14 @@ def main(argv: list[str] | None = None) -> int:
             pass
     import webview
 
-    ctl = Controller(start_hidden="--minimized" in argv)
-    _setup_logging(ctl.home)
+    _setup_logging(paths.home())
+    try:
+        ctl = Controller(start_hidden="--minimized" in argv)
+    except Exception as e:  # e.g. the database file is damaged: say so instead of vanishing
+        log.exception("startup")
+        ctypes.windll.user32.MessageBoxW(None, f"NekoDeals 無法啟動：\n{e}\n\n資料夾：{paths.home()}",
+                                         "NekoDeals", 0x10)
+        return 1
     api = Api(ctl)
     dark = ctl.ui.get("theme") == "dark" or (ctl.ui.get("theme") == "system" and not _system_light())
     ctl.window = webview.create_window(

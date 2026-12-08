@@ -164,7 +164,11 @@ class SteamAccount:
         return self.store.get(KV_KEY) or {}
 
     def _save(self, **changes: Any) -> None:
-        self.store.put(KV_KEY, {**self._state(), **changes})
+        with self.store.lock:  # read-merge-write in one go, so a logout can't be undone
+            st = self._state()
+            if not st.get("refresh"):
+                return  # signed out meanwhile
+            self.store.put(KV_KEY, {**st, **changes})
 
     @property
     def logged_in(self) -> bool:
@@ -194,10 +198,15 @@ class SteamAccount:
         eresult = int(r.header("x-eresult") or (1 if r.status == 200 else 2))
         if eresult != 1:
             msg = r.header("x-error_message") or ""
+            if r.status >= 500 and eresult == 2:
+                raise SteamError("Steam 暫時無法服務（可能在維護），請稍後再試")
             raise SteamError(ERESULT.get(eresult, f"Steam 錯誤代碼 {eresult}") + (f"（{msg}）" if msg else ""))
         if r.status != 200:
             raise SteamError(f"Steam 回應 HTTP {r.status}")
-        return (r.json() or {}).get("response") or {}
+        try:
+            return (r.json() or {}).get("response") or {}
+        except ValueError:
+            raise SteamError("Steam 回傳的資料看不懂，可能正在維護，請稍後再試") from None
 
     @staticmethod
     def _device() -> list[tuple[int, str, Any]]:
@@ -280,9 +289,12 @@ class SteamAccount:
         st = self._state()
         if not st.get("refresh"):
             raise SteamError("還沒登入 Steam")
-        if not force and st.get("cookie") and st.get("cookie_exp", 0) > time.time() + 600:
-            return secret.unprotect(st["cookie"])
-        refresh = secret.unprotect(st["refresh"])
+        try:
+            if not force and st.get("cookie") and st.get("cookie_exp", 0) > time.time() + 600:
+                return secret.unprotect(st["cookie"])
+            refresh = secret.unprotect(st["refresh"])
+        except (OSError, ValueError):
+            raise SteamError("讀不到 Steam 登入資料（可能換了電腦或 Windows 帳號），請重新登入") from None
         if jwt_claims(refresh).get("exp", time.time() + 1) < time.time():
             self.logout()
             raise SteamError("Steam 登入已過期，請重新登入")
@@ -342,7 +354,10 @@ class SteamAccount:
         if not refresh and cached.get("ts", 0) > time.time() - max_age:
             return {"apps": set(cached.get("apps", [])), "packages": set(cached.get("packages", []))}
         r = self._store_request("GET", f"/dynamicstore/userdata/?t={int(time.time())}")
-        data = r.json() if r.status == 200 else None
+        try:
+            data = r.json() if r.status == 200 else None
+        except ValueError:  # an HTML page, e.g. during Steam maintenance
+            data = None
         if not isinstance(data, dict) or "rgOwnedApps" not in data:
             raise SteamError("讀不到 Steam 收藏庫")
         apps, packages = data.get("rgOwnedApps") or [], data.get("rgOwnedPackages") or []

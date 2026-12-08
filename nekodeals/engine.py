@@ -12,13 +12,29 @@ from . import registry
 from .config import Config, parse_quiet_hours
 from .history import History
 from .models import Deal
-from .net import Http
+from .net import Http, HttpError
+from .notifiers import PartialSend
 from .rules import RuleError, sort_values
 from .sources import Context, Source
 from .steam_account import SteamAccount, SteamError
 from .store import Store
 
 log = logging.getLogger("nekodeals")
+
+
+def friendly_error(e: Exception) -> str:
+    """Plain words for the errors people actually see."""
+    if isinstance(e, HttpError):
+        if e.status is None:
+            return "連不上網路或商店，稍後會自動再試"
+        if e.status == 429:
+            return "商店暫時限制連線次數，稍後會自動再試"
+        if e.status >= 500:
+            return f"商店暫時有問題（HTTP {e.status}），稍後會自動再試"
+        return f"商店回應錯誤（HTTP {e.status}）"
+    if isinstance(e, (KeyError, TypeError, AttributeError)):
+        return f"商店回傳的資料格式和預期不同（{type(e).__name__}: {e}）"
+    return str(e) or type(e).__name__
 
 
 @dataclass
@@ -49,13 +65,20 @@ class App:
         self._owned: tuple[float, set[int] | None] = (0.0, None)
 
     # ------------------------------------------------------------ helpers
-    def due(self, name: str, now: float) -> bool:
+    def due_at(self, name: str) -> float:
+        """When this source should run next. After a failure: 5 min, 10, 20... up to its interval."""
+        interval = self.sources[name].interval_minutes * 60
         last = self.store.get(f"last_run:{name}") or 0
-        return now - last >= self.sources[name].interval_minutes * 60
+        fail = self.store.get(f"fail:{name}") or {}
+        if fail.get("ts", 0) > last:
+            return fail["ts"] + min(interval, 300 * 2 ** min(int(fail.get("count", 1)) - 1, 10))
+        return last + interval
+
+    def due(self, name: str, now: float) -> bool:
+        return now >= self.due_at(name)
 
     def next_due_in(self, now: float) -> float:
-        waits = [max(0.0, (self.store.get(f"last_run:{n}") or 0) + s.interval_minutes * 60 - now)
-                 for n, s in self.sources.items()]
+        waits = [max(0.0, self.due_at(n) - now) for n in self.sources]
         return min(waits) if waits else 3600
 
     def in_quiet_hours(self, now: float) -> bool:
@@ -111,7 +134,7 @@ class App:
         self._owned = (0.0, None)
         return ok
 
-    def auto_claim(self, report: ScanReport, held: bool) -> set[str]:
+    def auto_claim(self, report: ScanReport, held: bool, now: float | None = None) -> set[str]:
         """Add every free-to-keep Steam giveaway to the signed-in account."""
         if not self.config.settings.get("auto_claim_steam") or not self.steam.logged_in:
             return set()
@@ -129,7 +152,10 @@ class App:
             appid = d.extra.get("steam_appid")
             if (appid and int(appid) in own["apps"]) or int(d.extra["steam_packageid"]) in own["packages"]:
                 continue
+            now = time.time() if now is None else now
             mark = self.store.get(f"claim:{d.key}") or {}
+            if mark.get("ends_at") != d.ends_at or now - mark.get("ts", 0) > 12 * 3600:
+                mark = {} if not mark.get("done") or mark.get("ends_at") != d.ends_at else mark
             if mark.get("done") or mark.get("tries", 0) >= 3:
                 continue
             try:
@@ -139,9 +165,11 @@ class App:
                 ok, err = False, str(e)
             if ok:
                 got.append(d)
-                self.store.put(f"claim:{d.key}", {"done": True, "tries": mark.get("tries", 0) + 1})
+                self.store.put(f"claim:{d.key}", {"done": True, "tries": mark.get("tries", 0) + 1,
+                                                  "ts": now, "ends_at": d.ends_at})
             else:
-                self.store.put(f"claim:{d.key}", {"done": False, "tries": mark.get("tries", 0) + 1})
+                self.store.put(f"claim:{d.key}", {"done": False, "tries": mark.get("tries", 0) + 1,
+                                                  "ts": mark.get("ts") or now, "ends_at": d.ends_at})
                 report.errors[f"claim:{d.title}"] = err
                 self.store.log_event("error", "claim", f"自動領取「{d.title}」失敗：{err}")
         if got:
@@ -163,12 +191,15 @@ class App:
 
     # ------------------------------------------------------------ scan
     def scan(self, only: list[str] | None = None, only_due: bool = False, dry_run: bool = False,
-             now: float | None = None, progress: Callable[[str, dict], None] | None = None) -> ScanReport:
+             now: float | None = None, progress: Callable[[str, dict], None] | None = None,
+             stored_only: bool = False) -> ScanReport:
+        """stored_only: don't fetch, just run the rules over the deals already saved
+        (used when quiet hours end, so held notifications go out right away)."""
         now = time.time() if now is None else now
         report = ScanReport()
         progress = progress or (lambda stage, info: None)
-        fresh: list[Deal] = []
-        for name, src in self.sources.items():
+        fresh: list[Deal] = list(self.store.active_deals(self.sources)) if stored_only else []
+        for name, src in ({} if stored_only else self.sources).items():
             if only and name not in only:
                 continue
             if only_due and not self.due(name, now):
@@ -181,20 +212,30 @@ class App:
                     d.source = name
                 self.store.save_deals(name, deals, int(now))
                 self.store.put(f"last_run:{name}", now)
+                self.store.put(f"fail:{name}", None)
                 report.fetched[name] = len(deals)
                 fresh += deals
                 log.info("來源 %s：%d 筆", name, len(deals))
                 self.store.log_event("info", "source", f"檢查「{name}」：找到 {len(deals)} 款")
             except Exception as e:
-                report.errors[name] = f"{type(e).__name__}: {e}"
+                fail = self.store.get(f"fail:{name}") or {}
+                self.store.put(f"fail:{name}", {"ts": now, "count": int(fail.get("count", 0)) + 1})
+                report.errors[name] = friendly_error(e)
                 log.warning("來源 %s 失敗：%s", name, e)
-                self.store.log_event("error", "source", f"檢查「{name}」失敗：{e}")
+                self.store.log_event("error", "source", f"檢查「{name}」失敗：{friendly_error(e)}")
                 log.debug("trace", exc_info=True)
 
         fresh = [d for d in fresh if not self.ignored(d)]
         held = not dry_run and self.in_quiet_hours(now)
         report.held = held
-        auto = set() if dry_run else self.auto_claim(report, held)
+        auto: set[str] = set()
+        if not dry_run:
+            try:
+                auto = self.auto_claim(report, held, now)
+            except Exception as e:  # never let Steam stop the notifications
+                log.exception("auto claim")
+                report.errors["steam"] = friendly_error(e)
+                self.store.log_event("error", "claim", f"自動領取：{friendly_error(e)}")
         claimed: set[str] = set()
         cache = {d.key: self.values(d) for d in fresh}
         for rule in self.config.rules:
@@ -207,7 +248,7 @@ class App:
                 try:
                     if rule.matches(d, cache[d.key]):
                         hits.append(d)
-                except (RuleError, TypeError, ValueError, ZeroDivisionError) as e:
+                except Exception as e:
                     report.errors[f"rule:{rule.name}"] = str(e)
                     self.store.log_event("error", "rule", f"規則「{rule.name}」有錯誤：{e}")
                     hits = []
@@ -227,7 +268,7 @@ class App:
             report.matched[rule.name] = items
             if dry_run or held:
                 continue
-            ok = 0
+            ok, partial = 0, 0
             for n in rule.notify or self.config.settings["default_notify"]:
                 notifier = self.notifiers.get(n)
                 if notifier is None:
@@ -235,10 +276,18 @@ class App:
                 try:
                     notifier.send(rule.name, items, rule.template)
                     ok += 1
+                except PartialSend as e:
+                    partial = max(partial, e.sent)
+                    report.errors[f"notify:{n}"] = friendly_error(e.cause)
+                    self.store.log_event("error", "notify", f"用「{n}」通知時中斷：{friendly_error(e.cause)}")
                 except Exception as e:
-                    report.errors[f"notify:{n}"] = f"{type(e).__name__}: {e}"
+                    report.errors[f"notify:{n}"] = friendly_error(e)
                     log.warning("通知 %s 失敗：%s", n, e)
-                    self.store.log_event("error", "notify", f"用「{n}」通知失敗：{e}")
+                    self.store.log_event("error", "notify", f"用「{n}」通知失敗：{friendly_error(e)}")
+            if not ok and partial:  # don't send the part that already arrived again
+                by_key = {d.key: d for d in new}
+                for v in items[:partial]:
+                    self.store.mark_notified(rule.name, by_key[v["key"]], int(now))
             if ok:
                 by_key = {d.key: d for d in new}
                 for v in items:

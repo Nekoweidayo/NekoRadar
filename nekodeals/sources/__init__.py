@@ -32,7 +32,10 @@ class Source:
 
     @property
     def interval_minutes(self) -> float:
-        return float(self.cfg.get("interval_minutes", self.ctx.settings.get("interval_minutes", 360)))
+        try:
+            return max(15.0, float(self.cfg.get("interval_minutes") or self.ctx.settings.get("interval_minutes", 360)))
+        except (TypeError, ValueError):
+            return float(self.ctx.settings.get("interval_minutes", 360))
 
     def fetch(self) -> list[Deal]:
         raise NotImplementedError

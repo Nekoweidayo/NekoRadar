@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from ..registry import notifier
-from . import Notifier
+from . import Notifier, PartialSend
 
 COLORS = {"steam": 0x1B2838, "epic": 0x2A2A2A}
 
@@ -46,4 +46,9 @@ class DiscordWebhook(Notifier):
                 body["avatar_url"] = self.cfg["avatar_url"]
             if self.cfg["mention"] and i == 0:
                 body["content"] = self.cfg["mention"]
-            self.http.post_json(url, body)
+            try:
+                self.http.post_json(url, body)
+            except Exception as e:
+                if i == 0:
+                    raise
+                raise PartialSend(i, e) from e  # the first i already arrived

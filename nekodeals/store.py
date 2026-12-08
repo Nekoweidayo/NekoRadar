@@ -1,0 +1,171 @@
+"""SQLite storage: current deals, price history, notification log, small cache."""
+from __future__ import annotations
+
+import functools
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any, Iterable
+
+from .models import Deal
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS deals (
+    key TEXT PRIMARY KEY, store TEXT, source TEXT, data TEXT,
+    first_seen INTEGER, last_seen INTEGER, active INTEGER DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS prices (
+    key TEXT, ts INTEGER, price_final REAL, price_original REAL, discount_pct INTEGER, currency TEXT
+);
+CREATE INDEX IF NOT EXISTS prices_key ON prices(key, ts);
+CREATE TABLE IF NOT EXISTS notified (
+    rule TEXT, key TEXT, ts INTEGER, price_final REAL, ends_at INTEGER, upcoming INTEGER,
+    PRIMARY KEY (rule, key)
+);
+CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, ts INTEGER);
+CREATE TABLE IF NOT EXISTS events (ts INTEGER, level TEXT, kind TEXT, message TEXT, data TEXT);
+CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+"""
+
+
+def locked(fn):
+    @functools.wraps(fn)
+    def run(self, *a, **kw):
+        with self.lock:
+            return fn(self, *a, **kw)
+    return run
+
+
+class Store:
+    def __init__(self, path: Path | str):
+        if str(path) != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(str(path), check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+
+    @locked
+    def close(self) -> None:
+        self.db.close()
+
+    # ------------------------------------------------------------ deals
+    @locked
+    def save_deals(self, source: str, deals: Iterable[Deal], now: int | None = None) -> None:
+        now = int(time.time()) if now is None else now
+        keys = []
+        with self.db:
+            for d in deals:
+                keys.append(d.key)
+                self.db.execute(
+                    "INSERT INTO deals(key, store, source, data, first_seen, last_seen, active) "
+                    "VALUES (?,?,?,?,?,?,1) ON CONFLICT(key) DO UPDATE SET "
+                    "store=excluded.store, source=excluded.source, data=excluded.data, "
+                    "last_seen=excluded.last_seen, active=1",
+                    (d.key, d.store, source, json.dumps(d.to_dict(), ensure_ascii=False), now, now))
+                last = self.db.execute(
+                    "SELECT price_final, price_original, discount_pct FROM prices WHERE key=? "
+                    "ORDER BY ts DESC LIMIT 1", (d.key,)).fetchone()
+                if d.upcoming:
+                    continue  # future prices are not history
+                if last is None or (last["price_final"], last["price_original"], last["discount_pct"]) != (
+                        d.price_final, d.price_original, d.discount_pct):
+                    self.db.execute("INSERT INTO prices VALUES (?,?,?,?,?,?)",
+                                    (d.key, now, d.price_final, d.price_original, d.discount_pct, d.currency))
+            marks = ",".join("?" * len(keys))
+            self.db.execute(
+                f"UPDATE deals SET active=0 WHERE source=? AND key NOT IN ({marks})" if keys
+                else "UPDATE deals SET active=0 WHERE source=?", (source, *keys))
+
+    @locked
+    def active_deals(self) -> list[Deal]:
+        rows = self.db.execute("SELECT data FROM deals WHERE active=1").fetchall()
+        return [Deal.from_dict(json.loads(r["data"])) for r in rows]
+
+    @locked
+    def price_history(self, key: str) -> list[dict[str, Any]]:
+        rows = self.db.execute("SELECT * FROM prices WHERE key=? ORDER BY ts", (key,)).fetchall()
+        return [dict(r) for r in rows]
+
+    @locked
+    def lowest_price(self, key: str) -> float | None:
+        row = self.db.execute("SELECT MIN(price_final) m FROM prices WHERE key=? AND price_final IS NOT NULL",
+                              (key,)).fetchone()
+        return row["m"] if row else None
+
+    # ------------------------------------------------------------ notifications
+    @locked
+    def should_notify(self, rule_name: str, renotify: str, cooldown_hours: float, deal: Deal,
+                      now: int | None = None) -> bool:
+        now = int(time.time()) if now is None else now
+        rec = self.db.execute("SELECT * FROM notified WHERE rule=? AND key=?", (rule_name, deal.key)).fetchone()
+        if rec is None:
+            return True
+        if renotify == "never":
+            return False
+        if renotify == "always":
+            return now - rec["ts"] >= cooldown_hours * 3600
+        # "better": cheaper now, a new offer window, or an upcoming offer that started
+        if rec["upcoming"] and not deal.upcoming:
+            return True
+        if deal.price_final is not None and rec["price_final"] is not None and deal.price_final < rec["price_final"]:
+            return True
+        if rec["ends_at"] and rec["ends_at"] < now and deal.ends_at != rec["ends_at"]:
+            return True
+        return False
+
+    @locked
+    def mark_notified(self, rule_name: str, deal: Deal, now: int | None = None) -> None:
+        now = int(time.time()) if now is None else now
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO notified VALUES (?,?,?,?,?,?)",
+                            (rule_name, deal.key, now, deal.price_final, deal.ends_at, int(deal.upcoming)))
+
+    @locked
+    def forget(self, rule_name: str | None = None) -> int:
+        with self.db:
+            cur = (self.db.execute("DELETE FROM notified WHERE rule=?", (rule_name,)) if rule_name
+                   else self.db.execute("DELETE FROM notified"))
+        return cur.rowcount
+
+    # ------------------------------------------------------------ activity log
+    @locked
+    def log_event(self, level: str, kind: str, message: str, data: Any = None) -> None:
+        with self.db:
+            self.db.execute("INSERT INTO events VALUES (?,?,?,?,?)",
+                            (int(time.time()), level, kind, message,
+                             json.dumps(data, ensure_ascii=False, default=str) if data is not None else None))
+            self.db.execute("DELETE FROM events WHERE ts < ?", (int(time.time()) - 60 * 86400,))
+
+    @locked
+    def events(self, limit: int = 200) -> list[dict[str, Any]]:
+        rows = self.db.execute("SELECT * FROM events ORDER BY ts DESC, rowid DESC LIMIT ?", (limit,)).fetchall()
+        return [{**dict(r), "data": json.loads(r["data"]) if r["data"] else None} for r in rows]
+
+    @locked
+    def notified_keys(self) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        for r in self.db.execute("SELECT rule, key FROM notified").fetchall():
+            out.setdefault(r["key"], []).append(r["rule"])
+        return out
+
+    @locked
+    def deal_meta(self) -> dict[str, dict[str, Any]]:
+        rows = self.db.execute("SELECT key, first_seen, last_seen FROM deals WHERE active=1").fetchall()
+        return {r["key"]: {"first_seen": r["first_seen"], "last_seen": r["last_seen"]} for r in rows}
+
+    # ------------------------------------------------------------ kv cache
+    @locked
+    def get(self, k: str, max_age: float | None = None) -> Any:
+        row = self.db.execute("SELECT v, ts FROM kv WHERE k=?", (k,)).fetchone()
+        if row is None or (max_age is not None and time.time() - row["ts"] > max_age):
+            return None
+        return json.loads(row["v"])
+
+    @locked
+    def put(self, k: str, v: Any) -> None:
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO kv VALUES (?,?,?)",
+                            (k, json.dumps(v, ensure_ascii=False), int(time.time())))

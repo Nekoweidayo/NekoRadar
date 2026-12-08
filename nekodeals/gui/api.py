@@ -1,0 +1,245 @@
+"""Methods the web UI calls through pywebview (window.pywebview.api.*).
+
+Every method returns plain JSON data. Errors come back as {"error": "..."}
+so the UI can show them instead of failing silently.
+"""
+from __future__ import annotations
+
+import copy
+import functools
+import logging
+import shutil
+import tempfile
+import time
+import tomllib
+import traceback
+import webbrowser
+from pathlib import Path
+from typing import Any
+
+from .. import __version__, autostart, registry, tomlw
+from ..config import ConfigError, load
+from ..engine import App
+from ..models import Deal
+from ..rules import OPS, Rule, RuleError, sort_values
+
+log = logging.getLogger("nekodeals.gui")
+
+UI_DEFAULTS = {"theme": "system", "accent": "#7c5cff", "close_to_tray": True, "start_minimized": False,
+               "card_size": "normal"}
+
+FIELD_LABELS = {
+    "title": "標題", "store": "商店", "kind": "類型", "discount_pct": "折扣 %", "price_final": "售價",
+    "price_original": "原價", "free_to_keep": "限時免費", "upcoming": "即將開始", "review_pct": "好評率 %",
+    "review_count": "評論數", "review_label": "評價", "tags": "標籤", "developers": "開發商",
+    "publishers": "發行商", "hours_left": "剩餘小時", "saving": "省下金額", "currency": "幣別",
+    "source": "來源", "key": "識別碼", "is_free": "目前免費", "history_low": "本機記錄最低價",
+    "at_history_low": "本機史低", "history_points": "價格紀錄數",
+}
+OP_LABELS = {
+    "==": "等於", "!=": "不等於", ">": "大於", ">=": "大於等於", "<": "小於", "<=": "小於等於",
+    "in": "是其中之一", "not_in": "不是其中之一", "contains": "包含", "not_contains": "不包含",
+    "contains_any": "包含任一", "contains_all": "全部包含", "contains_none": "都不包含",
+    "regex": "符合正規式", "not_regex": "不符合正規式", "exists": "有值",
+}
+
+
+def safe(fn):
+    @functools.wraps(fn)
+    def run(*a, **kw):
+        try:
+            return fn(*a, **kw)
+        except (ConfigError, RuleError, ValueError) as e:
+            return {"error": str(e)}
+        except Exception as e:
+            log.exception("api %s", fn.__name__)
+            return {"error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()[-1500:]}
+    return run
+
+
+class Api:
+    def __init__(self, controller):
+        self._c = controller   # nekodeals.gui.app.Controller
+
+    # ------------------------------------------------------------ meta
+    @safe
+    def info(self) -> dict[str, Any]:
+        registry.load_builtins()
+        return {
+            "version": __version__,
+            "config_path": str(self._c.config_path),
+            "fields": [{"key": k, "label": v} for k, v in FIELD_LABELS.items()],
+            "ops": [{"key": k, "label": OP_LABELS.get(k, k)} for k in OPS],
+            "source_types": {k: {"label": c.label or k, "description": c.description,
+                                 "schema": c.schema, "defaults": c.defaults}
+                             for k, c in registry.SOURCES.items()},
+            "notifier_types": {k: {"label": c.label or k, "schema": c.schema, "defaults": c.defaults}
+                               for k, c in registry.NOTIFIERS.items()},
+            "autostart": autostart.enabled(),
+            "autostart_supported": autostart.supported(),
+        }
+
+    @safe
+    def state(self) -> dict[str, Any]:
+        c = self._c
+        app = c.app
+        now = time.time()
+        sources = []
+        for name, cfg in (c.raw.get("sources") or {}).items():
+            last = app.store.get(f"last_run:{name}") if app else None
+            src = app.sources.get(name) if app else None
+            sources.append({"name": name, "type": cfg.get("type"), "enabled": cfg.get("enabled", True),
+                            "last_run": last,
+                            "next_run": (last or 0) + src.interval_minutes * 60 if src and last else None})
+        return {"scanning": c.scanning, "progress": c.progress, "last_scan": c.last_scan,
+                "config_error": c.config_error, "sources": sources, "now": now,
+                "next_scan": (now + app.next_due_in(now)) if app and app.sources else None}
+
+    # ------------------------------------------------------------ deals
+    @safe
+    def deals(self, opts: dict[str, Any] | None = None) -> dict[str, Any]:
+        opts = opts or {}
+        app = self._c.require_app()
+        notified = app.store.notified_keys()
+        meta = app.store.deal_meta()
+        rules = [r for r in app.config.rules if r.enabled]
+        rows = []
+        q = (opts.get("q") or "").casefold().strip()
+        for d in app.store.active_deals():
+            if app.ignored(d):
+                continue
+            v = app.values(d)
+            if q and q not in d.title.casefold() and not any(q in t.casefold() for t in d.tags):
+                continue
+            v["matched_rules"] = [r.name for r in rules if r.matches(d, v)]
+            v["notified_rules"] = notified.get(d.key, [])
+            v["first_seen"] = meta.get(d.key, {}).get("first_seen")
+            rows.append(v)
+        rows = sort_values(rows, opts.get("sort") or "-discount_pct")
+        return {"deals": rows, "count": len(rows)}
+
+    @safe
+    def history(self, key: str) -> list[dict[str, Any]]:
+        return self._c.require_app().store.price_history(key)
+
+    @safe
+    def open_url(self, url: str) -> bool:
+        if url.startswith(("https://", "http://")):
+            webbrowser.open(url)
+            return True
+        return False
+
+    @safe
+    def ignore_deal(self, key: str) -> dict[str, Any]:
+        raw = copy.deepcopy(self._c.raw)
+        ignore = list(raw.setdefault("settings", {}).get("ignore", []))
+        if key not in ignore:
+            ignore.append(key)
+        raw["settings"]["ignore"] = ignore
+        return self._c.save_raw(raw)
+
+    # ------------------------------------------------------------ scanning
+    @safe
+    def scan_now(self, sources: list[str] | None = None) -> dict[str, Any]:
+        return {"started": self._c.request_scan(sources or None)}
+
+    @safe
+    def preview_rule(self, rule: dict[str, Any]) -> dict[str, Any]:
+        """How many stored deals a (possibly unsaved) rule matches right now."""
+        app = self._c.require_app()
+        r = Rule.from_config({**rule, "enabled": True, "name": rule.get("name") or "preview"})
+        hits = []
+        for d in app.store.active_deals():
+            if app.ignored(d):
+                continue
+            v = app.values(d)
+            if r.matches(d, v):
+                hits.append(v)
+        hits = sort_values(hits, r.sort)
+        if r.limit:
+            hits = hits[:r.limit]
+        return {"count": len(hits), "sample": [{"title": h["title"], "discount_pct": h["discount_pct"],
+                                                "price_text": h["price_text"], "store": h["store"]}
+                                               for h in hits[:8]]}
+
+    # ------------------------------------------------------------ config
+    @safe
+    def get_config(self) -> dict[str, Any]:
+        return {"config": self._c.raw, "ui": self._c.ui}
+
+    @safe
+    def save_config(self, raw: dict[str, Any]) -> dict[str, Any]:
+        return self._c.save_raw(raw)
+
+    @safe
+    def get_config_text(self) -> str:
+        return self._c.config_path.read_text(encoding="utf-8-sig")
+
+    @safe
+    def save_config_text(self, text: str) -> dict[str, Any]:
+        try:
+            tomllib.loads(text)
+        except tomllib.TOMLDecodeError as e:
+            return {"error": f"TOML 語法錯誤：{e}"}
+        return self._c.save_text(text)
+
+    @safe
+    def save_ui(self, ui: dict[str, Any]) -> dict[str, Any]:
+        self._c.save_ui(ui)
+        return {"ok": True}
+
+    @safe
+    def set_autostart(self, on: bool) -> dict[str, Any]:
+        autostart.set_enabled(bool(on))
+        return {"ok": True, "autostart": autostart.enabled()}
+
+    @safe
+    def test_notifier(self, name: str, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+        app = self._c.require_app()
+        if cfg:
+            cls = registry.NOTIFIERS[cfg["type"]]
+            notifier = cls(name, cfg, app.http, app.config.base)
+        else:
+            notifier = app.notifiers[name]
+        sample = Deal(store="steam", id="0", title="NekoDeals 測試通知", url="https://store.steampowered.com/",
+                      currency="TWD", price_final=0, price_original=299, discount_pct=100, free_to_keep=True,
+                      ends_at=int(time.time()) + 86400 * 3, tags=["測試"], source="test")
+        notifier.send("測試", [{**sample.fields(), "rule": "測試"}])
+        return {"ok": True}
+
+    @safe
+    def events(self, limit: int = 200) -> list[dict[str, Any]]:
+        return self._c.require_app().store.events(limit)
+
+    @safe
+    def forget_notified(self, rule: str | None = None) -> dict[str, Any]:
+        return {"removed": self._c.require_app().store.forget(rule)}
+
+    @safe
+    def open_folder(self) -> bool:
+        import os
+        os.startfile(str(self._c.config_path.parent))  # type: ignore[attr-defined]
+        return True
+
+    @safe
+    def window_action(self, action: str) -> bool:
+        self._c.window_action(action)
+        return True
+
+
+def validate_text(text: str) -> None:
+    """Write to a temp file next to nothing and load it, to reuse every check."""
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "config.toml"
+        p.write_text(text, encoding="utf-8")
+        load(p)
+
+
+def backup(path: Path) -> None:
+    if path.exists():
+        shutil.copyfile(path, path.with_suffix(".toml.bak"))
+
+
+def dump(raw: dict[str, Any]) -> str:
+    return tomlw.dumps(raw, header="# NekoDeals 設定檔（由程式寫入；也可以手動編輯）")
+

@@ -1,0 +1,79 @@
+"""Small stdlib HTTP client: polite per-host spacing, retries, JSON helpers."""
+from __future__ import annotations
+
+import json
+import logging
+import random
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+log = logging.getLogger("nekodeals.net")
+
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) NekoDeals/0.1"
+
+
+class HttpError(Exception):
+    def __init__(self, url: str, status: int | None, message: str):
+        super().__init__(f"{status or 'ERR'} {message} ({url})")
+        self.url = url
+        self.status = status
+
+
+class Http:
+    def __init__(self, min_interval: float = 1.5, timeout: float = 25, retries: int = 3,
+                 user_agent: str = USER_AGENT):
+        self.min_interval = min_interval
+        self.timeout = timeout
+        self.retries = retries
+        self.user_agent = user_agent
+        self._last: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def _wait_turn(self, host: str) -> None:
+        with self._lock:
+            gap = self._last.get(host, 0) + self.min_interval - time.monotonic()
+            if gap > 0:
+                time.sleep(gap)
+            self._last[host] = time.monotonic()
+
+    def request(self, url: str, params: dict[str, Any] | None = None, *, method: str = "GET",
+                data: bytes | None = None, headers: dict[str, str] | None = None) -> bytes:
+        if params:
+            url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params, doseq=True)
+        host = urllib.parse.urlsplit(url).netloc
+        hdrs = {"User-Agent": self.user_agent, "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8"}
+        hdrs.update(headers or {})
+        last_err: HttpError | None = None
+        for attempt in range(self.retries + 1):
+            self._wait_turn(host)
+            req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    return resp.read()
+            except urllib.error.HTTPError as e:
+                last_err = HttpError(url, e.code, e.reason)
+                if e.code not in (429, 500, 502, 503, 504):
+                    raise last_err from None
+                retry_after = e.headers.get("Retry-After") if e.headers else None
+                delay = float(retry_after) if retry_after and retry_after.isdigit() else 0
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+                last_err = HttpError(url, None, str(getattr(e, "reason", e)))
+                delay = 0
+            if attempt < self.retries:
+                delay = max(delay, 2 ** (attempt + 1) + random.random())
+                log.warning("retry %s in %.1fs: %s", host, delay, last_err)
+                time.sleep(delay)
+        assert last_err is not None
+        raise last_err
+
+    def get_json(self, url: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        return json.loads(self.request(url, params, **kw).decode("utf-8"))
+
+    def post_json(self, url: str, payload: Any, headers: dict[str, str] | None = None) -> bytes:
+        hdrs = {"Content-Type": "application/json"}
+        hdrs.update(headers or {})
+        return self.request(url, method="POST", data=json.dumps(payload).encode("utf-8"), headers=hdrs)

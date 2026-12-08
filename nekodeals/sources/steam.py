@@ -1,0 +1,226 @@
+"""Steam: store search, wishlist and a watch list of app ids.
+
+Every Steam source only collects app ids; details (price, discount end,
+reviews, tags, package id) come from one batched IStoreBrowseService/GetItems
+call, so all three source types produce identical deals.
+"""
+from __future__ import annotations
+
+import html
+import json
+import re
+from typing import Any, Iterable
+
+from ..models import Deal
+from ..registry import source
+from . import Source
+
+SEARCH = "https://store.steampowered.com/search/results/"
+GET_ITEMS = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/"
+TAG_LIST = "https://api.steampowered.com/IStoreService/GetTagList/v1/"
+WISHLIST = "https://api.steampowered.com/IWishlistService/GetWishlist/v1/"
+ASSETS = "https://shared.akamai.steamstatic.com/store_item_assets/"
+
+APP_TYPES = {0: "game", 1: "demo", 2: "mod", 3: "video", 4: "dlc", 5: "guide", 6: "software",
+             7: "video", 8: "series", 9: "episode", 10: "hardware", 11: "music", 12: "beta",
+             13: "tool", 14: "advertising"}
+
+_ROW = re.compile(r'<a [^>]*?data-ds-appid="(\d+)"[^>]*>(.*?)</a>', re.S)
+_DISCOUNT = re.compile(r'data-discount="(\d+)"')
+_FINAL = re.compile(r'data-price-final="(\d+)"')
+_TITLE = re.compile(r'<span class="title">(.*?)</span>', re.S)
+
+
+class SteamSource(Source):
+    defaults = {"cc": "tw", "language": "tchinese", "review_scope": "all", "only_discounted": True}
+    schema = [
+        {"key": "cc", "label": "地區", "type": "text", "help": "Steam 國家代碼，例如 tw、hk、us、jp"},
+        {"key": "language", "label": "語言", "type": "select", "options": ["tchinese", "schinese", "english", "japanese", "koreana"]},
+        {"key": "review_scope", "label": "評價範圍", "type": "select", "options": ["all", "language"],
+         "help": "all＝全部語言的評價；language＝只算上面語言的評價"},
+        {"key": "only_discounted", "label": "只保留有折扣的", "type": "bool"},
+        {"key": "interval_minutes", "label": "掃描間隔（分鐘）", "type": "number", "help": "留空則用全域設定"},
+    ]
+
+    def app_ids(self) -> list[int]:
+        raise NotImplementedError
+
+    def fetch(self) -> list[Deal]:
+        ids = self.app_ids()
+        deals = self.details(ids)
+        if self.cfg.get("only_discounted"):
+            deals = [d for d in deals if d.discount_pct > 0]
+        return deals
+
+    # ---------------------------------------------------------------- helpers
+    def tag_names(self) -> dict[int, str]:
+        lang = self.cfg["language"]
+        key = f"steam_tags:{lang}"
+        cached = self.ctx.store.get(key, max_age=7 * 86400)
+        if cached is None:
+            try:
+                data = self.ctx.http.get_json(TAG_LIST, {"language": lang})
+                cached = {str(t["tagid"]): t["name"] for t in data["response"]["tags"]}
+                self.ctx.store.put(key, cached)
+            except Exception as e:  # tags are nice to have, never fatal
+                self.log.warning("tag list unavailable: %s", e)
+                cached = self.ctx.store.get(key) or {}
+        return {int(k): v for k, v in cached.items()}
+
+    def details(self, app_ids: Iterable[int]) -> list[Deal]:
+        ids = list(dict.fromkeys(int(a) for a in app_ids))
+        if not ids:
+            return []
+        tags = self.tag_names()
+        deals: list[Deal] = []
+        for i in range(0, len(ids), 50):
+            chunk = ids[i:i + 50]
+            payload = {
+                "ids": [{"appid": a} for a in chunk],
+                "context": {"language": self.cfg["language"], "country_code": self.cfg["cc"].upper()},
+                "data_request": {"include_basic_info": True, "include_tag_count": 20,
+                                 "include_reviews": True, "include_assets": True,
+                                 "include_all_purchase_options": True},
+            }
+            data = self.ctx.http.get_json(GET_ITEMS, {"input_json": json.dumps(payload)})
+            for item in (data.get("response") or {}).get("store_items") or []:
+                deal = item_to_deal(item, tags, self.name, self.cfg["review_scope"])
+                if deal:
+                    deals.append(deal)
+        return deals
+
+
+def item_to_deal(item: dict[str, Any], tag_names: dict[int, str], source_name: str,
+                 review_scope: str = "all") -> Deal | None:
+    if item.get("success") != 1 or not item.get("visible", True):
+        return None
+    opt = item.get("best_purchase_option") or {}
+    if not opt and not item.get("is_free"):
+        return None  # not purchasable in this region
+    appid = item.get("appid") or item.get("id")
+    final = int(opt.get("final_price_in_cents") or 0) / 100
+    original = int(opt.get("original_price_in_cents") or opt.get("final_price_in_cents") or 0) / 100
+    discount = int(opt.get("discount_pct") or 0)
+    if not discount and original > final > 0:
+        discount = round(100 - final * 100 / original)
+    ends = [d.get("discount_end_date") for d in opt.get("active_discounts") or [] if d.get("discount_end_date")]
+    reviews = item.get("reviews") or {}
+    summary = (reviews.get("summary_language_specific") if review_scope == "language" else None) \
+        or reviews.get("summary_filtered") or {}
+    if not summary.get("review_count"):
+        summary = {}  # "no reviews yet" is unknown, not 0 % positive
+    assets = item.get("assets") or {}
+    image = ""
+    fmt = assets.get("asset_url_format")
+    for k in ("header", "main_capsule", "small_capsule"):
+        if fmt and assets.get(k):
+            image = ASSETS + fmt.replace("${FILENAME}", assets[k])
+            break
+    basic = item.get("basic_info") or {}
+    tag_ids = [t.get("tagid") for t in item.get("tags") or []] or item.get("tagids") or []
+    currency = _currency(opt.get("formatted_final_price", ""))
+    return Deal(
+        store="steam",
+        id=str(appid),
+        title=item.get("name") or f"App {appid}",
+        url=f"https://store.steampowered.com/app/{appid}/",
+        image=image,
+        kind=APP_TYPES.get(item.get("type", 0), "other"),
+        currency=currency,
+        price_final=final,
+        price_original=original,
+        discount_pct=discount,
+        free_to_keep=discount == 100 and original > 0,
+        ends_at=min(ends) if ends else None,
+        review_pct=summary.get("percent_positive"),
+        review_count=summary.get("review_count"),
+        review_label=summary.get("review_score_label", ""),
+        tags=[tag_names[t] for t in tag_ids if t in tag_names],
+        developers=[d["name"] for d in basic.get("developers") or [] if d.get("name")],
+        publishers=[d["name"] for d in basic.get("publishers") or [] if d.get("name")],
+        source=source_name,
+        extra={"steam_appid": appid, "steam_packageid": opt.get("packageid")},
+    )
+
+
+def _currency(formatted: str) -> str:
+    m = re.match(r"\s*([^\d\s.,]+)", formatted or "")
+    if not m:
+        return ""
+    sym = m.group(1)
+    return {"NT$": "TWD", "$": "USD", "HK$": "HKD", "¥": "JPY", "€": "EUR", "£": "GBP",
+            "₩": "KRW", "S$": "SGD", "RM": "MYR", "A$": "AUD", "CDN$": "CAD"}.get(sym, sym)
+
+
+def parse_search_html(text: str) -> list[dict[str, Any]]:
+    """App rows from a search results page (bundles/packages are skipped)."""
+    rows = []
+    for appid, body in _ROW.findall(text):
+        disc = _DISCOUNT.search(body)
+        final = _FINAL.search(body)
+        title = _TITLE.search(body)
+        rows.append({"appid": int(appid),
+                     "discount_pct": int(disc.group(1)) if disc else 0,
+                     "price_final": int(final.group(1)) / 100 if final else None,
+                     "title": html.unescape(title.group(1).strip()) if title else ""})
+    return rows
+
+
+@source("steam_search")
+class SteamSearch(SteamSource):
+    """Any Steam store search. `params` are passed to the search as-is, so
+    everything the store search page can filter (specials, maxprice, tags,
+    category1, os, supportedlang, term, sort_by...) works here."""
+    label = "Steam 商店搜尋"
+    description = "任何 Steam 商店搜尋條件：特價、免費、標籤、排序…"
+    defaults = {**SteamSource.defaults, "params": {"specials": 1}, "pages": 2, "page_size": 50}
+    schema = [
+        {"key": "params", "label": "搜尋參數", "type": "kv",
+         "help": "直接送給 Steam 搜尋。常用：specials=1 特價、maxprice=free 免費、category1=998 只要遊戲、"
+                 "tags=標籤ID、sort_by=Reviews_DESC、term=關鍵字"},
+        {"key": "pages", "label": "頁數（每頁 50 筆）", "type": "number"},
+    ] + SteamSource.schema
+
+    def app_ids(self) -> list[int]:
+        ids: list[int] = []
+        size = int(self.cfg["page_size"])
+        for page in range(int(self.cfg["pages"])):
+            params = {**self.cfg["params"], "cc": self.cfg["cc"], "l": self.cfg["language"],
+                      "infinite": 1, "json": 1, "start": page * size, "count": size}
+            data = self.ctx.http.get_json(SEARCH, params)
+            rows = parse_search_html(data.get("results_html", ""))
+            ids += [r["appid"] for r in rows]
+            if (page + 1) * size >= int(data.get("total_count") or 0) or not rows:
+                break
+        return ids
+
+
+@source("steam_wishlist")
+class SteamWishlist(SteamSource):
+    """A public wishlist (profile privacy: game details must be public)."""
+    label = "Steam 願望清單"
+    description = "公開的 Steam 願望清單（個人檔案的遊戲詳細資料需公開）"
+    schema = [{"key": "steamid", "label": "SteamID64", "type": "text", "help": "17 位數字，個人檔案網址可查"}] \
+        + SteamSource.schema
+
+    def app_ids(self) -> list[int]:
+        steamid = str(self.cfg.get("steamid", "")).strip()
+        if not steamid.isdigit():
+            raise ValueError("steam_wishlist 需要 17 位數的 steamid")
+        data = self.ctx.http.get_json(WISHLIST, {"steamid": steamid})
+        items = (data.get("response") or {}).get("items") or []
+        if not items:
+            self.log.warning("願望清單是空的，或個人檔案的遊戲詳細資料不是公開")
+        return [i["appid"] for i in items if "appid" in i]
+
+
+@source("steam_apps")
+class SteamApps(SteamSource):
+    """A fixed watch list of app ids."""
+    label = "Steam 指定遊戲"
+    description = "自己列出要追蹤的遊戲（AppID），可用來累積價格歷史"
+    schema = [{"key": "appids", "label": "AppID 清單", "type": "numlist",
+               "help": "商店網址 /app/ 後面的數字，用逗號分隔"}] + SteamSource.schema
+
+    def app_ids(self) -> list[int]:
+        return [int(a) for a in self.cfg.get("appids", [])]

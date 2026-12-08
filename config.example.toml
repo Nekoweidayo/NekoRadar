@@ -1,0 +1,110 @@
+# NekoDeals 設定檔（TOML）
+# 複製成 config.toml 後修改：python -m nekodeals init
+# 檢查：python -m nekodeals check      可用欄位：python -m nekodeals fields
+
+[settings]
+interval_minutes = 360              # 來源預設掃描間隔（各來源可覆寫）
+request_interval_seconds = 1.5      # 對同一網站的請求間隔，避免被限流
+default_notify = ["desktop", "console"]   # 規則沒寫 notify 時用這些
+quiet_hours = ""                    # 例如 "23:30-08:00"：期間不通知，結束後補送
+ignore = []                         # 永遠忽略的遊戲，例如 ["steam:570"]
+ignore_title_regex = ""             # 標題符合就忽略，例如 "(?i)soundtrack|artbook"
+log_level = "INFO"
+data_dir = "data"
+plugins_dir = "plugins"
+
+# ───────────────────────── 來源 ─────────────────────────
+# 同一個 type 可以設定很多個，名字自己取。
+
+[sources.epic_free]
+type = "epic_promotions"            # Epic 每週免費 + 該頁的折扣
+country = "TW"
+locale = "zh-Hant"
+include_upcoming = true             # 也抓「下週免費」
+interval_minutes = 180
+
+[sources.steam_specials]
+type = "steam_search"               # 任何 Steam 商店搜尋
+cc = "tw"
+language = "tchinese"
+pages = 4                           # 每頁 50 筆
+# params 會原封不動送進 store.steampowered.com/search，商店搜尋頁能篩的都能用：
+#   specials=1 特價中 / maxprice="free" / category1=998 只要遊戲 / tags=19 標籤ID
+#   sort_by="Reviews_DESC" / supportedlang="tchinese" / os="win"
+params = { specials = 1, category1 = 998, sort_by = "Reviews_DESC" }
+
+[sources.steam_free]
+type = "steam_search"
+params = { specials = 1, maxprice = "free" }   # 原本付費、現在 100% off
+interval_minutes = 120
+
+# [sources.my_wishlist]
+# type = "steam_wishlist"
+# steamid = "7656119xxxxxxxxxx"    # 個人檔案的「遊戲詳細資料」需設為公開
+
+# [sources.watch]
+# type = "steam_apps"
+# appids = [1361210, 1245620]
+# only_discounted = false           # 沒打折也記錄價格（用來累積價格歷史）
+
+# ───────────────────────── 通知 ─────────────────────────
+# 模板可用 {欄位}，例如 {title} {discount_pct} {price_text} {original_text}
+# {ends_text} {review_pct} {review_label} {tags_text} {url} {rule} {store}
+
+[notifiers.desktop]
+type = "windows_toast"
+max_each = 3                        # 超過就合併成一則摘要
+
+# [notifiers.discord]
+# type = "discord_webhook"
+# url = "https://discord.com/api/webhooks/..."
+# mention = ""                      # 例如 "<@你的使用者ID>"
+
+# [notifiers.log]
+# type = "file"
+# path = "data/deals.jsonl"
+# format = "jsonl"
+
+# [notifiers.ha]
+# type = "webhook"                  # POST JSON 到任何網址
+# url = "http://127.0.0.1:8123/api/webhook/nekodeals"
+
+# [notifiers.script]
+# type = "command"                  # 執行自己的程式，stdin 收到 JSON
+# args = ["python", "my_script.py"]
+
+# ───────────────────────── 規則 ─────────────────────────
+# conditions：清單式條件（match = "all" 全部成立 / "any" 任一成立）
+# expr：運算式，例如 "discount_pct >= 70 and (review_pct or 0) >= 90 and has(tags, '角色扮演')"
+# 兩者都寫時必須同時成立。
+# priority 越大越先判斷；stop = true 時，被這條抓走的遊戲不再給後面的規則。
+# renotify："better"（更便宜／新一輪特價才再通知，預設）、"never"、"always"（配合 cooldown_hours）
+
+[[rules]]
+name = "限時免費"
+priority = 100
+stop = true
+conditions = [{ field = "free_to_keep", op = "==", value = true }]
+renotify = "better"                 # 「即將免費」開始時會再提醒一次
+
+[[rules]]
+name = "好評大作大折扣"
+sources = ["steam_specials"]
+conditions = [
+  { field = "discount_pct", op = ">=", value = 60 },
+  { field = "review_pct", op = ">=", value = 85 },
+  { field = "review_count", op = ">=", value = 2000 },
+]
+sort = "-review_count"
+limit = 10
+
+[[rules]]
+name = "喜歡的類型"
+enabled = false
+expr = "discount_pct >= 50 and price_final <= 300 and has(tags, '角色扮演', 'Roguelike', '類銀河戰士惡魔城') and not has(tags, '搶先體驗')"
+
+[[rules]]
+name = "本機記錄的史低"
+enabled = false
+conditions = [{ field = "at_history_low", op = "==", value = true },
+              { field = "discount_pct", op = ">", value = 0 }]

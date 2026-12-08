@@ -1,0 +1,63 @@
+"""Notification channels. Each `[notifiers.<name>]` becomes one Notifier."""
+from __future__ import annotations
+
+import logging
+import string
+from pathlib import Path
+from typing import Any
+
+DEFAULT_TEMPLATE = "【{store}】{title}  -{discount_pct}%  {price_text}（原價 {original_text}）{ends_hint}\n{url}"
+
+
+class _Blank(dict):
+    def __missing__(self, key):
+        return ""
+
+
+class _SafeFormatter(string.Formatter):
+    """str.format without attribute/index access, missing fields become ''."""
+
+    def get_field(self, field_name, args, kwargs):
+        if "." in field_name or "[" in field_name:
+            raise ValueError(f"模板欄位不支援 . 或 []：{field_name}")
+        return kwargs[field_name], field_name
+
+
+_FMT = _SafeFormatter()
+
+
+def render(template: str, values: dict[str, Any]) -> str:
+    v = _Blank(values)
+    if "ends_hint" not in v:
+        v["ends_hint"] = f"  截止 {values['ends_text']}" if values.get("ends_text") else ""
+        if values.get("upcoming"):
+            v["ends_hint"] = f"  {values.get('starts_text', '')} 開始"
+    v["rule"] = values.get("rule", "")
+    try:
+        return _FMT.vformat(template, (), v)
+    except (ValueError, KeyError, IndexError) as e:
+        return f"[模板錯誤：{e}] {values.get('title', '')} {values.get('url', '')}"
+
+
+class Notifier:
+    type_name = "base"
+    label = ""
+    defaults: dict[str, Any] = {}
+    schema: list[dict[str, Any]] = []
+
+    def __init__(self, name: str, cfg: dict[str, Any], http, base: Path | None = None):
+        self.base = base or Path.cwd()   # folder that relative paths are resolved against
+        self.name = name
+        self.cfg = {**self.defaults, **cfg}
+        self.http = http
+        self.log = logging.getLogger(f"nekodeals.notify.{name}")
+
+    def text(self, values: dict[str, Any], template: str = "") -> str:
+        return render(template or self.cfg.get("template") or DEFAULT_TEMPLATE, values)
+
+    def send(self, rule: str, items: list[dict[str, Any]], template: str = "") -> None:
+        """items: deal field dicts (see Deal.fields), with 'rule' added."""
+        raise NotImplementedError
+
+
+from . import basic, discord, toast  # noqa: E402,F401

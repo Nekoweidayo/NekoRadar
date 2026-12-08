@@ -696,7 +696,7 @@ function editRule(index) {
     condArea.replaceChildren(...(mode === "simple" ? [
       h("span", {}, "通知符合這些條件的特價（打勾的都要符合）"),
       simple.el, storeField,
-      h("div", { class: "help" }, "需要「或」、排除標籤之類更細的條件？", h("button", { type: "button", class: "linkish", onclick: toCustom }, "改用自訂條件")),
+      h("div", { class: "help" }, "需要「或」之類更細的條件？", h("button", { type: "button", class: "linkish", onclick: toCustom }, "改用自訂條件")),
     ] : [
       h("div", { class: "cond-head" }, "符合以下", matchSel, "條件"),
       conds,

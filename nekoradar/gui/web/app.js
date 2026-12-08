@@ -1209,12 +1209,15 @@ VIEWS.settings = () => {
       row("主題", null, select(ui.theme || "system", [["system", "跟隨 Windows"], ["light", "淺色"], ["dark", "深色"]], (v) => saveUi({ theme: v }))),
       row("主色", null, accentCtl),
       row("特價卡片", null, select(ui.card_size || "normal", [["compact", "小（不顯示圖片）"], ["normal", "中"], ["large", "大"]], (v) => saveUi({ card_size: v })))),
-    group("啟動與背景",
+    group("程式",
       S.info.autostart_supported ? row("開機時自動執行", "登入 Windows 後在右下角系統匣執行，不會跳出視窗", switchEl(S.info.autostart, async (on) => {
         try { const r = await call("set_autostart", on); S.info.autostart = r.autostart; toast(r.autostart ? "已設定開機自動執行" : "已取消開機自動執行"); } catch { rerender(); }
       })) : null,
       row("關閉視窗時留在系統匣", "繼續在背景檢查和通知，而且幾乎不佔記憶體。要完全結束請在系統匣圖示按右鍵 → 結束。", switchEl(ui.close_to_tray, (on) => saveUi({ close_to_tray: on }))),
       row("打開程式時不顯示視窗", "直接放在系統匣", switchEl(ui.start_minimized, (on) => saveUi({ start_minimized: on }))),
+      row("檢查更新", S.update?.newer ? `有新版本 ${S.update.latest}（你現在用的是 ${S.info.version}）` : `目前版本 ${S.info.version}`,
+        h("button", { class: S.update?.newer ? "btn primary" : "btn", onclick: (e) => S.update?.newer ? showUpdate() : checkUpdate(true, e.currentTarget) },
+          S.update?.newer ? "下載新版本" : "立即檢查")),
       row("自動檢查新版本", "每天到 GitHub 看一次有沒有新版本，有的話在左下角提醒你。不會自動下載或安裝。",
         switchEl(ui.check_updates !== false, (on) => saveUi({ check_updates: on })))),
     group("不想看到的",
@@ -1234,7 +1237,6 @@ VIEWS.settings = () => {
         row("設定檔", "所有選項都在這個檔案裡，包含畫面上沒有的", h("button", { class: "btn", onclick: editRawConfig }, "編輯設定檔")))),
     h("div", { class: "about" }, `NekoRadar ${S.info.version}`,
       h("span", { class: "faint" }, "·"), h("span", {}, `由 ${S.info.author} 製作`),
-      h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: (e) => checkUpdate(true, e.currentTarget) }, "檢查更新"),
       h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => call("open_url", S.info.homepage) }, "專案網頁"),
       h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => showGuide("start") }, "快速上手"),
       h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => call("open_folder") }, "打開資料夾")));
@@ -1563,6 +1565,7 @@ async function checkUpdate(manual = false, btn = null) {
     if (!r || r.error) return;
     S.update = r;
     showUpdatePill();
+    if (S.view === "settings") rerender();
     if (manual) {
       if (r.newer) showUpdate();
       else toast(r.latest ? `已經是最新版本（${r.current}）` : `目前是 ${r.current}，GitHub 上還沒有發布新的版本`, "ok", 5000);

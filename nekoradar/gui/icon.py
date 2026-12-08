@@ -18,9 +18,9 @@ def make_icon(size: int = 256):
     if size > 32:
         return src.resize((size, size), Image.LANCZOS)
     w = src.width
-    inner = src.crop((round(w * 0.0835), round(w * 0.0835), round(w * 0.9165), round(w * 0.9165)))
+    inner = src.crop((round(w * 0.06), round(w * 0.06), round(w * 0.94), round(w * 0.94)))
     rgb = inner.resize((size, size), Image.LANCZOS).convert("RGB")
-    rgb = ImageEnhance.Brightness(ImageEnhance.Contrast(rgb).enhance(1.25)).enhance(1.15)
+    rgb = ImageEnhance.Contrast(rgb).enhance(1.2)
     big = size * 4
     mask = Image.new("L", (big, big), 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, big - 1, big - 1), radius=big * 0.22, fill=255)

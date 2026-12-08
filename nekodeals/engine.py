@@ -14,6 +14,7 @@ from .models import Deal
 from .net import Http
 from .rules import RuleError, sort_values
 from .sources import Context, Source
+from .steam_account import SteamAccount, SteamError
 from .store import Store
 
 log = logging.getLogger("nekodeals")
@@ -27,6 +28,7 @@ class ScanReport:
     matched: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     sent: dict[str, int] = field(default_factory=dict)
     held: bool = False
+    claimed: list[str] = field(default_factory=list)   # titles added to the Steam library
 
 
 class App:
@@ -41,6 +43,8 @@ class App:
             for name, c in config.sources.items() if c.get("enabled", True)}
         self.notifiers = {name: registry.NOTIFIERS[c["type"]](name, c, self.http, config.base)
                           for name, c in config.notifiers.items() if c.get("enabled", True)}
+        self.steam = SteamAccount(self.store)
+        self._owned: tuple[float, set[int] | None] = (0.0, None)
 
     # ------------------------------------------------------------ helpers
     def due(self, name: str, now: float) -> bool:
@@ -77,7 +81,83 @@ class App:
         # Only meaningful once this PC has seen the price change at least once.
         v["at_history_low"] = (len(prices) > 1 and deal.price_final is not None
                                and deal.price_final <= min(prices))
+        owned = self.owned_apps() if deal.store == "steam" else None
+        appid = deal.extra.get("steam_appid")
+        v["owned"] = None if owned is None or not appid else int(appid) in owned
         return v
+
+    def owned_apps(self) -> set[int] | None:
+        """Steam apps in the signed-in library (cached; None when not signed in)."""
+        ts, apps = self._owned
+        if time.monotonic() - ts > 20:
+            apps = self.steam.cached_owned_apps()
+            self._owned = (time.monotonic(), apps)
+        return apps
+
+    # ------------------------------------------------------------ Steam auto-claim
+    def claimable(self) -> list[Deal]:
+        return [d for d in self.store.active_deals(self.sources)
+                if d.store == "steam" and d.free_to_keep and not d.upcoming and d.price_final == 0
+                and d.extra.get("steam_packageid") and not self.ignored(d)]
+
+    def claim_one(self, deal: Deal) -> bool:
+        if not (deal.store == "steam" and deal.free_to_keep and deal.price_final == 0
+                and deal.extra.get("steam_packageid")):
+            raise SteamError("只有 Steam 限時免費的遊戲可以領取")
+        appid = deal.extra.get("steam_appid")
+        ok = self.steam.claim(int(deal.extra["steam_packageid"]), int(appid) if appid else None)
+        self._owned = (0.0, None)
+        return ok
+
+    def auto_claim(self, report: ScanReport, held: bool) -> set[str]:
+        """Add every free-to-keep Steam giveaway to the signed-in account."""
+        if not self.config.settings.get("auto_claim_steam") or not self.steam.logged_in:
+            return set()
+        todo = self.claimable()
+        if not todo:
+            return set()
+        try:
+            own = self.steam.owned(refresh=True)
+        except SteamError as e:
+            report.errors["steam"] = str(e)
+            self.store.log_event("error", "claim", f"自動領取：{e}")
+            return set()
+        got = []
+        for d in todo:
+            appid = d.extra.get("steam_appid")
+            if (appid and int(appid) in own["apps"]) or int(d.extra["steam_packageid"]) in own["packages"]:
+                continue
+            mark = self.store.get(f"claim:{d.key}") or {}
+            if mark.get("done") or mark.get("tries", 0) >= 3:
+                continue
+            try:
+                ok = self.claim_one(d)
+                err = "" if ok else "Steam 接受了，但收藏庫裡還看不到"
+            except SteamError as e:
+                ok, err = False, str(e)
+            if ok:
+                got.append(d)
+                self.store.put(f"claim:{d.key}", {"done": True, "tries": mark.get("tries", 0) + 1})
+            else:
+                self.store.put(f"claim:{d.key}", {"done": False, "tries": mark.get("tries", 0) + 1})
+                report.errors[f"claim:{d.title}"] = err
+                self.store.log_event("error", "claim", f"自動領取「{d.title}」失敗：{err}")
+        if got:
+            items = [{**self.values(d), "rule": "自動領取"} for d in got]
+            report.claimed = [d.title for d in got]
+            self.store.log_event("info", "claim", f"已自動領取 {len(got)} 款到 Steam 收藏庫",
+                                 [{"key": v["key"], "title": v["title"], "url": v["url"],
+                                   "discount_pct": v["discount_pct"], "price_text": v["price_text"]} for v in items])
+            if not held:
+                for n in self.config.settings["default_notify"]:
+                    notifier = self.notifiers.get(n)
+                    if notifier is None:
+                        continue
+                    try:
+                        notifier.send("自動領取", items, "已加入你的 Steam 收藏庫")
+                    except Exception as e:
+                        log.warning("通知 %s 失敗：%s", n, e)
+        return {d.key for d in got}
 
     # ------------------------------------------------------------ scan
     def scan(self, only: list[str] | None = None, only_due: bool = False, dry_run: bool = False,
@@ -112,6 +192,7 @@ class App:
         fresh = [d for d in fresh if not self.ignored(d)]
         held = not dry_run and self.in_quiet_hours(now)
         report.held = held
+        auto = set() if dry_run else self.auto_claim(report, held)
         claimed: set[str] = set()
         cache = {d.key: self.values(d) for d in fresh}
         for rule in self.config.rules:
@@ -131,8 +212,11 @@ class App:
                     break
             if rule.stop:
                 claimed.update(d.key for d in hits)
-            new = [d for d in hits
-                   if dry_run or self.store.should_notify(rule.name, rule.renotify, rule.cooldown_hours, d, int(now))]
+            for d in hits:
+                if d.key in auto:  # already announced as "自動領取"
+                    self.store.mark_notified(rule.name, d, int(now))
+            new = [d for d in hits if d.key not in auto and (
+                   dry_run or self.store.should_notify(rule.name, rule.renotify, rule.cooldown_hours, d, int(now)))]
             items = sort_values([{**cache[d.key], "rule": rule.name} for d in new], rule.sort)
             if rule.limit:
                 items = items[:rule.limit]

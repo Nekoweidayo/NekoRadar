@@ -137,6 +137,15 @@ label.check { display: inline-flex; align-items: center; gap: 8px; cursor: point
 .fitem .s { font-size: 12.5px; color: var(--muted); }
 .fitem .state { font-size: 12.5px; font-weight: 600; color: var(--good); }
 .fitem .state.soon { color: var(--warn); }
+.fitem .state.owned, .flag.owned { color: var(--muted); }
+.seg { display: inline-flex; align-self: flex-start; background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; padding: 3px; }
+.seg button { border: 0; background: transparent; color: var(--muted); font: inherit; padding: 4px 14px; border-radius: 5px; cursor: pointer; }
+.seg button.on { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.15); }
+.qr-wrap { display: flex; gap: 22px; align-items: center; flex-wrap: wrap; }
+.qr { width: 220px; height: 220px; display: grid; place-items: center; background: #fff; border-radius: 6px; border: 1px solid var(--line); }
+.qr svg { width: 210px; height: 210px; }
+.steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
+.setting .btns { flex-wrap: nowrap; }
 
 .empty { text-align: center; padding: 70px 20px; color: var(--muted); }
 .empty b { display: block; color: var(--text); font-size: 16px; margin-bottom: 6px; }
@@ -184,7 +193,7 @@ h3.sub { margin: 4px 0 0; font-size: 13px; font-weight: 600; color: var(--muted)
 .modal-foot .left { margin-right: auto; }
 .field { display: flex; flex-direction: column; gap: 5px; }
 .field > span { font-size: 13px; font-weight: 600; }
-.field .help { font-size: 12.5px; color: var(--muted); }
+.help, .field .help { font-size: 12.5px; color: var(--muted); font-weight: 400; }
 .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
 .cond-head { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
 .cond-head select { font-weight: 400; }

@@ -124,6 +124,50 @@ class EngineTest(unittest.TestCase):
         self.assertGreaterEqual(len(cm.exception.problems), 2)
 
 
+class FakeAccount:
+    logged_in = True
+
+    def __init__(self):
+        self.claimed = []
+
+    def owned(self, refresh=False):
+        return {"apps": {1}, "packages": set()}
+
+    def claim(self, packageid, appid=None):
+        self.claimed.append(packageid)
+        return True
+
+    def cached_owned_apps(self):
+        return {1}
+
+
+class AutoClaimTest(EngineTest):
+    def test_claims_unowned_free_steam_games_once(self):
+        app = self.make(CONFIG.replace('quiet_hours = ""', "auto_claim_steam = true"))
+        app.steam = FakeAccount()
+        new = Deal(store="steam", id="2", title="Free A", price_final=0, price_original=100, discount_pct=100,
+                   free_to_keep=True, extra={"steam_appid": 2, "steam_packageid": 5})
+        have = Deal(store="steam", id="1", title="Owned", price_final=0, price_original=100, discount_pct=100,
+                    free_to_keep=True, extra={"steam_appid": 1, "steam_packageid": 6})
+        app.claimable = lambda: [new, have]
+        from nekodeals.engine import ScanReport
+        rep = ScanReport()
+        self.assertEqual(app.auto_claim(rep, held=False), {"steam:2"})
+        self.assertEqual(app.steam.claimed, [5])
+        self.assertEqual(rep.claimed, ["Free A"])
+        self.assertEqual([x["rule"] for x in self.sent()], ["自動領取"])
+        self.assertEqual(app.auto_claim(ScanReport(), held=False), set())  # not again
+        self.assertEqual(app.values(have)["owned"], True)
+        self.assertEqual(app.values(new)["owned"], False)
+
+    def test_off_by_default(self):
+        app = self.make()
+        app.steam = FakeAccount()
+        app.claimable = lambda: 1 / 0
+        from nekodeals.engine import ScanReport
+        self.assertEqual(app.auto_claim(ScanReport(), held=False), set())
+
+
 class StoreTest(unittest.TestCase):
     def test_renotify_modes(self):
         s = Store(":memory:")

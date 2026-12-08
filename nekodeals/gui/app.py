@@ -15,6 +15,7 @@ from typing import Any
 from .. import paths
 from ..config import ConfigError, load
 from ..engine import App
+from ..steam_account import SteamAccount
 from ..store import Store
 from .api import UI_DEFAULTS, Api, backup, dump, validate_text
 
@@ -45,6 +46,7 @@ class Controller:
         self._wake = threading.Event()
         self._pending: list[str] | None = None
         self._manual = False
+        self._steam: SteamAccount | None = None
         self.reload()
 
     # ------------------------------------------------------------ config
@@ -73,6 +75,13 @@ class Controller:
             self.app = App(cfg, store=self.store)
             self.config_error = None
         self._wake.set()  # intervals may have changed
+
+    def steam(self) -> SteamAccount:
+        if self.store is None:
+            raise ValueError(self.config_error or "設定尚未載入")
+        if self._steam is None:
+            self._steam = SteamAccount(self.store)
+        return self._steam
 
     def require_app(self) -> App:
         if self.app is None:
@@ -134,7 +143,7 @@ class Controller:
             rep = app.scan(only=only, only_due=only_due, progress=progress)
             self.last_scan = {"time": time.time(), "fetched": rep.fetched, "errors": rep.errors,
                               "matched": {k: len(v) for k, v in rep.matched.items()},
-                              "sent": rep.sent, "held": rep.held}
+                              "sent": rep.sent, "held": rep.held, "claimed": rep.claimed}
         except Exception as e:
             log.exception("scan failed")
             self.last_scan = {"time": time.time(), "fetched": {}, "errors": {"scan": str(e)},

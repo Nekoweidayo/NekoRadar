@@ -9,6 +9,7 @@ default_notify = ["Windows 通知"]   # 規則沒寫 notify 時用這些
 quiet_hours = ""                    # 例如 "23:30-08:00"：期間不通知，結束後補送
 ignore = []                         # 永遠忽略的遊戲，例如 ["steam:570"]
 ignore_title_regex = ""             # 標題符合就忽略，例如 "(?i)soundtrack|artbook"
+auto_claim_steam = false            # 登入 Steam 後，自動把限時免費遊戲加入收藏庫（只領免費，不會購買）
 log_level = "INFO"
 data_dir = "data"
 plugins_dir = "plugins"
@@ -84,7 +85,8 @@ max_each = 3                        # 超過就合併成一則摘要
 name = "限時免費"
 priority = 100
 stop = true
-conditions = [{ field = "free_to_keep", op = "==", value = true }]
+conditions = [{ field = "free_to_keep", op = "==", value = true },
+              { field = "owned", op = "!=", value = true }]   # 已經擁有的不通知（需登入 Steam）
 renotify = "better"                 # 「即將免費」開始時會再提醒一次
 
 [[rules]]

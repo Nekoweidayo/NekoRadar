@@ -20,6 +20,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "quiet_hours": "",            # e.g. "23:00-08:00": hold notifications until it ends
     "ignore": [],                 # deal keys, e.g. "steam:570" / "epic:<ns>:<id>"
     "ignore_title_regex": "",
+    "auto_claim_steam": False,    # add free-to-keep Steam giveaways to the signed-in account
 }
 
 

@@ -17,11 +17,12 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-from .. import __version__, autostart, registry, tomlw
+from .. import __version__, autostart, qr, registry, tomlw
 from ..config import ConfigError, load
 from ..engine import App
 from ..models import Deal
 from ..rules import OPS, Rule, RuleError, sort_values
+from ..steam_account import SteamError
 
 log = logging.getLogger("nekodeals.gui")
 
@@ -31,7 +32,7 @@ UI_DEFAULTS = {"theme": "system", "accent": "system", "close_to_tray": True, "st
 FIELD_LABELS = {
     "discount_pct": "折扣", "price_final": "售價", "price_original": "原價", "review_pct": "好評率",
     "review_count": "評論數", "tags": "標籤", "title": "名稱", "free_to_keep": "限時免費",
-    "upcoming": "還沒開始", "store": "商店", "kind": "類型", "hours_left": "剩餘時間",
+    "upcoming": "還沒開始", "owned": "已擁有（Steam）", "store": "商店", "kind": "類型", "hours_left": "剩餘時間",
     "at_history_low": "目前是記錄中最低價", "saving": "省下金額", "developers": "開發商",
     "publishers": "發行商", "review_label": "評價文字", "history_low": "記錄中最低價",
     "history_points": "價格記錄筆數", "is_free": "目前價格是 0", "source": "資料來源",
@@ -50,7 +51,7 @@ def safe(fn):
     def run(*a, **kw):
         try:
             return fn(*a, **kw)
-        except (ConfigError, RuleError, ValueError) as e:
+        except (ConfigError, RuleError, SteamError, ValueError) as e:
             return {"error": str(e)}
         except Exception as e:
             log.exception("api %s", fn.__name__)
@@ -140,6 +141,68 @@ class Api:
             ignore.append(key)
         raw["settings"]["ignore"] = ignore
         return self._c.save_raw(raw)
+
+    # ------------------------------------------------------------ Steam account
+    @safe
+    def steam_status(self) -> dict[str, Any]:
+        st = self._c.steam().status()
+        st["auto_claim"] = bool((self._c.raw.get("settings") or {}).get("auto_claim_steam", False))
+        return st
+
+    @safe
+    def steam_login_qr(self) -> dict[str, Any]:
+        r = self._c.steam().begin_qr()
+        return {**r, "qr": qr.svg(r["challenge_url"])}
+
+    @safe
+    def steam_login_password(self, account: str, password: str) -> dict[str, Any]:
+        return self._c.steam().begin_password(account, password)
+
+    @safe
+    def steam_login_code(self, code: str) -> dict[str, Any]:
+        self._c.steam().submit_code(code)
+        return {"ok": True}
+
+    @safe
+    def steam_login_poll(self) -> dict[str, Any]:
+        steam = self._c.steam()
+        before = (steam.pending or {}).get("challenge_url")
+        r = steam.poll()
+        if r.get("done"):
+            try:
+                steam.owned(refresh=True)
+            except SteamError as e:
+                log.warning("owned after login: %s", e)
+            if self._c.store:
+                self._c.store.log_event("info", "steam", f"已登入 Steam：{r.get('account_name', '')}")
+        elif r.get("challenge_url") and r["challenge_url"] != before:
+            r["qr"] = qr.svg(r["challenge_url"])
+        return r
+
+    @safe
+    def steam_login_cancel(self) -> bool:
+        self._c.steam().pending = None
+        return True
+
+    @safe
+    def steam_logout(self) -> bool:
+        self._c.steam().logout()
+        return True
+
+    @safe
+    def steam_refresh_owned(self) -> dict[str, Any]:
+        return {"apps": len(self._c.steam().owned(refresh=True)["apps"])}
+
+    @safe
+    def steam_claim(self, key: str) -> dict[str, Any]:
+        app = self._c.require_app()
+        deal = next((d for d in app.store.active_deals() if d.key == key), None)
+        if deal is None:
+            raise ValueError("找不到這款遊戲，請重新檢查特價")
+        ok = app.claim_one(deal)
+        app.store.log_event("info" if ok else "error", "claim",
+                            f"領取「{deal.title}」" + ("成功，已加入 Steam 收藏庫" if ok else "：Steam 接受了，但收藏庫裡還看不到"))
+        return {"ok": ok}
 
     @safe
     def rename_rule(self, old: str, new: str) -> bool:

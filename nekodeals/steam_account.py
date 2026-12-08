@@ -1,0 +1,376 @@
+"""Steam sign-in and free-license claiming.
+
+Sign-in uses Steam's own IAuthenticationService (the same flow as the Steam
+website): either a QR code scanned with the Steam mobile app, or account name +
+password (+ Steam Guard). NekoDeals never stores the password; it keeps only
+the refresh token, encrypted for the current Windows user (see secret.py).
+
+With the refresh token we get store.steampowered.com cookies and can
+  - read which apps/packages the account owns (dynamicstore/userdata), and
+  - add free licenses (freelicense/addfreelicense/<packageid>), which is what
+    the "add to account" button does for 100%-off giveaways.
+
+Only free (price 0) packages are ever claimed. Nothing is ever bought.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import secrets
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from . import secret
+from .net import USER_AGENT
+
+log = logging.getLogger("nekodeals.steam")
+
+AUTH = "https://api.steampowered.com/IAuthenticationService/"
+STORE = "https://store.steampowered.com"
+KV_KEY = "steam:account"
+OWNED_KEY = "steam:owned"
+
+# EAuthSessionGuardType
+GUARD_NONE, GUARD_EMAIL, GUARD_DEVICE_CODE, GUARD_DEVICE_CONFIRM, GUARD_EMAIL_CONFIRM = 1, 2, 3, 4, 5
+
+ERESULT = {
+    2: "Steam 回報失敗，請稍後再試", 5: "帳號或密碼錯誤", 9: "登入工作階段已失效，請重新開始",
+    15: "Steam 拒絕存取", 20: "Steam 暫時無法服務，請稍後再試", 27: "登入已逾時，請重新開始",
+    29: "這個遊戲已經在你的收藏庫", 63: "需要 Steam Guard 驗證", 65: "驗證碼錯誤",
+    84: "嘗試次數太多，請過一段時間再試", 88: "驗證碼錯誤或已過期",
+}
+
+
+class SteamError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- protobuf (just what we need)
+def _varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def pb(fields: list[tuple[int, str, Any]]) -> bytes:
+    """Encode (field number, kind, value); kind is str / bytes / uint / bool / fixed64 / msg."""
+    out = bytearray()
+    for num, kind, value in fields:
+        if value is None:
+            continue
+        if kind in ("uint", "bool"):
+            out += _varint(num << 3) + _varint(int(value))
+        elif kind == "fixed64":
+            out += _varint(num << 3 | 1) + int(value).to_bytes(8, "little")
+        else:
+            raw = value.encode("utf-8") if kind == "str" else value
+            if kind == "msg":
+                raw = pb(value)
+            out += _varint(num << 3 | 2) + _varint(len(raw)) + raw
+    return bytes(out)
+
+
+# ---------------------------------------------------------------- helpers
+def rsa_encrypt(text: str, mod_hex: str, exp_hex: str) -> str:
+    """RSA PKCS#1 v1.5, as Steam's login page does it."""
+    n, e = int(mod_hex, 16), int(exp_hex, 16)
+    k = (n.bit_length() + 7) // 8
+    msg = text.encode("utf-8")
+    if len(msg) > k - 11:
+        raise SteamError("密碼太長")
+    pad = bytearray()
+    while len(pad) < k - 3 - len(msg):
+        b = secrets.token_bytes(1)
+        if b != b"\x00":
+            pad += b
+    em = b"\x00\x02" + bytes(pad) + b"\x00" + msg
+    return base64.b64encode(pow(int.from_bytes(em, "big"), e, n).to_bytes(k, "big")).decode("ascii")
+
+
+def jwt_claims(token: str) -> dict[str, Any]:
+    try:
+        part = token.split(".")[1]
+        return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+    except (IndexError, ValueError):
+        return {}
+
+
+@dataclass
+class Response:
+    status: int
+    headers: dict[str, list[str]]
+    body: bytes
+
+    def header(self, name: str) -> str | None:
+        v = self.headers.get(name.lower())
+        return v[0] if v else None
+
+    def json(self) -> Any:
+        return json.loads(self.body.decode("utf-8") or "null")
+
+
+Transport = Callable[[str, str, "dict[str, str] | None", "dict[str, str]"], Response]
+
+
+def urllib_transport(method: str, url: str, form: dict[str, str] | None, headers: dict[str, str]) -> Response:
+    data = urllib.parse.urlencode(form).encode() if form is not None else None
+    hdrs = {"User-Agent": USER_AGENT, **headers}
+    if data is not None:
+        hdrs.setdefault("Content-Type", "application/x-www-form-urlencoded")
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **kw):
+            return None
+
+    opener = urllib.request.build_opener(NoRedirect)
+    try:
+        with opener.open(req, timeout=25) as r:
+            heads: dict[str, list[str]] = {}
+            for k, v in r.headers.items():
+                heads.setdefault(k.lower(), []).append(v)
+            return Response(r.status, heads, r.read())
+    except urllib.error.HTTPError as e:
+        heads = {}
+        for k, v in (e.headers or {}).items():
+            heads.setdefault(k.lower(), []).append(v)
+        return Response(e.code, heads, e.read() or b"")
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        raise SteamError(f"連不上 Steam：{getattr(e, 'reason', e)}") from None
+
+
+# ---------------------------------------------------------------- account
+class SteamAccount:
+    """State lives in the Store's kv table, so every App instance shares it."""
+
+    def __init__(self, store, transport: Transport | None = None):
+        self.store = store
+        self.send = transport or urllib_transport
+        self.pending: dict[str, Any] | None = None   # sign-in in progress
+
+    # ------------------------------------------------ saved state
+    def _state(self) -> dict[str, Any]:
+        return self.store.get(KV_KEY) or {}
+
+    def _save(self, **changes: Any) -> None:
+        self.store.put(KV_KEY, {**self._state(), **changes})
+
+    @property
+    def logged_in(self) -> bool:
+        return bool(self._state().get("refresh"))
+
+    def status(self) -> dict[str, Any]:
+        st = self._state()
+        owned = self.store.get(OWNED_KEY) or {}
+        return {"logged_in": bool(st.get("refresh")), "account_name": st.get("account_name"),
+                "steamid": st.get("steamid"), "owned_apps": len(owned.get("apps", [])),
+                "owned_checked": owned.get("ts")}
+
+    def logout(self) -> None:
+        self.store.put(KV_KEY, {})
+        self.store.put(OWNED_KEY, {})
+        self.pending = None
+
+    # ------------------------------------------------ web API
+    def _api(self, name: str, fields: list[tuple[int, str, Any]], get: bool = False) -> dict[str, Any]:
+        form = {"input_protobuf_encoded": base64.b64encode(pb(fields)).decode("ascii")}
+        url = AUTH + name + "/v1?format=json"
+        if get:
+            r = self.send("GET", url + "&" + urllib.parse.urlencode(form), None, {})
+        else:
+            r = self.send("POST", url, form, {"Origin": "https://store.steampowered.com",
+                                              "Referer": "https://store.steampowered.com/"})
+        eresult = int(r.header("x-eresult") or (1 if r.status == 200 else 2))
+        if eresult != 1:
+            msg = r.header("x-error_message") or ""
+            raise SteamError(ERESULT.get(eresult, f"Steam 錯誤代碼 {eresult}") + (f"（{msg}）" if msg else ""))
+        if r.status != 200:
+            raise SteamError(f"Steam 回應 HTTP {r.status}")
+        return (r.json() or {}).get("response") or {}
+
+    @staticmethod
+    def _device() -> list[tuple[int, str, Any]]:
+        return [(1, "str", "NekoDeals (Windows)"), (2, "uint", 2)]  # platform: WebBrowser
+
+    # ------------------------------------------------ sign-in: QR code
+    def begin_qr(self) -> dict[str, Any]:
+        res = self._api("BeginAuthSessionViaQR", [
+            (1, "str", "NekoDeals (Windows)"), (2, "uint", 2), (3, "msg", self._device()), (4, "str", "Community")])
+        self.pending = {"kind": "qr", "client_id": int(res["client_id"]),
+                        "request_id": base64.b64decode(res["request_id"]),
+                        "interval": float(res.get("interval") or 5), "challenge_url": res["challenge_url"]}
+        return {"challenge_url": res["challenge_url"], "interval": self.pending["interval"]}
+
+    # ------------------------------------------------ sign-in: password
+    def begin_password(self, account: str, password: str) -> dict[str, Any]:
+        account = account.strip()
+        if not account or not password:
+            raise SteamError("請輸入帳號和密碼")
+        key = self._api("GetPasswordRSAPublicKey", [(1, "str", account)], get=True)
+        enc = rsa_encrypt(password, key["publickey_mod"], key["publickey_exp"])
+        res = self._api("BeginAuthSessionViaCredentials", [
+            (1, "str", "NekoDeals (Windows)"), (2, "str", account), (3, "str", enc),
+            (4, "uint", int(key["timestamp"])), (5, "bool", True), (6, "uint", 2), (7, "uint", 1),
+            (8, "str", "Community"), (9, "msg", self._device())])
+        kinds = [int(c.get("confirmation_type", 0)) for c in res.get("allowed_confirmations") or []]
+        self.pending = {"kind": "password", "client_id": int(res["client_id"]),
+                        "request_id": base64.b64decode(res["request_id"]), "steamid": int(res["steamid"]),
+                        "interval": float(res.get("interval") or 5), "guards": kinds}
+        if GUARD_DEVICE_CODE in kinds:
+            need = "device_code"
+        elif GUARD_EMAIL in kinds:
+            need = "email_code"
+        elif GUARD_DEVICE_CONFIRM in kinds or GUARD_EMAIL_CONFIRM in kinds:
+            need = "confirm"
+        else:
+            need = "none"
+        return {"need": need, "can_confirm": GUARD_DEVICE_CONFIRM in kinds}
+
+    def submit_code(self, code: str) -> None:
+        p = self._need_pending()
+        kind = GUARD_DEVICE_CODE if GUARD_DEVICE_CODE in p.get("guards", []) else GUARD_EMAIL
+        self._api("UpdateAuthSessionWithSteamGuardCode", [
+            (1, "uint", p["client_id"]), (2, "fixed64", p["steamid"]), (3, "str", code.strip().upper()),
+            (4, "uint", kind)])
+
+    # ------------------------------------------------ sign-in: wait for result
+    def poll(self) -> dict[str, Any]:
+        p = self._need_pending()
+        res = self._api("PollAuthSessionStatus", [(1, "uint", p["client_id"]), (2, "bytes", p["request_id"])])
+        if res.get("new_client_id"):
+            p["client_id"] = int(res["new_client_id"])
+        if res.get("new_challenge_url"):
+            p["challenge_url"] = res["new_challenge_url"]
+        if not res.get("refresh_token"):
+            return {"done": False, "challenge_url": p.get("challenge_url"),
+                    "scanned": bool(res.get("had_remote_interaction"))}
+        refresh = res["refresh_token"]
+        steamid = str(jwt_claims(refresh).get("sub") or p.get("steamid") or "")
+        self.pending = None
+        self.store.put(KV_KEY, {"refresh": secret.protect(refresh), "steamid": steamid,
+                                "account_name": res.get("account_name") or "",
+                                "sessionid": secrets.token_hex(12), "since": int(time.time())})
+        if res.get("access_token"):
+            self._remember_cookie(f"{steamid}||{res['access_token']}")
+        return {"done": True, "account_name": res.get("account_name") or ""}
+
+    def _need_pending(self) -> dict[str, Any]:
+        if not self.pending:
+            raise SteamError("沒有進行中的登入，請重新開始")
+        return self.pending
+
+    # ------------------------------------------------ store cookies
+    def _remember_cookie(self, value: str) -> None:
+        token = value.split("||", 1)[-1]
+        exp = int(jwt_claims(token).get("exp") or time.time() + 3600)
+        self._save(cookie=secret.protect(value), cookie_exp=exp)
+
+    def _cookie(self, force: bool = False) -> str:
+        st = self._state()
+        if not st.get("refresh"):
+            raise SteamError("還沒登入 Steam")
+        if not force and st.get("cookie") and st.get("cookie_exp", 0) > time.time() + 600:
+            return secret.unprotect(st["cookie"])
+        refresh = secret.unprotect(st["refresh"])
+        if jwt_claims(refresh).get("exp", time.time() + 1) < time.time():
+            self.logout()
+            raise SteamError("Steam 登入已過期，請重新登入")
+        value = self._finalize_login(refresh, st) or self._access_token_cookie(refresh, st)
+        self._remember_cookie(value)
+        return value
+
+    def _finalize_login(self, refresh: str, st: dict[str, Any]) -> str | None:
+        """The website's own way to turn a refresh token into store cookies."""
+        try:
+            r = self.send("POST", "https://login.steampowered.com/jwt/finalizelogin",
+                          {"nonce": refresh, "sessionid": st["sessionid"],
+                           "redir": STORE + "/login/home/?goto="},
+                          {"Origin": STORE, "Referer": STORE + "/"})
+            info = r.json() or {}
+            for t in info.get("transfer_info") or []:
+                if "store.steampowered.com" not in t.get("url", ""):
+                    continue
+                tr = self.send("POST", t["url"], {**{k: str(v) for k, v in (t.get("params") or {}).items()},
+                                                  "steamID": str(info.get("steamID") or st["steamid"])},
+                               {"Origin": STORE, "Referer": STORE + "/"})
+                for c in tr.headers.get("set-cookie", []):
+                    name, _, rest = c.partition("=")
+                    if name.strip() == "steamLoginSecure":
+                        val = urllib.parse.unquote(rest.split(";", 1)[0])
+                        if "||" in val:
+                            return val
+        except (SteamError, ValueError, KeyError) as e:
+            log.info("finalizelogin failed, falling back: %s", e)
+        return None
+
+    def _access_token_cookie(self, refresh: str, st: dict[str, Any]) -> str:
+        res = self._api("GenerateAccessTokenForApp", [(1, "str", refresh), (2, "fixed64", int(st["steamid"]))])
+        if not res.get("access_token"):
+            raise SteamError("無法更新 Steam 登入，請重新登入")
+        return f"{st['steamid']}||{res['access_token']}"
+
+    def _store_request(self, method: str, path: str, form: dict[str, str] | None = None) -> Response:
+        if not self.logged_in:
+            raise SteamError("還沒登入 Steam")
+        st = self._state()
+        for attempt in range(2):
+            cookie = self._cookie(force=attempt == 1)
+            headers = {"Cookie": f"sessionid={st['sessionid']}; steamLoginSecure={urllib.parse.quote(cookie)}; "
+                                 f"Steam_Language=tchinese",
+                       "Origin": STORE, "Referer": STORE + "/"}
+            r = self.send(method, STORE + path, form, headers)
+            if r.status in (401, 403) or (r.status == 302 and "login" in (r.header("location") or "")):
+                continue  # cookie expired early: refresh once
+            return r
+        raise SteamError("Steam 登入失效，請重新登入")
+
+    # ------------------------------------------------ library
+    def owned(self, max_age: float = 1800, refresh: bool = False) -> dict[str, set[int]]:
+        cached = self.store.get(OWNED_KEY) or {}
+        if not refresh and cached.get("ts", 0) > time.time() - max_age:
+            return {"apps": set(cached.get("apps", [])), "packages": set(cached.get("packages", []))}
+        r = self._store_request("GET", f"/dynamicstore/userdata/?t={int(time.time())}")
+        data = r.json() if r.status == 200 else None
+        if not isinstance(data, dict) or "rgOwnedApps" not in data:
+            raise SteamError("讀不到 Steam 收藏庫")
+        apps, packages = data.get("rgOwnedApps") or [], data.get("rgOwnedPackages") or []
+        if not apps and not packages and cached.get("apps"):
+            self._cookie(force=True)  # an empty library usually means the cookie stopped working
+            raise SteamError("Steam 登入可能失效了，請稍後再試或重新登入")
+        self.store.put(OWNED_KEY, {"apps": apps, "packages": packages, "ts": int(time.time())})
+        return {"apps": set(apps), "packages": set(packages)}
+
+    def cached_owned_apps(self) -> set[int] | None:
+        if not self.logged_in:
+            return None
+        cached = self.store.get(OWNED_KEY) or {}
+        return set(cached["apps"]) if "apps" in cached else None
+
+    def claim(self, packageid: int, appid: int | None = None) -> bool:
+        """Add a free license. True = it is in the library now."""
+        if not self.logged_in:
+            raise SteamError("還沒登入 Steam")
+        st = self._state()
+        r = self._store_request("POST", f"/freelicense/addfreelicense/{int(packageid)}",
+                                {"ajax": "true", "sessionid": st["sessionid"]})
+        try:
+            body = r.json()
+        except ValueError:
+            body = None
+        own = self.owned(refresh=True)
+        if int(packageid) in own["packages"] or (appid is not None and int(appid) in own["apps"]):
+            return True
+        if r.status != 200 or not isinstance(body, list):
+            raise SteamError(f"Steam 沒有接受領取（HTTP {r.status}）")
+        return False  # accepted, but not visible in the library yet

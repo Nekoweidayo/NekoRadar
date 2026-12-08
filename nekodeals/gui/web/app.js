@@ -81,7 +81,8 @@ const KIND = { game: "遊戲", dlc: "DLC", bundle: "組合包", software: "軟�
 // ------------------------------------------------------------------ state
 const S = {
   info: null, config: null, ui: null, deals: [], view: "deals", state: null,
-  f: { q: "", store: "all", kind: "game", min: 0, sort: "-discount_pct", matched: false },
+  f: { q: "", store: "all", kind: "game", min: 0, sort: "-discount_pct", matched: false, hideOwned: false },
+  steam: null,
 };
 const visibleNotifiers = () => Object.keys(S.config?.notifiers || {}).filter((n) => n !== "console");
 const typeLabel = (kind, type) => ((kind === "sources" ? S.info.source_types : S.info.notifier_types)[type] || {}).label || type;
@@ -145,6 +146,7 @@ function filteredDeals() {
     && (f.kind === "all" || (f.kind === "game" ? d.kind === "game" : d.kind !== "game"))
     && d.discount_pct >= f.min
     && (!f.matched || d.matched_rules.length)
+    && (!f.hideOwned || !d.owned)
     && (!q || d.title.toLowerCase().includes(q) || d.tags.some((t) => t.toLowerCase().includes(q))));
 }
 
@@ -173,6 +175,7 @@ function dealCard(d) {
         d.ends_at ? h("span", { title: `${d.ends_text} 結束` }, left(d.ends_at)) : null),
       d.matched_rules.length ? h("div", { class: "flag" }, `符合「${d.matched_rules.join("」「")}」`) : null,
       d.at_history_low ? h("div", { class: "flag" }, "目前是記錄中最低價") : null,
+      d.owned ? h("div", { class: "flag owned" }, "已在你的收藏庫") : null,
       h("div", { class: "price-row" },
         h("span", { class: `price ${d.price_final === 0 ? "free" : ""}` }, d.price_text),
         d.price_original ? h("span", { class: "orig" }, d.original_text) : null,
@@ -180,8 +183,8 @@ function dealCard(d) {
 }
 
 function freeItem(d) {
-  const state = d.upcoming
-    ? h("div", { class: "state soon" }, `${fmtTime(d.starts_at)} 開始免費（${later(d.starts_at)}）`)
+  const state = d.owned ? h("div", { class: "state owned" }, "已在你的收藏庫")
+    : d.upcoming ? h("div", { class: "state soon" }, `${fmtTime(d.starts_at)} 開始免費（${later(d.starts_at)}）`)
     : h("div", { class: "state" }, d.ends_at ? `免費中，到 ${fmtTime(d.ends_at)}（${left(d.ends_at)}）` : "免費中");
   return h("div", { class: "fitem", onclick: () => openDeal(d) },
     h("div", { class: "pic", style: { backgroundImage: d.image ? `url("${d.image}")` : "" } }),
@@ -222,7 +225,8 @@ VIEWS.deals = () => {
       select(f.kind, [["game", "只看遊戲"], ["other", "DLC 和其他"], ["all", "全部類型"]], (v) => { f.kind = v; fillGrid(); }),
       select(f.min, [[0, "不限折扣"], [30, "-30% 以上"], [50, "-50% 以上"], [70, "-70% 以上"], [90, "-90% 以上"]], (v) => { f.min = +v; fillGrid(); }),
       select(f.sort, SORTS, (v) => { f.sort = v; S.deals = sortDeals(S.deals, v); fillGrid(); }),
-      h("label", { class: "check" }, h("input", { type: "checkbox", checked: f.matched, onchange: (e) => { f.matched = e.target.checked; fillGrid(); } }), "只看符合提醒規則的")),
+      h("label", { class: "check" }, h("input", { type: "checkbox", checked: f.matched, onchange: (e) => { f.matched = e.target.checked; fillGrid(); } }), "只看符合提醒規則的"),
+      S.steam?.logged_in ? h("label", { class: "check" }, h("input", { type: "checkbox", checked: f.hideOwned, onchange: (e) => { f.hideOwned = e.target.checked; fillGrid(); } }), "隱藏已擁有的") : null),
     grid);
   fillGrid(grid, out);
   return out;
@@ -267,8 +271,10 @@ async function openDeal(d) {
         h("span", { class: `price ${d.price_final === 0 ? "free" : ""}` }, d.price_text),
         d.price_original ? h("span", { class: "orig" }, d.original_text) : null,
         d.discount_pct && d.price_final !== 0 ? h("span", { class: "pct", style: { marginLeft: 0 } }, `-${d.discount_pct}%`) : null),
+      claimBox(d),
       h("div", { class: "btns" },
-        h("button", { class: "btn primary", onclick: () => call("open_url", d.url) }, icon("ext"), free && !d.upcoming ? "去領取" : "打開商店頁面"),
+        h("button", { class: `btn ${canClaim(d) ? "" : "primary"}`, onclick: () => call("open_url", d.url) }, icon("ext"),
+          free && !d.upcoming && d.store === "epic" ? "去 Epic 領取" : "打開商店頁面"),
         h("button", { class: "btn", onclick: async () => { await navigator.clipboard.writeText(d.url); toast("已複製連結"); } }, "複製連結"),
         h("button", { class: "btn plain", onclick: async () => {
           if (!(await confirmBox(`不再顯示「${d.title}」？`, "以後不會再看到或收到這款的通知。可以在「設定 → 忽略」恢復。", "不再顯示"))) return;
@@ -406,7 +412,7 @@ const RENOTIFY = [["better", "變得更便宜，或新一輪特價時再通知"]
 
 function condText(c) {
   const t = ftype(c.field), unit = (FIELD_TYPE[c.field] || [])[1] || "";
-  if (t === "bool") return `${c.value === false ? "不是" : ""}${fieldLabel(c.field)}`;
+  if (t === "bool") return `${(c.op === "!=") !== (c.value === false) ? "不是" : ""}${fieldLabel(c.field)}`;
   let v = c.value;
   if (t === "enum") v = Array.isArray(v) ? v.map((x) => STORE[x] || KIND[x] || x).join("、") : STORE[v] || KIND[v] || v;
   else if (Array.isArray(v)) v = v.join("、");
@@ -450,7 +456,8 @@ function conditionRow(c, onChange) {
     const f = fsel.value, t = ftype(f);
     const cur = fresh ? {} : c;
     if (t === "bool") {
-      opEl = h("select", {}, h("option", { value: "true" }, "是"), h("option", { value: "false", selected: cur.value === false }, "不是"));
+      const negative = (cur.op === "!=") !== (cur.value === false);
+      opEl = h("select", {}, h("option", { value: "true" }, "是"), h("option", { value: "false", selected: negative }, "不是"));
       valEl = null;
     } else {
       const ops = [...OPS_FOR[t]];
@@ -480,7 +487,7 @@ function conditionRow(c, onChange) {
     h("button", { type: "button", class: "x", title: "移除這個條件", onclick: () => { row.remove(); onChange(); } }, "✕"));
   row.read = () => {
     const f = fsel.value, t = ftype(f);
-    if (t === "bool") return { field: f, op: "==", value: opEl.value === "true" };
+    if (t === "bool") return opEl.value === "true" ? { field: f, op: "==", value: true } : { field: f, op: "!=", value: true };
     const op = opEl.value;
     let v = valEl.value;
     if (op === "exists") v = v !== "false";
@@ -830,6 +837,7 @@ VIEWS.settings = () => {
   })();
 
   return h("div", { class: "settings" },
+    steamGroup(group, row, raw, saveSetting),
     group("外觀",
       row("主題", null, select(ui.theme || "system", [["system", "跟隨 Windows"], ["light", "淺色"], ["dark", "深色"]], (v) => saveUi({ theme: v }))),
       row("主色", null, accentCtl),
@@ -863,6 +871,145 @@ async function editRawConfig() {
     h("button", { class: "btn primary", onclick: async () => {
       try { const r = await call("save_config_text", ta.value); S.config = r.config; toast("已儲存"); close(); await reloadAll(); } catch {}
     } }, "儲存")]);
+}
+
+// ------------------------------------------------------------------ Steam account
+async function refreshSteam() {
+  try { S.steam = await call("steam_status"); } catch { S.steam = null; }
+}
+
+function canClaim(d) {
+  return d.store === "steam" && d.free_to_keep && !d.upcoming && d.price_final === 0 && !d.owned && d.extra?.steam_packageid;
+}
+
+function claimBox(d) {
+  if (!canClaim(d)) return null;
+  if (!S.steam?.logged_in) {
+    return h("div", { class: "preview" }, "登入 Steam 後可以一鍵領取，或開啟自動領取。",
+      h("button", { class: "btn small", style: { marginLeft: "10px" }, onclick: () => { closeDrawer(); steamLogin(); } }, "登入 Steam"));
+  }
+  const btn = h("button", { class: "btn primary", onclick: async () => {
+    btn.disabled = true; btn.textContent = "領取中…";
+    try {
+      const r = await call("steam_claim", d.key);
+      toast(r.ok ? `已加入你的 Steam 收藏庫：${d.title}` : "Steam 接受了，但收藏庫裡還看不到，過幾分鐘再看看", r.ok ? "ok" : "error", 6000);
+      closeDrawer(); await refreshSteam(); await reloadDeals();
+    } catch { btn.disabled = false; btn.textContent = "領取到 Steam 收藏庫"; }
+  } }, "領取到 Steam 收藏庫");
+  return h("div", { class: "btns" }, btn);
+}
+
+function steamGroup(group, row, raw, saveSetting) {
+  const st = S.steam || {};
+  const auto = !!raw.settings?.auto_claim_steam;
+  const account = st.logged_in
+    ? row(`已登入：${st.account_name || st.steamid}`, `收藏庫 ${st.owned_apps} 款${st.owned_checked ? `，${fmtTime(st.owned_checked)} 更新` : ""}`,
+      h("div", { class: "btns" },
+        h("button", { class: "btn", onclick: async () => {
+          try { await call("steam_refresh_owned"); await refreshSteam(); await reloadDeals(); rerender(); toast("已更新收藏庫"); } catch {}
+        } }, "重新整理收藏庫"),
+        h("button", { class: "btn plain", onclick: async () => {
+          if (!(await confirmBox("登出 Steam？", "登出後不會再自動領取，也不會標出已擁有的遊戲。", "登出"))) return;
+          await call("steam_logout"); await refreshSteam(); await reloadDeals(); rerender(); toast("已登出");
+        } }, "登出")))
+    : row("Steam 帳號", "登入後可以自動領取限時免費遊戲，也會標出你已經擁有的遊戲。", h("button", { class: "btn primary", onclick: steamLogin }, "登入 Steam"));
+  return group("Steam 帳號與自動領取",
+    account,
+    row("自動領取 Steam 限時免費遊戲", "每次檢查時，把免費的遊戲直接加入收藏庫，完成後通知你。只領免費的，不會購買任何東西。",
+      st.logged_in ? switchEl(auto, async (on) => { await saveSetting("auto_claim_steam", on, on ? "已開啟自動領取" : "已關閉自動領取"); rerender(); })
+        : h("span", { class: "muted", style: { fontSize: "13px" } }, "需要先登入")),
+    row("Epic 免費遊戲", "Epic 領取時會要求人機驗證，沒辦法自動完成。有新的免費遊戲時會通知你，在特價頁按「去 Epic 領取」即可。", h("span")));
+}
+
+function steamLogin() {
+  let alive = true, mode = "qr", gen = 0;
+  const tabs = h("div", { class: "seg" });
+  const pane = h("div", { class: "login-pane" });
+  const status = h("div", { class: "muted", style: { fontSize: "13px", minHeight: "20px" } });
+  const done = async (r) => {
+    alive = false; close();
+    toast(`已登入 Steam：${r.account_name || ""}`);
+    await refreshSteam(); await reloadDeals(); if (S.view === "settings") rerender();
+  };
+  const fail = (e) => { status.textContent = String(e.message || e); status.style.color = "var(--bad)"; };
+  const say = (t) => { status.textContent = t; status.style.color = ""; };
+  async function pollLoop(interval) {
+    const my = ++gen;  // only the newest loop keeps polling
+    while (alive && my === gen) {
+      await new Promise((res) => setTimeout(res, Math.max(1, interval || 5) * 1000));
+      if (!alive || my !== gen) return;
+      let r;
+      try { r = await window.pywebview.api.steam_login_poll(); } catch (e) { fail(e); return; }
+      if (!alive) return;
+      if (r.error) { fail(r.error); return; }
+      if (r.done) { await done(r); return; }
+      if (r.qr) $(".qr", pane)?.replaceChildren(svgEl(r.qr));
+      if (r.scanned) say("已掃描，請在手機上按「確認登入」。");
+    }
+  }
+  const svgEl = (markup) => { const w = h("div"); w.innerHTML = markup; return w.firstChild; };
+  async function showQr() {
+    mode = "qr"; setTabs();
+    const box = h("div", { class: "qr" }, h("span", { class: "muted" }, "產生中…"));
+    pane.replaceChildren(h("div", { class: "qr-wrap" }, box, h("ol", { class: "steps" },
+      h("li", {}, "打開手機上的 Steam App"), h("li", {}, "點下方的盾牌圖示（Steam Guard）"),
+      h("li", {}, "選「掃描 QR 碼」，對準左邊的圖"), h("li", {}, "在手機上按「確認登入」"))));
+    say("");
+    try {
+      const r = await call("steam_login_qr");
+      if (!alive || mode !== "qr") return;
+      box.replaceChildren(svgEl(r.qr));
+      pollLoop(r.interval);
+    } catch (e) { fail(e); }
+  }
+  function showPassword() {
+    mode = "password"; setTabs(); gen++;
+    window.pywebview.api.steam_login_cancel();
+    const user = h("input", { type: "text", placeholder: "Steam 帳號名稱（不是暱稱）", autocomplete: "username" });
+    const pass = h("input", { type: "password", placeholder: "密碼", autocomplete: "current-password" });
+    const go = h("button", { class: "btn primary", onclick: async () => {
+      go.disabled = true; say("登入中…");
+      try {
+        const r = await call("steam_login_password", user.value, pass.value);
+        pass.value = "";
+        if (r.need === "none" || r.need === "confirm") { say("請在手機 Steam App 或信箱確認這次登入。"); pollLoop(3); return; }
+        askCode(r);
+      } catch (e) { fail(e); go.disabled = false; }
+    } }, "登入");
+    pass.addEventListener("keydown", (e) => { if (e.key === "Enter") go.click(); });
+    pane.replaceChildren(h("div", { class: "conds", style: { maxWidth: "360px" } },
+      field("帳號", user), field("密碼", pass), h("div", {}, go),
+      h("div", { class: "help" }, "密碼只用來向 Steam 登入，NekoDeals 不會保存。")));
+    say("");
+    setTimeout(() => user.focus(), 0);
+  }
+  function askCode(r) {
+    const code = h("input", { type: "text", placeholder: "例如 ABC12", style: { textTransform: "uppercase", width: "160px" } });
+    const send = h("button", { class: "btn primary", onclick: async () => {
+      send.disabled = true;
+      try { await call("steam_login_code", code.value); say("驗證中…"); pollLoop(1); }
+      catch (e) { fail(e); send.disabled = false; }
+    } }, "送出");
+    code.addEventListener("keydown", (e) => { if (e.key === "Enter") send.click(); });
+    pane.replaceChildren(h("div", { class: "conds", style: { maxWidth: "420px" } },
+      field(r.need === "email_code" ? "輸入寄到你信箱的 Steam Guard 驗證碼" : "輸入手機 Steam App 上的 Steam Guard 驗證碼", code),
+      h("div", {}, send),
+      r.can_confirm ? h("div", { class: "help" }, "也可以直接在手機 Steam App 上按「確認登入」。") : null));
+    say("");
+    if (r.can_confirm) pollLoop(3);
+    setTimeout(() => code.focus(), 0);
+  }
+  function setTabs() {
+    tabs.replaceChildren(
+      h("button", { class: mode === "qr" ? "on" : "", onclick: () => mode !== "qr" && showQr() }, "用 Steam App 掃描"),
+      h("button", { class: mode === "password" ? "on" : "", onclick: () => mode !== "password" && showPassword() }, "用帳號密碼"));
+  }
+  const close = openModal("登入 Steam", [tabs, pane, status,
+    h("div", { class: "help" }, "登入資料只存在這台電腦，並用 Windows 加密。NekoDeals 只會領免費遊戲，不會購買。")], [
+    h("button", { class: "btn", onclick: () => { alive = false; window.pywebview.api.steam_login_cancel(); close(); } }, "取消")]);
+  // stop polling if the dialog is closed some other way (Esc / click outside)
+  const watch = setInterval(() => { if ($("#modal-backdrop").hidden) { alive = false; clearInterval(watch); } }, 500);
+  showQr();
 }
 
 // ------------------------------------------------------------------ scanning & state
@@ -922,7 +1069,8 @@ window.nd = {
       const sent = Object.values(data.sent || {}).reduce((a, b) => a + b, 0);
       const fetched = Object.values(data.fetched || {}).reduce((a, b) => a + b, 0);
       const errs = Object.entries(data.errors || {});
-      if (errs.length) toast(`有資料來源檢查失敗：\n${errs.map(([k, v]) => `${k}：${v}`).join("\n")}`, "error", 9000);
+      if (data.claimed?.length) toast(`已自動領取到 Steam 收藏庫：\n${data.claimed.join("\n")}`, "ok", 9000);
+      if (errs.length) toast(`有些項目失敗：\n${errs.map(([k, v]) => `${k.replace(/^claim:/, "領取 ")}：${v}`).join("\n")}`, "error", 9000);
       else if (Object.keys(data.fetched || {}).length) {
         toast(`檢查完成，找到 ${fetched} 款${sent ? `，送出 ${sent} 則通知` : ""}${data.held ? "。現在是勿擾時段，結束後再通知" : ""}`);
       }
@@ -940,6 +1088,7 @@ async function boot() {
   const c = await call("get_config");
   S.config = c.config; S.ui = c.ui;
   applyTheme();
+  await refreshSteam();
   await refreshState();
   await loadDeals();
   updateBadge();

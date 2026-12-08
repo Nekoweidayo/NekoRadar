@@ -29,8 +29,16 @@ if ($LASTEXITCODE -ne 0) { throw "pyinstaller failed" }
 
 & $py tools\collect_licenses.py dist\NekoRadar\licenses
 if ($LASTEXITCODE -ne 0) { throw "license collection failed" }
-Copy-Item README.md, LICENSE, packaging\Uninstall.cmd dist\NekoRadar\
-Copy-Item packaging\uninstall.ps1 dist\NekoRadar\_internal\
+
+# Uninstall.exe: a small one-file exe (standard library only) next to NekoRadar.exe
+& $py -m PyInstaller --noconfirm --windowed --onefile --name Uninstall `
+    --icon "$PSScriptRoot\nekoradar\gui\web\icon.ico" `
+    --version-file "$PSScriptRoot\build\version_info.txt" `
+    --distpath build\uninstall --workpath build\uninstall-work --specpath build `
+    nekoradar\uninstall.py
+if ($LASTEXITCODE -ne 0) { throw "uninstaller build failed" }
+
+Copy-Item README.md, LICENSE, build\uninstall\Uninstall.exe dist\NekoRadar\
 
 $version = (& $py -c "import nekoradar; print(nekoradar.__version__)").Trim()
 $zip = "dist\NekoRadar-$version-win64.zip"

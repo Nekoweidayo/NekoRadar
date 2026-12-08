@@ -69,6 +69,8 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual([(p["price_final"], p["discount_pct"], p["src"]) for p in got], [(26, 90, "itad"), (268, 0, "itad")])
         url, params = h.http.gets[-1]
         self.assertEqual((params["country"], params["shops"], params["id"]), ("TW", 61, "abc-123"))
+        self.assertNotIn("key", params)                                  # key goes in a header, not the URL
+        self.assertEqual(h.http.headers, {"ITAD-API-Key": "my-key"})
         h.set_itad_key("")
         self.assertIsNone(h.itad_key())
 

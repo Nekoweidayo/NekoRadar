@@ -27,6 +27,7 @@ class FakeHttp:
 
     def get_json(self, url, params=None, **kw):
         self.gets.append((url, params))
+        self.headers = kw.get("headers")
         for prefix, data in self.routes.items():
             if url.startswith(prefix):
                 if isinstance(data, Exception):

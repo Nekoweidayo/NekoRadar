@@ -18,7 +18,7 @@ log = logging.getLogger("nekodeals.history")
 
 SHARED_URL = "https://raw.githubusercontent.com/Nekoweidayo/NekoDeals/price-data"
 ITAD = "https://api.isthereanydeal.com"
-ITAD_STEAM_SHOP = 61
+ITAD_STEAM_SHOP = 61   # GET /service/shops/v1: {"id": 61, "title": "Steam"}
 ITAD_KEY = "itad:key"
 DAY = 86400
 
@@ -87,13 +87,14 @@ class History:
 
     def _itad_fetch(self, key: str, appid: int, cc: str) -> list[list] | None:
         try:
-            found = self.http.get_json(f"{ITAD}/games/lookup/v1", {"key": key, "appid": int(appid)})
+            auth = {"ITAD-API-Key": key}  # header, so the key never appears in a URL or log
+            found = self.http.get_json(f"{ITAD}/games/lookup/v1", {"appid": int(appid)}, headers=auth)
             game = (found or {}).get("game") or {}
             if not found.get("found") or not game.get("id"):
                 return []
             hist = self.http.get_json(f"{ITAD}/games/history/v2", {
-                "key": key, "id": game["id"], "country": cc.upper(), "shops": ITAD_STEAM_SHOP,
-                "since": "2000-01-01T00:00:00Z"})
+                "id": game["id"], "country": cc.upper(), "shops": ITAD_STEAM_SHOP,
+                "since": "2000-01-01T00:00:00Z"}, headers=auth)  # without `since` only 3 months
         except (HttpError, ValueError) as e:
             log.warning("IsThereAnyDeal: %s", e)
             return None
@@ -116,7 +117,7 @@ class History:
     def check_itad_key(self, key: str) -> None:
         """Raise ValueError with a readable message if the key does not work."""
         try:
-            self.http.get_json(f"{ITAD}/games/lookup/v1", {"key": key.strip(), "appid": 620})
+            self.http.get_json(f"{ITAD}/games/lookup/v1", {"appid": 620}, headers={"ITAD-API-Key": key.strip()})
         except HttpError as e:
             if e.status in (401, 403):
                 raise ValueError("IsThereAnyDeal 不接受這個金鑰，請確認有沒有複製完整") from None

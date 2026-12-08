@@ -71,6 +71,7 @@ NekoDeals 是自由軟體，以 [GNU General Public License v3.0](LICENSE) 授�
 
 ## 免責聲明
 
-- NekoDeals 是個人開發的非官方工具，與 Valve（Steam）和 Epic Games 沒有任何關係，也沒有獲得它們的認可。Steam 和 Epic Games 是各自公司的商標。
+- NekoDeals 是個人開發的非官方工具，與 Valve（Steam）、Epic Games 和 IsThereAnyDeal 沒有任何關係，也沒有獲得它們的認可。Steam 和 Epic Games 是各自公司的商標。
+- 選填的價格歷史功能使用 [IsThereAnyDeal API](https://isthereanydeal.com/)，需自備金鑰並遵守其[使用條款](https://github.com/IsThereAnyDeal/API/blob/master/TERMS_OF_SERVICE.md)。
 - 程式使用的是商店網站本身所用的公開端點，這些端點可能隨時變更或失效。自動領取等功能請自行評估是否符合商店的使用條款。
 - 本軟體依 GPL-3.0 以「現狀」提供，不附任何保證。

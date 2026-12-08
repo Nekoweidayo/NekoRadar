@@ -161,6 +161,21 @@ class AutoClaimTest(EngineTest):
         self.assertEqual(app.values(have)["owned"], True)
         self.assertEqual(app.values(new)["owned"], False)
 
+    def test_dlc_needs_the_base_game(self):
+        app = self.make()
+        app.steam = FakeAccount()
+        app.http = type("H", (), {"get_json": lambda self, url, params=None:
+                                  {"response": {"store_items": [{"name": "Base Game"}]}}})()
+        dlc = Deal(store="steam", id="3", title="Pack", price_final=0, price_original=100, discount_pct=100,
+                   free_to_keep=True, extra={"steam_appid": 3, "steam_packageid": 7, "steam_parent_appid": 99})
+        from nekoradar.steam_account import SteamError
+        with self.assertRaises(SteamError) as cm:
+            app.claim_one(dlc)
+        self.assertIn("《Base Game》的 DLC", str(cm.exception))
+        self.assertEqual(app.steam.claimed, [])                      # never asked Steam
+        dlc.extra["steam_parent_appid"] = 1                          # base game owned
+        self.assertTrue(app.claim_one(dlc))
+
     def test_off_by_default(self):
         app = self.make()
         app.steam = FakeAccount()

@@ -15,6 +15,8 @@ Only free (price 0) packages are ever claimed. Nothing is ever bought.
 from __future__ import annotations
 
 import base64
+import html
+import re
 import json
 import logging
 import secrets
@@ -373,6 +375,25 @@ class SteamAccount:
         cached = self.store.get(OWNED_KEY) or {}
         return set(cached["apps"]) if "apps" in cached else None
 
+    @staticmethod
+    def _refusal(r: Response, body: Any) -> str:
+        """Why Steam turned a free license down, in words, with what Steam itself said."""
+        text = re.sub(r"<(script|style)\b.*?</\1>", " ", r.body.decode("utf-8", "replace"), flags=re.S | re.I)
+        text = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text))).strip()
+        said = f"Steam 的回應：{text[:160]}" if text and not isinstance(body, list) else ""
+        if r.status == 429:
+            why = "Steam 暫時限制領取次數（HTTP 429），過一陣子再試"
+        elif r.status in (401, 403) or r.status == 302:
+            why = f"Steam 認為你沒有登入（HTTP {r.status}），請重新登入 Steam 後再試"
+        elif r.status >= 500:
+            why = f"Steam 伺服器暫時有問題（HTTP {r.status}），稍後再試"
+        elif r.status == 200:
+            why = ("Steam 回應了，但收藏庫裡沒有出現。常見原因：這是需要主程式的 DLC、"
+                   "這個地區不能領、活動已經結束，或帳號受限（例如還沒消費過的受限帳號）")
+        else:
+            why = f"Steam 拒絕了這次領取（HTTP {r.status}）"
+        return f"{why}。{said}" if said else why
+
     def claim(self, packageid: int, appid: int | None = None) -> bool:
         """Add a free license. True = it is in the library now."""
         if not self.logged_in:
@@ -387,6 +408,4 @@ class SteamAccount:
         own = self.owned(refresh=True)
         if int(packageid) in own["packages"] or (appid is not None and int(appid) in own["apps"]):
             return True
-        if r.status != 200 or not isinstance(body, list):
-            raise SteamError(f"Steam 沒有接受領取（HTTP {r.status}）")
-        return False  # accepted, but not visible in the library yet
+        raise SteamError(self._refusal(r, body))

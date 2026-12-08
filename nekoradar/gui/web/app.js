@@ -1351,7 +1351,7 @@ async function claimNow(d, btn) {
   btn.disabled = true; btn.textContent = "領取中…";
   try {
     const r = await call("steam_claim", d.key);
-    toast(r.ok ? `已加入你的 Steam 收藏庫：${d.title}` : "Steam 接受了，但收藏庫裡還看不到，過幾分鐘再看看", r.ok ? "ok" : "error", 6000);
+    toast(`已加入你的 Steam 收藏庫：${d.title}`, "ok", 6000);
     closeDrawer(); await refreshSteam(); await reloadDeals();
   } catch { btn.disabled = false; btn.textContent = label; }
 }

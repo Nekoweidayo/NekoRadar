@@ -117,6 +117,14 @@ class SteamAccountTest(unittest.TestCase):
             self.acc.begin_password("a", "b")
         self.assertIn("密碼錯誤", str(cm.exception))
 
+    def test_refusal_says_why(self):
+        r = Response(403, {}, b"<html><body><h2>Error</h2><p>You must own the base game.</p></body></html>")
+        msg = self.acc._refusal(r, None)
+        self.assertIn("HTTP 403", msg)
+        self.assertIn("You must own the base game.", msg)
+        self.assertIn("429", self.acc._refusal(Response(429, {}, b""), None))
+        self.assertIn("需要主程式的 DLC", self.acc._refusal(Response(200, {}, b"[]"), []))
+
     def test_not_logged_in(self):
         with self.assertRaises(SteamError):
             self.acc.claim(1)

@@ -233,10 +233,13 @@ class Api:
         deal = next((d for d in app.store.active_deals() if d.key == key), None)
         if deal is None:
             raise ValueError("找不到這款遊戲，請重新檢查特價")
-        ok = app.claim_one(deal)
-        app.store.log_event("info" if ok else "error", "claim",
-                            f"領取「{deal.title}」" + ("成功，已加入 Steam 收藏庫" if ok else "：Steam 接受了，但收藏庫裡還看不到"))
-        return {"ok": ok}
+        try:
+            app.claim_one(deal)
+        except SteamError as e:
+            app.store.log_event("error", "claim", f"領取「{deal.title}」失敗：{e}")
+            raise
+        app.store.log_event("info", "claim", f"領取「{deal.title}」成功，已加入 Steam 收藏庫")
+        return {"ok": True}
 
     @safe
     def rename_rule(self, old: str, new: str) -> bool:

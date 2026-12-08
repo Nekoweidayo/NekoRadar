@@ -140,8 +140,23 @@ def item_to_deal(item: dict[str, Any], tag_names: dict[int, str], source_name: s
         developers=[d["name"] for d in basic.get("developers") or [] if d.get("name")],
         publishers=[d["name"] for d in basic.get("publishers") or [] if d.get("name")],
         source=source_name,
-        extra={"steam_appid": appid, "steam_packageid": opt.get("packageid")},
+        extra={"steam_appid": appid, "steam_packageid": opt.get("packageid"),
+               "steam_parent_appid": (item.get("related_items") or {}).get("parent_appid")},
     )
+
+
+def app_name(http: Any, appid: int, cc: str = "tw", language: str = "tchinese") -> str:
+    """A game's store name, for messages. Falls back to the app id."""
+    try:
+        payload = {"ids": [{"appid": int(appid)}], "context": {"language": language, "country_code": cc.upper()},
+                   "data_request": {"include_basic_info": True}}
+        data = http.get_json(GET_ITEMS, {"input_json": json.dumps(payload)})
+        items = (data.get("response") or {}).get("store_items") or []
+        if items and items[0].get("name"):
+            return items[0]["name"]
+    except Exception:
+        pass
+    return f"AppID {appid}"
 
 
 def _currency(formatted: str) -> str:

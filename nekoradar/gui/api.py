@@ -321,6 +321,10 @@ class Api:
     def test_notifier(self, name: str, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         app = self._c.require_app()
         if cfg:
+            if cfg.get("type") in ("command", "file"):  # these run programs / write files: test saved ones only
+                saved = (self._c.raw.get("notifiers") or {}).get(name)
+                if saved != cfg:
+                    raise ValueError("這種通知方式要先儲存，才能傳送測試")
             cls = registry.NOTIFIERS[cfg["type"]]
             notifier = cls(name, cfg, app.http, app.config.base)
         else:

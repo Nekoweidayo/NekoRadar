@@ -36,11 +36,44 @@ def data_folder() -> Path:
     return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "NekoRadar"
 
 
-def inside(path: str, folder: Path) -> bool:
-    try:
-        return Path(path).resolve().is_relative_to(folder)
-    except (OSError, ValueError):
-        return False
+# What the release zip puts in the program folder. Only these are deleted, so files
+# the user put there themselves (or a folder that isn't really NekoRadar's) survive.
+OURS = ("NekoRadar.exe", "_internal", "licenses", "README.md", "LICENSE")
+
+
+def unsafe_folder(folder: Path) -> str:
+    """Why this folder must not be treated as the program folder ("" = fine)."""
+    folder = folder.resolve()
+    if folder.parent == folder:
+        return "這是磁碟的根目錄"
+    home = Path.home().resolve()
+    special = {home, home / "Desktop", home / "Downloads", home / "Documents", home / "OneDrive",
+               home / "OneDrive" / "Desktop", home / "OneDrive" / "Documents"}
+    for env in ("ProgramFiles", "ProgramFiles(x86)", "SystemRoot", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):
+        if os.environ.get(env):
+            special.add(Path(os.environ[env]).resolve())
+    if folder in special:
+        return "這是系統或個人資料夾"
+    if not (folder / "NekoRadar.exe").is_file() or not (folder / "_internal").is_dir():
+        return "這個資料夾裡找不到 NekoRadar 的程式檔"
+    return ""
+
+
+def remove_program(folder: Path) -> list[str]:
+    """Delete NekoRadar's own files; returns the names that could not be deleted."""
+    left = []
+    for name in OURS:
+        path = folder / name
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        elif path.exists():
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        if path.exists():
+            left.append(name)
+    return left
 
 
 def close_running(folder: Path) -> None:
@@ -68,15 +101,19 @@ def remove_startup(folder: Path) -> None:
 
 
 def delete_later(folder: Path) -> None:
-    """The folder holds this exe, so remove it a moment after we exit."""
-    subprocess.Popen(f'cmd /c timeout /t 2 /nobreak >nul & rmdir /s /q "{folder}"',
-                     cwd=os.environ.get("TEMP") or None, creationflags=NO_WINDOW)
+    """Uninstall.exe can't delete itself while running: remove it a moment after we exit,
+    then the folder only if it is empty now. Paths go through the environment, so cmd never
+    parses them (a folder named with % or & can't change the command)."""
+    env = {**os.environ, "NEKO_SELF": str(folder / "Uninstall.exe"), "NEKO_DIR": str(folder)}
+    subprocess.Popen('cmd /d /c "timeout /t 2 /nobreak >nul & del /f /q "%NEKO_SELF%" & rmdir "%NEKO_DIR%""',
+                     cwd=os.environ.get("TEMP") or None, env=env, creationflags=NO_WINDOW)
 
 
 def main() -> int:
     folder, data = app_folder(), data_folder()
-    if not (folder / "NekoRadar.exe").exists():
-        ask(f"這個資料夾裡找不到 NekoRadar.exe，所以沒有做任何變更。\n\n{folder}", MB_OK | MB_ICONWARNING)
+    why = unsafe_folder(folder)
+    if why:
+        ask(f"{why}，所以沒有做任何變更。\n\n{folder}", MB_OK | MB_ICONWARNING)
         return 1
     if ask(f"要從這台電腦移除 NekoRadar 嗎？\n\n程式位置：\n{folder}", MB_YESNO | MB_ICONQUESTION) != YES:
         return 0
@@ -97,7 +134,9 @@ def main() -> int:
         else:
             kept = f"\n\n你的設定和資料保留在：\n{data}"
 
-    ask("NekoRadar 已解除安裝。按「確定」後會刪除程式資料夾。" + kept, MB_OK | MB_ICONINFO)
+    left = remove_program(folder)
+    note = f"\n\n有些檔案刪不掉（可能還在使用中），請之後手動刪除：\n{folder}" if left else ""
+    ask("NekoRadar 已解除安裝。" + note + kept, MB_OK | MB_ICONINFO)
     delete_later(folder)
     return 0
 

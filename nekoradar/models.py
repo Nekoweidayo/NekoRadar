@@ -29,6 +29,7 @@ class Deal:
     developers: list[str] = field(default_factory=list)
     publishers: list[str] = field(default_factory=list)
     source: str = ""                # name of the source instance that found it
+    sources: list[str] = field(default_factory=list)  # every source that found it (same scan / stored)
     extra: dict[str, Any] = field(default_factory=dict)
 
     @property

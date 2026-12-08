@@ -16,13 +16,18 @@ log = logging.getLogger("nekoradar.net")
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) NekoRadar/0.1"
 
 
+_PUBLIC_HOSTS = ("steampowered.com", "steamcommunity.com", "epicgames.com", "isthereanydeal.com",
+                 "github.com", "githubusercontent.com")
+
+
 def _short(url: str) -> str:
-    """scheme://host/path without query, and without the secret part of webhook URLs."""
+    """For logs and errors. Store APIs keep their path; any other address (webhooks, ntfy
+    topics, Slack...) may carry a secret in the path, so only the host is shown."""
     u = urllib.parse.urlsplit(url)
-    path = u.path
-    if "/webhooks/" in path or "/hooks/" in path or "/api/webhook" in path:
-        path = path.split("hooks/", 1)[0] + "hooks/…"
-    return f"{u.scheme}://{u.hostname or ''}{path}"
+    host = u.hostname or ""
+    if any(host == h or host.endswith("." + h) for h in _PUBLIC_HOSTS):
+        return f"{u.scheme}://{host}{u.path}"
+    return f"{u.scheme}://{host}/…"
 
 
 class HttpError(Exception):

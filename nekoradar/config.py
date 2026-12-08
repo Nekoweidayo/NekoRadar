@@ -127,6 +127,8 @@ def parse_quiet_hours(text: str) -> tuple[int, int] | None:
     if not m:
         raise ValueError(f"quiet_hours 格式應為 HH:MM-HH:MM：{text!r}")
     a, b, c, d = map(int, m.groups())
+    if a > 24 or c > 24 or b > 59 or d > 59 or (a == 24 and b) or (c == 24 and d):
+        raise ValueError(f"quiet_hours 的時間不正確：{text!r}")
     return a * 60 + b, c * 60 + d
 
 

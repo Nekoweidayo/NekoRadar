@@ -89,7 +89,7 @@ def parse_feed(data: dict[str, Any], source_name: str, locale: str, include_upco
         if setting.get("discountType", "PERCENTAGE") != "PERCENTAGE":
             continue
         # Epic's "discountPercentage" is the share of the price you still pay.
-        pay_pct = int(setting.get("discountPercentage", 100))
+        pay_pct = int(setting.get("discountPercentage") if setting.get("discountPercentage") is not None else 100)
         total = (e.get("price") or {}).get("totalPrice") or {}
         dec = (total.get("currencyInfo") or {}).get("decimals")
         decimals = 2 if dec is None else int(dec)  # JPY / KRW have 0

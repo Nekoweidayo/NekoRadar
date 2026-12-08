@@ -1,6 +1,8 @@
 """Console, file, generic webhook and external command notifiers."""
 from __future__ import annotations
 
+import sys
+
 import json
 import subprocess
 import time
@@ -17,6 +19,8 @@ class Console(Notifier):
     schema = [{"key": "template", "label": "內容格式", "type": "textarea", "help": "可用 {title} 名稱、{off_text} 折扣或「免費」、{price_text} 價格、{original_text} 原價、{ends_hint} 結束時間、{url} 連結"}]
 
     def send(self, rule, items, template=""):
+        if sys.stdout is None:  # the windowed exe has no console: this is not a delivered notice
+            raise RuntimeError("沒有主控台可以顯示，請改用 Windows 通知")
         print(f"\n== {rule}：{len(items)} 筆 ==")
         for v in items:
             print(self.text(v, template))

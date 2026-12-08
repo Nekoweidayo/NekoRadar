@@ -1,6 +1,7 @@
 """One scan: fetch sources, store deals, match rules, send notifications."""
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -159,7 +160,7 @@ class App:
             report.errors["steam"] = str(e)
             self.store.log_event("error", "claim", f"自動領取：{e}")
             return set()
-        got = []
+        got, failed = [], []
         for d in todo:
             appid = d.extra.get("steam_appid")
             if (appid and int(appid) in own["apps"]) or int(d.extra["steam_packageid"]) in own["packages"]:
@@ -175,6 +176,9 @@ class App:
                 err = ""
             except SteamError as e:
                 ok, err = False, str(e)
+            except Exception as e:  # e.g. a dropped connection: count it as a failed try, go on
+                log.warning("claim %s: %s", d.key, e)
+                ok, err = False, friendly_error(e)
             if ok:
                 got.append(d)
                 self.store.put(f"claim:{d.key}", {"done": True, "tries": mark.get("tries", 0) + 1,
@@ -184,25 +188,47 @@ class App:
                                                   "ts": mark.get("ts") or now, "ends_at": d.ends_at})
                 report.errors[f"claim:{d.title}"] = err
                 self.store.log_event("error", "claim", f"自動領取「{d.title}」失敗：{err}")
+                if not mark.get("tries"):  # tell the user once per giveaway, not on every retry
+                    failed.append({**self.values(d), "rule": "自動領取失敗", "claim_error": err})
         if got:
             items = [{**self.values(d), "rule": "自動領取"} for d in got]
             report.claimed = [d.title for d in got]
             self.store.log_event("info", "claim", f"已自動領取 {len(got)} 款到 Steam 收藏庫",
                                  [{"key": v["key"], "title": v["title"], "url": v["url"],
                                    "discount_pct": v["discount_pct"], "price_text": v["price_text"]} for v in items])
-            if not held:
-                for n in self.config.settings["default_notify"]:
-                    notifier = self.notifiers.get(n)
-                    if notifier is None:
-                        continue
-                    if notifier.batch and self._batch is not None:
-                        self._batch.setdefault(n, []).append(("自動領取", items, "已加入你的 Steam 收藏庫"))
-                        continue
-                    try:
-                        notifier.send("自動領取", items, "已加入你的 Steam 收藏庫")
-                    except Exception as e:
-                        log.warning("通知 %s 失敗：%s", n, e)
+            self._announce("自動領取", items, "已加入你的 Steam 收藏庫", held)
+        if failed:
+            self._announce("自動領取失敗", failed, "{title}：沒有領到。{claim_error}", held)
         return {d.key for d in got}
+
+    HELD_KEY = "held_notices"
+
+    def _announce(self, label: str, items: list[dict[str, Any]], template: str, held: bool) -> None:
+        """Send a notice to the default notifiers; during quiet hours keep it for later."""
+        if held:
+            pending = self.store.get(self.HELD_KEY) or []
+            pending.append({"label": label, "items": json.loads(json.dumps(items, default=str)),
+                            "template": template})
+            self.store.put(self.HELD_KEY, pending[-20:])
+            return
+        for n in self.config.settings["default_notify"]:
+            notifier = self.notifiers.get(n)
+            if notifier is None:
+                continue
+            if notifier.batch and self._batch is not None:
+                self._batch.setdefault(n, []).append((label, items, template))
+                continue
+            try:
+                notifier.send(label, items, template)
+            except Exception as e:
+                log.warning("通知 %s 失敗：%s", n, e)
+
+    def _flush_held_notices(self) -> None:
+        pending = self.store.get(self.HELD_KEY) or []
+        if pending:
+            self.store.put(self.HELD_KEY, [])
+            for p in pending:
+                self._announce(p["label"], p["items"], p["template"], held=False)
 
     # ------------------------------------------------------------ scan
     def scan(self, only: list[str] | None = None, only_due: bool = False, dry_run: bool = False,
@@ -224,7 +250,7 @@ class App:
             try:
                 deals = src.fetch()
                 for d in deals:
-                    d.source = name
+                    d.source, d.sources = name, [name]
                 self.store.save_deals(name, deals, int(now))
                 self.store.put(f"last_run:{name}", now)
                 self.store.put(f"fail:{name}", None)
@@ -240,11 +266,18 @@ class App:
                 self.store.log_event("error", "source", f"檢查「{name}」失敗：{friendly_error(e)}")
                 log.debug("trace", exc_info=True)
 
-        fresh = [d for d in fresh if not self.ignored(d)]
+        merged: dict[str, Deal] = {}
+        for d in fresh:  # the same game from two sources is one deal (and one notification)
+            first = merged.setdefault(d.key, d)
+            if first is not d and d.source not in first.sources:
+                first.sources.append(d.source)
+        fresh = [d for d in merged.values() if not self.ignored(d) and not (d.ends_at and d.ends_at < now)]
         held = not dry_run and self.in_quiet_hours(now)
         report.held = held
         auto: set[str] = set()
         self._batch: dict[str, list] | None = {}   # notifier -> [(rule, items, template)]
+        if not held and not dry_run:
+            self._flush_held_notices()
         deferred: list[tuple[Any, list, list, list[str]]] = []
         if not dry_run:
             try:
@@ -258,18 +291,20 @@ class App:
         for rule in self.config.rules:
             if not rule.enabled:
                 continue
-            hits = []
+            hits, bad, first_err = [], 0, None
             for d in fresh:
                 if d.key in claimed:
                     continue
                 try:
                     if rule.matches(d, cache[d.key]):
                         hits.append(d)
-                except Exception as e:
-                    report.errors[f"rule:{rule.name}"] = str(e)
-                    self.store.log_event("error", "rule", f"規則「{rule.name}」有錯誤：{e}")
-                    hits = []
-                    break
+                except Exception as e:  # skip this game, keep checking the others
+                    bad += 1
+                    first_err = first_err or e
+            if bad:
+                msg = f"{first_err}（{bad} 款因此略過）"
+                report.errors[f"rule:{rule.name}"] = msg
+                self.store.log_event("error", "rule", f"規則「{rule.name}」有錯誤：{msg}")
             if rule.stop:
                 claimed.update(d.key for d in hits)
             for d in hits:

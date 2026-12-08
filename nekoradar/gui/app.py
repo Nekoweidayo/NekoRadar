@@ -144,8 +144,9 @@ class Controller:
         app = self.app
         if app is not None and app.sources:
             held = bool(self.last_scan and self.last_scan.get("held"))
-            if held and not manual and not app.in_quiet_hours(time.time()) \
-                    and not any(app.due(n, time.time()) for n in app.sources):
+            if held and not manual and not app.in_quiet_hours(time.time()):
+                # quiet hours just ended: check what is due, then send everything that was held
+                self.run_scan(app, only=None, only_due=True)
                 self.run_scan(app, only=None, only_due=False, stored_only=True)
             else:
                 self.run_scan(app, only=only, only_due=not manual)
@@ -333,10 +334,13 @@ def _own_window() -> int | None:
     return found[0] if found else None
 
 
-def _is_own_page(uri: str) -> bool:
-    """Our UI is served by pywebview's local server (or file://). Anything else is foreign."""
+def _is_own_page(uri: str, port: int | None = None) -> bool:
+    """Our UI is served by pywebview's local server (or file://). Anything else is foreign.
+    With port, only that local server counts (not other programs on 127.0.0.1)."""
     u = urllib.parse.urlsplit(uri)
-    return (u.scheme == "http" and u.hostname == "127.0.0.1") or u.scheme == "file" or uri == "about:blank"
+    if u.scheme == "http" and u.hostname == "127.0.0.1":
+        return port is None or u.port == port
+    return u.scheme == "file" or uri == "about:blank"
 
 
 def _lock_navigation(window) -> None:
@@ -348,9 +352,14 @@ def _lock_navigation(window) -> None:
         log.error("無法鎖定視窗導覽：找不到 WebView2")
         return
 
+    own = {"port": None}
+
     def guard(_sender, args) -> None:
         uri = str(args.Uri)
-        if _is_own_page(uri):
+        if _is_own_page(uri, own["port"]):
+            u = urllib.parse.urlsplit(uri)
+            if u.scheme == "http" and own["port"] is None:
+                own["port"] = u.port  # the first local page is ours; pin its port
             return
         args.Cancel = True
         log.warning("已阻擋視窗內開啟外部頁面：%s", uri[:200])

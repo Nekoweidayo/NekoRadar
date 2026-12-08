@@ -184,10 +184,15 @@ def eval_expr(tree: ast.Expression, values: dict[str, Any]) -> Any:
             a, b = ev(n.left), ev(n.right)
             if a is None or b is None:
                 return None
-            if (isinstance(n.op, ast.Mult) and any(isinstance(x, (str, list, tuple)) for x in (a, b))
-                    and any(isinstance(x, int) and x > 1000 for x in (a, b))):
-                raise RuleError("運算式的結果太大")
-            return _BIN[type(n.op)](a, b)
+            if isinstance(n.op, ast.Mult):
+                seq = next((x for x in (a, b) if isinstance(x, (str, list, tuple))), None)
+                times = next((x for x in (a, b) if isinstance(x, int) and not isinstance(x, bool)), None)
+                if seq is not None and times is not None and len(seq) * times > 100_000:
+                    raise RuleError("運算式的結果太大")
+            try:
+                return _BIN[type(n.op)](a, b)
+            except ZeroDivisionError:
+                return None  # e.g. price / price_original for a game whose original price is 0
         if isinstance(n, ast.IfExp):
             return ev(n.body) if ev(n.test) else ev(n.orelse)
         if isinstance(n, ast.Compare):
@@ -275,7 +280,7 @@ class Rule:
         return rule
 
     def applies_to(self, deal: Deal) -> bool:
-        if self.sources and deal.source not in self.sources:
+        if self.sources and not ({deal.source, *deal.sources} & set(self.sources)):
             return False
         if self.stores and deal.store not in self.stores:
             return False

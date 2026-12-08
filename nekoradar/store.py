@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS notified (
     PRIMARY KEY (rule, key)
 );
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, ts INTEGER);
+CREATE TABLE IF NOT EXISTS deal_sources (key TEXT, source TEXT, PRIMARY KEY (key, source));
 CREATE TABLE IF NOT EXISTS events (ts INTEGER, level TEXT, kind TEXT, message TEXT, data TEXT);
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
 """
@@ -46,6 +47,9 @@ class Store:
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        with self.db:  # databases from before deal_sources existed
+            if self.db.execute("SELECT 1 FROM deal_sources LIMIT 1").fetchone() is None:
+                self.db.execute("INSERT OR IGNORE INTO deal_sources SELECT key, source FROM deals WHERE active=1")
 
     @locked
     def close(self) -> None:
@@ -75,10 +79,13 @@ class Store:
                         d.price_final, d.price_original, d.discount_pct):
                     self.db.execute("INSERT INTO prices VALUES (?,?,?,?,?,?)",
                                     (d.key, now, d.price_final, d.price_original, d.discount_pct, d.currency))
+            # a deal stays on sale while ANY source still lists it
             marks = ",".join("?" * len(keys))
             self.db.execute(
-                f"UPDATE deals SET active=0 WHERE source=? AND key NOT IN ({marks})" if keys
-                else "UPDATE deals SET active=0 WHERE source=?", (source, *keys))
+                f"DELETE FROM deal_sources WHERE source=? AND key NOT IN ({marks})" if keys
+                else "DELETE FROM deal_sources WHERE source=?", (source, *keys))
+            self.db.executemany("INSERT OR IGNORE INTO deal_sources VALUES (?,?)", [(k, source) for k in keys])
+            self.db.execute("UPDATE deals SET active=0 WHERE active=1 AND key NOT IN (SELECT key FROM deal_sources)")
 
     def _close_finished_sale(self, d: Deal, now: int) -> None:
         """If the previous sale ended while the game was out of the list, record the return to
@@ -102,13 +109,26 @@ class Store:
     def active_deals(self, sources: Iterable[str] | None = None) -> list[Deal]:
         """Deals still on sale. With sources, only those found by these sources
         (a removed or renamed source leaves its old rows behind)."""
-        rows = self.db.execute("SELECT source, data FROM deals WHERE active=1").fetchall()
+        rows = self.db.execute(
+            "SELECT d.source, d.data, (SELECT group_concat(s.source, char(31)) FROM deal_sources s "
+            "WHERE s.key = d.key) AS srcs FROM deals d WHERE d.active=1").fetchall()
         keep = None if sources is None else set(sources)
-        return [Deal.from_dict(json.loads(r["data"])) for r in rows if keep is None or r["source"] in keep]
+        out = []
+        for r in rows:
+            found = r["srcs"].split(chr(31)) if r["srcs"] else [r["source"]]
+            if keep is not None:
+                found = [s for s in found if s in keep]
+                if not found:
+                    continue
+            deal = Deal.from_dict(json.loads(r["data"]))
+            deal.source, deal.sources = found[0], found
+            out.append(deal)
+        return out
 
     @locked
     def count_active(self, source: str) -> int:
-        return self.db.execute("SELECT COUNT(*) FROM deals WHERE active=1 AND source=?", (source,)).fetchone()[0]
+        return self.db.execute("SELECT COUNT(*) FROM deal_sources s JOIN deals d ON d.key = s.key "
+                               "WHERE d.active=1 AND s.source=?", (source,)).fetchone()[0]
 
     @locked
     def titles(self, keys: Iterable[str]) -> dict[str, str]:

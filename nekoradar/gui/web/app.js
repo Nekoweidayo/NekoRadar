@@ -83,16 +83,16 @@ function fmtTime(ts, withDate = true) {
   return withDate ? `${d.getMonth() + 1}/${d.getDate()} ${t}` : t;
 }
 function span(sec) {
-  const a = Math.abs(sec);
+  const a = Math.max(0, sec);
   if (a < 3600) return `${Math.max(1, Math.round(a / 60))} 分鐘`;
   if (a < 86400 * 2) return `${Math.round(a / 3600)} 小時`;
   return `${Math.round(a / 86400)} 天`;
 }
 const now = () => Date.now() / 1000;
-const later = (ts) => `${span(ts - now())}後`;
-const ago = (ts) => `${span(now() - ts)}前`;
-const left = (ts) => `剩 ${span(ts - now())}`;
-const num = (n) => n >= 10000 ? `${(n / 10000).toFixed(n >= 100000 ? 0 : 1)} 萬` : n.toLocaleString();
+// past times never read like future ones
+const later = (ts) => ts > now() ? `${span(ts - now())}後` : "已開始";
+const left = (ts) => ts > now() ? `剩 ${span(ts - now())}` : "已結束";
+const ended = (d) => !!d.ends_at && d.ends_at <= now();
 
 const STORE = { steam: "Steam", epic: "Epic" };
 const KIND = { game: "遊戲", dlc: "DLC", bundle: "組合包", software: "軟體", demo: "試玩版", other: "其他" };
@@ -122,9 +122,10 @@ function applyTheme() {
 }
 media.addEventListener("change", applyTheme);
 async function saveUi(patch) {
+  const old = S.ui;
   S.ui = { ...S.ui, ...patch };
   applyTheme();
-  await call("save_ui", patch);
+  try { await call("save_ui", patch); } catch (e) { S.ui = old; applyTheme(); throw e; }
 }
 
 // ------------------------------------------------------------------ navigation
@@ -203,12 +204,15 @@ function dealCard(d) {
 
 function heroCard(d, main) {
   const title = d.extra?.mystery ? "神秘遊戲（還沒公布）" : d.title;
+  const over = ended(d);
   const badge = d.owned ? h("span", { class: "badge owned" }, "✓ 已在收藏庫")
-    : d.upcoming ? h("span", { class: "badge soon" }, `${later(d.starts_at)}開始免費`)
+    : over ? h("span", { class: "badge soon" }, "已結束")
+    : d.upcoming ? h("span", { class: "badge soon" }, d.starts_at > now() ? `${later(d.starts_at)}開始免費` : "已開始")
     : h("span", { class: "badge free" }, "限時免費");
-  const when = d.upcoming ? `${fmtTime(d.starts_at)} 開始`
+  const when = over ? `${fmtTime(d.ends_at)} 已結束`
+    : d.upcoming ? `${fmtTime(d.starts_at)} 開始`
     : d.ends_at ? `免費到 ${fmtTime(d.ends_at)}（${left(d.ends_at)}）` : "現在免費";
-  const act = d.owned || d.upcoming ? null
+  const act = d.owned || d.upcoming || over ? null
     : canClaim(d) && S.steam?.logged_in ? ["一鍵領取", (b) => claimNow(d, b)]
     : [d.store === "epic" ? "去 Epic 領取" : "去商店領取", () => call("open_url", d.url)];
   return h("div", { class: `hero-card ${main ? "main" : ""}`, tabindex: 0, "data-click": "", onclick: () => openDeal(d),
@@ -265,6 +269,11 @@ VIEWS.deals = () => {
   const search = h("input", { type: "search", placeholder: "搜尋遊戲或標籤", value: f.q });
   search.addEventListener("input", debounce(() => { f.q = search.value; fillGrid(); }, 200));
   const grid = h("div", { class: "grid", id: "deal-grid" });
+  const rulesPill = h("button", { class: `pill ${f.matched ? "on" : ""}`, "aria-pressed": String(f.matched), onclick: () => {
+    f.matched = !f.matched;
+    rulesPill.classList.toggle("on", f.matched); rulesPill.setAttribute("aria-pressed", String(f.matched));
+    fillGrid();
+  } }, "★ 符合我的規則");
   const out = h("div", {},
     heroSection(frees),
     h("div", { class: "section-title" }, "特價中", h("small", { id: "deal-count" }), h("span", { class: "grow" }),
@@ -275,15 +284,25 @@ VIEWS.deals = () => {
       h("div", { class: "search" }, icon("search"), search),
       pills(f.store, [["all", "全部"], ["steam", "Steam"], ["epic", "Epic"]], (v) => { f.store = v; fillGrid(); }),
       pills(f.min, [[0, "所有折扣"], [50, "-50% 以上"], [75, "-75% 以上"], [90, "-90% 以上"]], (v) => { f.min = +v; fillGrid(); }),
-      pills(f.matched ? 1 : 0, [[1, "★ 符合我的規則"]], () => {}),
+      h("div", { class: "pills" }, rulesPill),
       S.steam?.logged_in ? h("label", { class: "check" }, h("input", { type: "checkbox", checked: f.hideOwned, onchange: (e) => { f.hideOwned = e.target.checked; fillGrid(); } }), "隱藏已擁有") : null),
     grid);
-  // the rules pill toggles on each click
-  const rp = out.querySelectorAll(".filters .pills")[2];
-  rp.firstChild.onclick = () => { f.matched = !f.matched; rp.firstChild.classList.toggle("on", f.matched); fillGrid(); };
   fillGrid(grid, out);
   return out;
 };
+
+// Re-draw the deals page after new data arrives without losing what the user is
+// typing in the search box or how many cards they have scrolled to.
+function rerenderDeals() {
+  const q = $(".search input");
+  const keep = q && document.activeElement === q ? [q.selectionStart, q.selectionEnd] : null;
+  if (q) S.f.q = q.value;
+  S.keepShown = S.shown;
+  rerender();
+  S.keepShown = 0;
+  const nq = $(".search input");
+  if (keep && nq) { nq.focus({ preventScroll: true }); try { nq.setSelectionRange(keep[0], keep[1]); } catch {} }
+}
 
 const PAGE = 120;
 let moreObserver = null;
@@ -291,7 +310,7 @@ function fillGrid(grid, root, more = false) {
   grid = grid || $("#deal-grid");
   if (!grid) return;
   const list = filteredDeals();
-  S.shown = more ? S.shown + PAGE : PAGE;
+  S.shown = more ? S.shown + PAGE : Math.max(PAGE, S.keepShown || 0);
   moreObserver?.disconnect();
   const cards = list.slice(0, S.shown).map(dealCard);
   if (list.length > S.shown) {
@@ -342,11 +361,12 @@ async function openDeal(d) {
       h("div", { class: "price-row" },
         h("span", { class: `price ${d.price_final === 0 ? "free" : ""}` }, d.price_text),
         d.price_original ? h("span", { class: "orig" }, d.original_text) : null,
-        d.discount_pct && d.price_final !== 0 ? h("span", { class: "pct", style: { marginLeft: 0 } }, `-${d.discount_pct}%`) : null),
+        d.discount_pct && d.price_final !== 0 ? h("span", { class: "pct", style: { marginLeft: 0 } }, `-${d.discount_pct}%`) : null,
+        ended(d) ? h("span", { class: "muted" }, "已結束") : null),
       claimBox(d),
       h("div", { class: "btns" },
-        h("button", { class: `btn ${canClaim(d) ? "" : "primary"}`, onclick: () => call("open_url", d.url) }, icon("ext"),
-          free && !d.upcoming && d.store === "epic" ? "去 Epic 領取" : "打開商店頁面")),
+        h("button", { class: `btn ${canClaim(d) || ended(d) ? "" : "primary"}`, onclick: () => call("open_url", d.url) }, icon("ext"),
+          free && !d.upcoming && !ended(d) && d.store === "epic" ? "去 Epic 領取" : "打開商店頁面")),
       h("div", { class: "quiet-links" },
         h("button", { class: "linkish muted", onclick: async () => { await navigator.clipboard.writeText(d.url); toast("已複製連結"); } }, "複製連結"),
         h("span", { class: "faint" }, "·"),
@@ -481,10 +501,6 @@ function priceChart(hist, currency) {
       srcs.has("itad") ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); call("open_url", "https://isthereanydeal.com/"); } }, " 前往 IsThereAnyDeal") : null));
 }
 
-function esc(v) {
-  return String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-}
-
 // ------------------------------------------------------------------ dialogs
 // One dialog at a time. Closing by ✕, Esc or clicking outside goes through tryClose():
 // editors pass opts.dirty so unsaved changes are never thrown away silently.
@@ -523,6 +539,19 @@ function tryClose() {
     h("button", { class: "btn danger", onclick: () => d.close() }, "放棄變更"));
   $(".btn", d.foot)?.focus();
 }
+// Ask "are you sure?" in the open dialog's footer, so 取消 keeps the dialog as it was.
+function askInDialog(question, okLabel, onYes) {
+  const d = dialog;
+  if (!d) return;
+  const back = () => { d.foot.replaceChildren(...d.buttons.filter(Boolean)); };
+  const yes = h("button", { class: "btn danger-solid", onclick: async () => {
+    yes.disabled = true;
+    try { await onYes(); } catch { if (dialog === d) back(); }
+  } }, okLabel);
+  d.foot.replaceChildren(h("span", { class: "ask" }, question),
+    h("button", { class: "btn", onclick: () => { back(); $(".btn", d.foot)?.focus(); } }, "取消"), yes);
+  $(".btn", d.foot)?.focus();
+}
 // close by clicking outside, but not when a text selection drag ends outside
 $("#modal-backdrop").addEventListener("mousedown", (e) => { e.currentTarget.dataset.down = e.target.id === "modal-backdrop" ? "1" : ""; });
 $("#modal-backdrop").addEventListener("mouseup", (e) => {
@@ -531,6 +560,18 @@ $("#modal-backdrop").addEventListener("mouseup", (e) => {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (dialog) tryClose(); else if (!$("#drawer").hidden) closeDrawer();
+    return;
+  }
+  // keep Tab inside an open dialog
+  if (e.key === "Tab" && dialog) {
+    const m = $("#modal");
+    const list = $$("button, a[href], input, select, textarea, summary, [tabindex]:not([tabindex='-1'])", m)
+      .filter((el) => !el.disabled && el.offsetParent !== null);
+    if (!list.length) return;
+    const first = list[0], last = list[list.length - 1], cur = document.activeElement;
+    if (!m.contains(cur)) { e.preventDefault(); first.focus(); }
+    else if (e.shiftKey && cur === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && cur === last) { e.preventDefault(); first.focus(); }
     return;
   }
   // Enter / Space on a clickable card behaves like a click
@@ -553,7 +594,12 @@ function confirmBox(title, text = "", okLabel = "確定", danger = false) {
 
 const field = (label, input, help) => h("label", { class: "field" }, h("span", {}, label), input, help ? h("div", { class: "help" }, help) : null);
 function switchEl(checked, onchange, label = "開啟／關閉") {
-  const inp = h("input", { type: "checkbox", role: "switch", "aria-label": label, checked: !!checked, onchange: onchange ? (e) => onchange(e.target.checked) : null });
+  // if saving fails, flip the switch back (call() has already shown the error)
+  const changed = (e) => {
+    const was = !e.target.checked;
+    Promise.resolve().then(() => onchange(e.target.checked)).catch(() => { inp.checked = was; });
+  };
+  const inp = h("input", { type: "checkbox", role: "switch", "aria-label": label, checked: !!checked, onchange: onchange ? changed : null });
   const el = h("label", { class: "switch", title: label }, inp, h("span"));
   el.input = inp;
   return el;
@@ -723,18 +769,22 @@ function simpleEditor(values, onChange) {
       if (raw === "") return null;
       return { field: s.field, op: s.op, value: s.text_value ? raw : +raw };
     };
+    // turned on but nothing filled in: saving it would quietly drop the condition
+    row.empty = () => active && !s.cond && !row.read();
+    row.focusInput = () => { const f = input && (input.tagName === "INPUT" ? input : $("input", input)); f?.focus(); };
     return row;
   });
   function sync() {
     const on = rows.filter((r) => r.on());
     list.replaceChildren(...(on.length ? on
-      : [h("div", { class: "sc-empty" }, "還沒有條件：所有特價都會通知你。從下面加一個條件吧。")]));
+      : [h("div", { class: "sc-empty" }, "還沒有條件，從下面加一個吧。")]));
     const off = rows.filter((r) => !r.on());
     addBar.replaceChildren(off.length ? h("span", { class: "help" }, "加條件") : null,
       ...off.map((r) => h("button", { type: "button", class: "chip add", onclick: () => r.add() }, "＋ ", r.s.text.replace(/（.*）/, ""))));
   }
   sync();
-  return { el: h("div", { class: "conds-box" }, list, addBar), read: () => rows.map((r) => r.read()).filter(Boolean) };
+  return { el: h("div", { class: "conds-box" }, list, addBar), read: () => rows.map((r) => r.read()).filter(Boolean),
+    firstEmpty: () => rows.find((r) => r.empty()) || null };
 }
 
 // Starting points for a new rule.
@@ -832,6 +882,8 @@ function editRule(index, tpl) {
   if (!limitOpts.some(([v]) => v === limit)) limitOpts.push([limit, `${limit} 款`]);
   const limitSel = select(limit, limitOpts, (v) => { limit = +v; preview(); });
   const prev = h("div", { class: "preview" }, "計算中…");
+  const err = h("div", { class: "form-err", role: "alert", hidden: true });
+  const showErr = (text) => { err.textContent = text; err.hidden = false; err.scrollIntoView({ block: "nearest" }); };
 
   function read() {
     const r = { ...orig, name: name.value.trim(), enabled: orig.enabled !== false };
@@ -849,6 +901,7 @@ function editRule(index, tpl) {
     return r;
   }
   async function preview() {
+    err.hidden = true;
     try {
       const res = await window.pywebview.api.preview_rule(read());
       if (res.error) { prev.replaceChildren(h("span", { class: "err" }, res.error)); return; }
@@ -863,7 +916,7 @@ function editRule(index, tpl) {
     field("名稱", name),
     simple ? h("div", { class: "field" },
       h("span", {}, "什麼樣的特價要通知你？", h("small", { class: "help", style: { marginLeft: "8px" } }, "全部條件都符合才通知")),
-      simple.el,
+      simple.el, err,
       h("div", { class: "sc-stores" }, h("span", { class: "help" }, "只看這些商店"), stores, h("span", { class: "help" }, "都不選＝全部")))
     : h("div", { class: "note" }, h("b", {}, "這條規則是在設定檔裡寫的進階條件"), h("div", { class: "help", style: { margin: "4px 0 8px" } }, ruleSummary(orig)),
       h("button", { class: "btn small", onclick: () => { close(); editRawConfig(); } }, "在設定檔中修改")),
@@ -877,14 +930,18 @@ function editRule(index, tpl) {
         field("用哪些方式通知", notify, "都不選就用「通知方式」頁面裡標為預設的。"))),
   ];
   const close = openModal(isNew ? "新增規則" : "編輯規則", body, [
-    isNew ? null : h("button", { class: "btn danger left", onclick: async () => {
-      if (!(await confirmBox(`刪除規則「${orig.name}」？`, "", "刪除", true))) return;
-      const c = clone(raw); c.rules.splice(index, 1); await saveConfig(c, "已刪除"); await reloadDeals();
-    } }, "刪除"),
+    isNew ? null : h("button", { class: "btn danger left", onclick: () => askInDialog(`確定要刪除「${orig.name}」嗎？`, "刪除", async () => {
+      const c = clone(raw); c.rules.splice(index, 1); await saveConfig(c, "已刪除"); close(); await reloadDeals();
+    }) }, "刪除"),
     h("button", { class: "btn", onclick: () => close() }, "取消"),
     h("button", { class: "btn primary", onclick: async () => {
       const r = read();
       if (!r.name) { toast("請輸入名稱", "error"); name.focus(); return; }
+      if (simple) {
+        const empty = simple.firstEmpty();
+        if (empty) { showErr(`「${empty.s.text.replace(/（.*）/, "")}」還沒填`); empty.focusInput(); return; }
+        if (!r.conditions?.length) { showErr("至少要有一個條件"); return; }
+      }
       const c = clone(raw); c.rules = c.rules || [];
       if (c.rules.some((x, i) => x.name === r.name && i !== index)) { toast("已經有同名的規則", "error"); return; }
       isNew ? c.rules.push(r) : (c.rules[index] = r);
@@ -1004,11 +1061,10 @@ function entityEditor(kind, name) {
     return cfg;
   };
   const buttons = [];
-  if (!isNew) buttons.push(h("button", { class: "btn danger left", onclick: async () => {
-    if (!(await confirmBox(`刪除「${name}」？`, kind === "sources" ? "用到它的規則會改成看全部來源。" : "用到它的規則會改用預設通知方式。", "刪除", true))) return;
+  if (!isNew) buttons.push(h("button", { class: "btn danger left", onclick: () => askInDialog(`確定要刪除「${name}」嗎？`, "刪除", async () => {
     const c = clone(raw); delete c[kind][name]; renameRefs(c, kind, name, null);
-    await saveConfig(c, "已刪除"); rerender();
-  } }, "刪除"));
+    await saveConfig(c, "已刪除"); close(); rerender();
+  }) }, "刪除"));
   if (kind === "notifiers") buttons.push(h("button", { class: `btn ${isNew ? "left" : ""}`, onclick: async () => {
     try { await call("test_notifier", nameI.value.trim() || "test", read()); toast("已送出測試通知"); } catch {}
   } }, "傳送測試"));
@@ -1073,7 +1129,7 @@ VIEWS.sources = () => {
   const countOpts = [200, 500, 1000, 2000].map((n) => [n, `抓 ${n.toLocaleString()} 款`]);
   if (!countOpts.some(([n]) => n === count)) countOpts.push([count, `抓 ${count.toLocaleString()} 款`]);
   const extraCtl = (s) => s.name === "Steam 特價" && s.enabled !== false
-    ? stopClick(select(count, countOpts, async (v) => { await saveSetting("steam_specials_count", +v, "已儲存，下次檢查會用新的數量"); rerender(); }))
+    ? stopClick(select(count, countOpts, (v) => saveSetting("steam_specials_count", +v, "已儲存，下次檢查會用新的數量").finally(rerender).catch(() => {})))
     : null;
   const card = (s) => {
     const on = s.enabled !== false;
@@ -1111,11 +1167,12 @@ VIEWS.sources = () => {
     extra.length ? [h("div", { class: "stack-title", style: { margin: "32px 0 12px" } }, "其他來源（寫在設定檔裡）"), h("div", { class: "tiles" }, extra.map(card))] : null,
     h("div", { class: "stack" }, h("div", { class: "stack-title" }, "檢查方式"),
       settingCard("多久檢查一次", "限時免費會自動檢查得比較勤，不用另外設定",
-        select(minutes, hourOpts, (v) => saveSetting("interval_minutes", +v)), "clock"),
+        select(minutes, hourOpts, (v) => saveSetting("interval_minutes", +v).catch(() => rerender())), "clock"),
       settingCard("商店地區", "價格、幣別和遊戲名稱的語言會跟著地區",
         select(region, regionOpts, async (v) => {
           const c = clone(raw); c.settings = { ...(c.settings || {}), region: v, history_cc: v };
-          await saveConfig(c, "已儲存，下次檢查會用新的地區"); rerender();
+          try { await saveConfig(c, "已儲存，下次檢查會用新的地區"); } catch {}
+          rerender();
         }), "globe")));
 };
 
@@ -1145,14 +1202,18 @@ VIEWS.notifiers = () => {
 // ------------------------------------------------------------------ activity
 VIEWS.activity = () => {
   const box = h("div", { class: "log" }, h("div", { class: "muted" }, "讀取中…"));
+  const item = (d) => {
+    const text = `${d.title}${d.discount_pct ? ` -${d.discount_pct}%` : ""}`;
+    return d.url ? h("button", { type: "button", class: "linkish", onclick: () => call("open_url", d.url).catch(() => {}) }, text)
+      : h("span", {}, text);
+  };
   (async () => {
-    const evs = await call("events", 300);
-    let lastDay = "";
+    let evs;
+    try { evs = await call("events", 300); } catch { box.replaceChildren(h("div", { class: "muted" }, "讀不到紀錄")); return; }
     box.replaceChildren(...(evs.length ? evs.map((e) => h("div", { class: `ev ${e.level === "error" ? "error" : ""}` },
       h("div", { class: "when", title: new Date(e.ts * 1000).toLocaleString() }, fmtTime(e.ts)),
       h("div", {}, h("div", { class: "msg" }, e.message),
-        Array.isArray(e.data) && e.data.length ? h("div", { class: "items" }, e.data.map((d) => h("a", { onclick: () => call("open_url", d.url) },
-          `${d.title}${d.discount_pct ? ` -${d.discount_pct}%` : ""}`))) : null)))
+        Array.isArray(e.data) && e.data.length ? h("div", { class: "items" }, e.data.map(item)) : null)))
       : [h("div", { class: "empty" }, h("b", {}, "還沒有紀錄"), "按右上角的「立即檢查」試試看。")]));
   })();
   return h("div", {},
@@ -1173,13 +1234,13 @@ VIEWS.settings = () => {
   const sysAccent = S.info.system_accent;
   const accentCtl = h("div", { class: "swatches" },
     sysAccent ? h("span", { class: `swatch ${ui.accent === "windows" ? "on" : ""}`, title: "跟隨 Windows", style: { background: sysAccent[document.documentElement.dataset.theme] },
-      onclick: () => { saveUi({ accent: "windows" }); rerender(); } }) : null,
-    ACCENTS.map((c, i) => h("span", { class: `swatch ${ui.accent === c || (!i && !/^#/.test(ui.accent || "") && !(ui.accent === "windows" && sysAccent)) ? "on" : ""}`, style: { background: c }, onclick: () => { saveUi({ accent: c }); rerender(); } })));
+      onclick: () => { saveUi({ accent: "windows" }).catch(() => rerender()); rerender(); } }) : null,
+    ACCENTS.map((c, i) => h("span", { class: `swatch ${ui.accent === c || (!i && !/^#/.test(ui.accent || "") && !(ui.accent === "windows" && sysAccent)) ? "on" : ""}`, style: { background: c }, onclick: () => { saveUi({ accent: c }).catch(() => rerender()); rerender(); } })));
 
   const [qa, qb] = (st.quiet_hours || "").split("-");
   const qStart = h("input", { type: "time", value: qa || "23:00" }), qEnd = h("input", { type: "time", value: qb || "08:00" });
   const quietSw = switchEl(!!st.quiet_hours, (on) => saveSetting("quiet_hours", on ? `${qStart.value}-${qEnd.value}` : ""));
-  qStart.onchange = qEnd.onchange = () => { if (quietSw.input.checked) saveSetting("quiet_hours", `${qStart.value}-${qEnd.value}`); };
+  qStart.onchange = qEnd.onchange = () => { if (quietSw.input.checked) saveSetting("quiet_hours", `${qStart.value}-${qEnd.value}`).catch(() => {}); };
 
   // shown as plain words; saved as the regex the engine expects (a hand-written regex is shown as is)
   const rx = st.ignore_title_regex || "";
@@ -1190,14 +1251,19 @@ VIEWS.settings = () => {
       const v = e.target.value.trim();
       const out = !plain && v === rx ? rx
         : v.split(/[、,，|]+/).map((w) => w.trim()).filter(Boolean).map((w) => w.replace(/[\\^$.*+?()[\]{}]/g, "\\$&")).join("|");
-      saveSetting("ignore_title_regex", out, "已儲存");
+      saveSetting("ignore_title_regex", out, "已儲存").catch(() => {});
     } });
   const ignoreBox = h("div", { class: "ignore-list" }, h("span", { class: "muted" }, "讀取中…"));
   (async () => {
-    const list = await call("ignored_list");
+    let list;
+    try { list = await call("ignored_list"); } catch { ignoreBox.replaceChildren(h("span", { class: "muted" }, "讀不到清單")); return; }
     ignoreBox.replaceChildren(...(list.length ? list.map((x) => h("div", {}, h("span", { title: x.key }, x.title),
-      h("button", { class: "btn small plain", onclick: async () => {
-        await saveSetting("ignore", (st.ignore || []).filter((k) => k !== x.key), "已恢復"); await reloadDeals(); rerender();
+      h("button", { class: "btn small plain", onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        // read the list now, not when the page was drawn, so quick clicks don't undo each other
+        const current = S.config.settings?.ignore || [];
+        try { await saveSetting("ignore", current.filter((k) => k !== x.key), "已恢復"); } catch { rerender(); return; }
+        await reloadDeals(); rerender();
       } }, "恢復"))) : [h("span", { class: "muted" }, "沒有")]));
   })();
 
@@ -1206,9 +1272,9 @@ VIEWS.settings = () => {
     group("通知",
       row("勿擾時段", "這段時間不跳通知，結束後一起送出", h("div", { class: "inline" }, qStart, "到", qEnd, quietSw))),
     group("外觀",
-      row("主題", null, select(ui.theme || "system", [["system", "跟隨 Windows"], ["light", "淺色"], ["dark", "深色"]], (v) => saveUi({ theme: v }))),
+      row("主題", null, select(ui.theme || "system", [["system", "跟隨 Windows"], ["light", "淺色"], ["dark", "深色"]], (v) => saveUi({ theme: v }).catch(() => rerender()))),
       row("主色", null, accentCtl),
-      row("特價卡片", null, select(ui.card_size || "normal", [["compact", "小（不顯示圖片）"], ["normal", "中"], ["large", "大"]], (v) => saveUi({ card_size: v })))),
+      row("特價卡片", null, select(ui.card_size || "normal", [["compact", "小（不顯示圖片）"], ["normal", "中"], ["large", "大"]], (v) => saveUi({ card_size: v }).catch(() => rerender())))),
     group("程式",
       S.info.autostart_supported ? row("開機時自動執行", "登入 Windows 後在右下角系統匣執行，不會跳出視窗", switchEl(S.info.autostart, async (on) => {
         try { const r = await call("set_autostart", on); S.info.autostart = r.autostart; toast(r.autostart ? "已設定開機自動執行" : "已取消開機自動執行"); } catch { rerender(); }
@@ -1233,7 +1299,7 @@ VIEWS.settings = () => {
           switchEl(st.shared_history !== false, (on) => saveSetting("shared_history", on, on ? "已開啟" : "已關閉"))),
         itadRow(row),
         row("對同一個網站的請求間隔", "秒。太短可能被商店暫時封鎖", h("input", { type: "number", min: 0.5, step: 0.5, value: st.request_interval_seconds ?? 1.5, style: { width: "90px" },
-          onchange: (e) => saveSetting("request_interval_seconds", +e.target.value) })),
+          onchange: (e) => saveSetting("request_interval_seconds", +e.target.value).catch(() => rerender()) })),
         row("設定檔", "所有選項都在這個檔案裡，包含畫面上沒有的", h("button", { class: "btn", onclick: editRawConfig }, "編輯設定檔")))),
     h("div", { class: "about" }, `NekoRadar ${S.info.version}`,
       h("span", { class: "faint" }, "·"), h("span", {}, `由 ${S.info.author} 製作`),
@@ -1351,7 +1417,7 @@ async function refreshSteam() {
 }
 
 function canClaim(d) {
-  return d.store === "steam" && d.free_to_keep && !d.upcoming && d.price_final === 0 && !d.owned && d.extra?.steam_packageid;
+  return d.store === "steam" && d.free_to_keep && !d.upcoming && !ended(d) && d.price_final === 0 && !d.owned && d.extra?.steam_packageid;
 }
 
 async function claimNow(d, btn) {
@@ -1395,7 +1461,7 @@ function steamGroup(group, row, raw, saveSetting) {
 }
 
 function steamLogin() {
-  let alive = true, mode = "qr", gen = 0;
+  let alive = true, mode = "qr", gen = 0, pwFresh = false;
   const tabs = h("div", { class: "seg" });
   const pane = h("div", { class: "login-pane" });
   const status = h("div", { class: "muted", style: { fontSize: "13px", minHeight: "20px" } });
@@ -1405,6 +1471,9 @@ function steamLogin() {
     await refreshSteam(); await reloadDeals(); if (S.view === "settings") rerender();
   };
   const fail = (e) => {
+    // let the user try again: buttons back on, and the 用帳號密碼 tab can restart the form
+    $$("button", pane).forEach((b) => { b.disabled = false; });
+    pwFresh = false;
     status.replaceChildren(String(e.message || e), mode === "qr"
       ? h("button", { class: "btn small", style: { marginLeft: "10px" }, onclick: () => showQr() }, "重新產生 QR Code") : "");
     status.style.color = "var(--bad)";
@@ -1440,12 +1509,12 @@ function steamLogin() {
     } catch (e) { fail(e); }
   }
   function showPassword() {
-    mode = "password"; setTabs(); gen++;
+    mode = "password"; pwFresh = true; setTabs(); gen++;
     window.pywebview.api.steam_login_cancel();
     const user = h("input", { type: "text", placeholder: "Steam 帳號名稱（不是暱稱）", autocomplete: "username" });
     const pass = h("input", { type: "password", placeholder: "密碼", autocomplete: "current-password" });
     const go = h("button", { class: "btn primary", onclick: async () => {
-      go.disabled = true; say("登入中…");
+      go.disabled = true; pwFresh = false; say("登入中…");
       try {
         const r = await call("steam_login_password", user.value, pass.value);
         pass.value = "";
@@ -1479,7 +1548,7 @@ function steamLogin() {
   function setTabs() {
     tabs.replaceChildren(
       h("button", { class: mode === "qr" ? "on" : "", onclick: () => showQr() }, "用 Steam App 掃描"),
-      h("button", { class: mode === "password" ? "on" : "", onclick: () => mode !== "password" && showPassword() }, "用帳號密碼"));
+      h("button", { class: mode === "password" ? "on" : "", onclick: () => (mode !== "password" || !pwFresh) && showPassword() }, "用帳號密碼"));
   }
   const close = openModal("登入 Steam", [tabs, pane, status,
     h("div", { class: "help" }, "登入資料只存在這台電腦，並用 Windows 加密。NekoRadar 只會領免費遊戲，不會購買。")], [
@@ -1524,7 +1593,11 @@ async function refreshState() {
     }
   } catch {}
 }
-async function reloadDeals() { await loadDeals(); if (S.view === "deals" || S.view === "rules") rerender(); updateBadge(); }
+async function reloadDeals() {
+  await loadDeals();
+  if (S.view === "deals") rerenderDeals(); else if (S.view === "rules") rerender();
+  updateBadge();
+}
 async function reloadAll() {
   const c = await call("get_config"); S.config = c.config; S.ui = c.ui; applyTheme();
   await refreshState(); await loadDeals(); updateBadge(); rerender();
@@ -1550,7 +1623,10 @@ window.nd = {
       else if (Object.keys(data.fetched || {}).length) {
         toast(`檢查完成，找到 ${fetched} 款${sent ? `，送出 ${sent} 則通知` : ""}${data.held ? "。現在是勿擾時段，結束後再通知" : ""}`);
       }
-      refreshState(); reloadDeals();
+      (async () => {
+        await refreshState(); await reloadDeals();
+        if (S.view === "activity" || S.view === "sources") rerender();
+      })();
     }
   },
 };
@@ -1610,7 +1686,7 @@ async function boot() {
   setView("deals");
   setInterval(() => { if (!document.hidden) refreshState(); }, 30000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshState(); });
-  if (!S.ui.seen_intro) { showGuide("start"); saveUi({ seen_intro: true }); }
+  if (!S.ui.seen_intro) { showGuide("start"); saveUi({ seen_intro: true }).catch(() => {}); }
   setTimeout(() => checkUpdate(), 4000);
 }
 window.addEventListener("pywebviewready", boot);

@@ -13,6 +13,9 @@ class UninstallTest(unittest.TestCase):
         self.app, self.data = root / "NekoRadar", root / "appdata" / "NekoRadar"
         self.app.mkdir()
         (self.app / "NekoRadar.exe").touch()
+        (self.app / "_internal").mkdir()
+        (self.app / "_internal" / "python313.dll").touch()
+        (self.app / "README.md").touch()
         self.data.mkdir(parents=True)
         (self.data / "config.toml").touch()
         self.asked, self.deleted, self.closed = [], [], []
@@ -55,7 +58,17 @@ class UninstallTest(unittest.TestCase):
         (self.app / "NekoRadar.exe").unlink()
         self.assertEqual(self.run_with([u.YES]), 1)
         self.assertEqual((self.closed, self.deleted), ([], []))
-        self.assertIn("找不到 NekoRadar.exe", self.asked[0])
+        self.assertIn("找不到 NekoRadar", self.asked[0])
+
+    def test_only_our_files_are_deleted(self):
+        (self.app / "my notes.txt").write_text("keep me", encoding="utf-8")
+        self.run_with([u.YES, u.NO, u.YES])
+        self.assertEqual(sorted(p.name for p in self.app.iterdir()), ["my notes.txt"])
+
+    def test_refuses_personal_and_root_folders(self):
+        self.assertIn("根目錄", u.unsafe_folder(Path(self.app.anchor)))
+        self.assertIn("個人資料夾", u.unsafe_folder(Path.home()))
+        self.assertEqual(u.unsafe_folder(self.app), "")
 
     def test_no_data_folder_skips_the_question(self):
         import shutil

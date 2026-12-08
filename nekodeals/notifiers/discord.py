@@ -31,6 +31,7 @@ class DiscordWebhook(Notifier):
     schema = [
         {"key": "url", "label": "Webhook 網址", "type": "secret", "help": "在 Discord 伺服器設定裡建立 Webhook 後複製的網址", "guide": "discord"},
         {"key": "show_image", "label": "顯示遊戲圖片", "type": "bool"},
+        {"key": "buttons", "label": "附上按鈕", "type": "bool", "help": "每款遊戲下面有「前往商店」和「價格紀錄」按鈕"},
         {"key": "username", "label": "顯示名稱", "type": "text", "advanced": True},
         {"key": "avatar_url", "label": "頭像圖片網址", "type": "text", "advanced": True},
         {"key": "mention", "label": "要提及的人", "type": "text", "advanced": True, "help": "例如 <@使用者ID> 或 <@&身分組ID>"},
@@ -38,16 +39,17 @@ class DiscordWebhook(Notifier):
         {"key": "template", "label": "內容格式", "type": "textarea", "advanced": True, "help": "留空使用內建排版。可用 {title} 名稱、{off_text} 折扣或「免費」、{price_text} 價格、{original_text} 原價、{ends_hint} 結束時間、{url} 連結"},
     ]
     defaults = {"url": "", "username": "NekoDeals", "avatar_url": "", "mention": "",
-                "embed_title": "{title}  {off_text}", "show_image": True,
-                "template": "**{price_text}**  ~~{original_text}~~{ends_hint}\n{review_label} {tags_text}"}
+                "embed_title": "{title}", "show_image": True, "buttons": True, "template": ""}
 
     def send(self, rule, items, template=""):
         url = self.cfg["url"]
         if not url:
             raise ValueError(f"通知「{self.name}」沒有設定 url")
-        for i in range(0, len(items), 10):
+        # 5 games per message: Discord allows 5 rows of buttons, one row per game
+        for i in range(0, len(items), 5):
             embeds = []
-            for v in items[i:i + 10]:
+            chunk = items[i:i + 5]
+            for v in chunk:
                 embed = self.embed(rule, v, template)
                 embeds.append(embed)
             body = {"username": self.cfg["username"], "embeds": embeds,
@@ -57,8 +59,13 @@ class DiscordWebhook(Notifier):
             if i == 0:
                 head = f"**{rule}**" + (f" · {len(items)} 款" if len(items) > 1 else "")
                 body["content"] = (self.cfg["mention"] + " " + head).strip() if self.cfg["mention"] else head
+            rows = [r for r in (self.button_row(v, many=len(chunk) > 1) for v in chunk) if r] if self.cfg["buttons"] else []
+            target = url
+            if rows:
+                body["components"] = rows
+                target = url + ("&" if "?" in url else "?") + "with_components=true"  # link buttons on a plain webhook
             try:
-                self.http.post_json(url, body)
+                self.http.post_json(target, body)
             except Exception as e:
                 if i == 0:
                     raise
@@ -108,3 +115,19 @@ class DiscordWebhook(Notifier):
         if self.cfg["show_image"] and v.get("image"):
             embed["image"] = {"url": v["image"]}
         return embed
+
+    @staticmethod
+    def button_row(v: dict[str, Any], many: bool) -> dict[str, Any] | None:
+        """Link buttons for one game (Discord only allows http/https links)."""
+        buttons = []
+        url = v.get("url") or ""
+        if url.startswith(("https://", "http://")):
+            label = "領取" if v.get("price_final") == 0 and not v.get("upcoming") else "前往商店"
+            if many:
+                title = str(v.get("title") or "")
+                label = f"{label}：{title[:40]}{'…' if len(title) > 40 else ''}"
+            buttons.append({"type": 2, "style": 5, "label": label[:80], "url": url[:512]})
+        appid = v.get("steam_appid")
+        if v.get("store") == "steam" and appid:
+            buttons.append({"type": 2, "style": 5, "label": "價格紀錄", "url": f"https://steamdb.info/app/{int(appid)}/"})
+        return {"type": 1, "components": buttons} if buttons else None

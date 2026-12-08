@@ -21,13 +21,32 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from nekoradar.net import Http  # noqa: E402
+from nekoradar.net import Http, HttpError  # noqa: E402
 from nekoradar.sources import Context  # noqa: E402
 from nekoradar.sources.steam import SteamApps, SteamSearch  # noqa: E402
 from nekoradar.store import Store  # noqa: E402
 
 log = logging.getLogger("collector")
 FORMAT = 1
+
+
+class PatientHttp(Http):
+    """GitHub runners share IP addresses, so Steam rate-limits them (HTTP 429) much
+    sooner than a home connection. Slow down and wait it out instead of failing."""
+
+    def __init__(self, waits=(60, 120, 180, 240, 300), sleep=time.sleep):
+        super().__init__(min_interval=3.0, retries=2)
+        self.waits, self.sleep = waits, sleep
+
+    def get_json(self, url, params=None, **kw):
+        for wait in (*self.waits, None):
+            try:
+                return super().get_json(url, params, **kw)
+            except HttpError as e:
+                if e.status != 429 or wait is None:
+                    raise
+                log.warning("Steam asked us to slow down; waiting %ds", wait)
+                self.sleep(wait)
 
 
 def load(path: Path) -> dict:
@@ -67,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
     index = load(index_path)
     now = int(time.time())
 
-    ctx = Context(Http(min_interval=1.0), Store(":memory:"), {})
+    ctx = Context(PatientHttp(), Store(":memory:"), {})
     cfg = {"cc": args.cc, "language": "english", "params": {"specials": 1},
            "pages": args.max_pages, "page_size": 100, "only_discounted": True}
     on_sale = SteamSearch("collector", cfg, ctx).fetch()

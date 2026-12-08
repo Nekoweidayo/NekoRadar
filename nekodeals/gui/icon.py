@@ -5,34 +5,21 @@ from pathlib import Path
 
 
 def make_icon(size: int = 256):
+    """Flat orange tile with a white price tag that has cat ears."""
     from PIL import Image, ImageDraw
 
     s = size * 4  # supersample, then shrink for smooth edges
-    grad = Image.new("RGBA", (s, s))
-    top, bottom = (124, 92, 255), (255, 92, 170)
-    px = grad.load()
-    for y in range(s):
-        for x in range(s):
-            t = (x + y) / (2 * s)
-            px[x, y] = tuple(int(a + (b - a) * t) for a, b in zip(top, bottom)) + (255,)
-    mask = Image.new("L", (s, s), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, s - 1, s - 1), radius=int(s * 0.23), fill=255)
     img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    img.paste(grad, (0, 0), mask)
-
     d = ImageDraw.Draw(img)
+    bg = (232, 108, 44, 255)
+    d.rounded_rectangle((0, 0, s - 1, s - 1), radius=int(s * 0.22), fill=bg)
     w = (255, 255, 255, 255)
-    # price tag body with cat ears
-    body = (s * 0.20, s * 0.30, s * 0.80, s * 0.80)
-    d.rounded_rectangle(body, radius=int(s * 0.12), fill=w)
-    d.polygon([(s * 0.24, s * 0.40), (s * 0.30, s * 0.16), (s * 0.46, s * 0.32)], fill=w)
-    d.polygon([(s * 0.76, s * 0.40), (s * 0.70, s * 0.16), (s * 0.54, s * 0.32)], fill=w)
-    # percent sign in the accent colour
-    ink = (124, 92, 255, 255)
-    r = s * 0.065
-    for cx, cy in ((s * 0.38, s * 0.47), (s * 0.62, s * 0.67)):
-        d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=ink, width=int(s * 0.035))
-    d.line((s * 0.64, s * 0.42, s * 0.36, s * 0.72), fill=ink, width=int(s * 0.045))
+    d.rounded_rectangle((s * 0.20, s * 0.34, s * 0.80, s * 0.80), radius=int(s * 0.10), fill=w)
+    d.polygon([(s * 0.22, s * 0.46), (s * 0.27, s * 0.17), (s * 0.47, s * 0.35)], fill=w)
+    d.polygon([(s * 0.78, s * 0.46), (s * 0.73, s * 0.17), (s * 0.53, s * 0.35)], fill=w)
+    r = s * 0.055  # eyes
+    for cx in (s * 0.39, s * 0.61):
+        d.ellipse((cx - r, s * 0.55 - r, cx + r, s * 0.55 + r), fill=bg)
     return img.resize((size, size), Image.LANCZOS)
 
 

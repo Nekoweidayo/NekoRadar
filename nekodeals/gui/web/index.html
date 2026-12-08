@@ -8,25 +8,22 @@
 </head>
 <body>
 <div id="app">
-  <nav id="rail">
-    <div class="brand">
-      <img src="icon.ico" alt="">
-      <span>NekoDeals</span>
-    </div>
-    <a class="nav" data-view="deals"><i data-icon="tag"></i><span>特價總覽</span></a>
-    <a class="nav" data-view="rules"><i data-icon="target"></i><span>規則</span></a>
-    <a class="nav" data-view="sources"><i data-icon="radar"></i><span>來源</span></a>
-    <a class="nav" data-view="notifiers"><i data-icon="bell"></i><span>通知</span></a>
-    <a class="nav" data-view="activity"><i data-icon="clock"></i><span>活動紀錄</span></a>
+  <nav id="side">
+    <div class="brand"><img src="icon.ico" alt=""><span>NekoDeals</span></div>
+    <a class="nav" data-view="deals"><i data-icon="tag"></i><span>特價</span></a>
+    <a class="nav" data-view="rules"><i data-icon="filter"></i><span>提醒規則</span></a>
+    <a class="nav" data-view="sources"><i data-icon="globe"></i><span>資料來源</span></a>
+    <a class="nav" data-view="notifiers"><i data-icon="bell"></i><span>通知方式</span></a>
+    <a class="nav" data-view="activity"><i data-icon="list"></i><span>紀錄</span></a>
     <div class="spacer"></div>
     <a class="nav" data-view="settings"><i data-icon="gear"></i><span>設定</span></a>
   </nav>
   <main>
-    <header id="topbar">
-      <h1 id="view-title">特價總覽</h1>
+    <header id="top">
+      <h1 id="view-title"></h1>
       <div class="grow"></div>
-      <div id="scan-status" class="muted"></div>
-      <button id="scan-btn" class="btn accent"><span class="spin"></span><span class="label">立即掃描</span></button>
+      <span id="scan-status" class="muted"></span>
+      <button id="scan-btn" class="btn primary"><span class="spin"></span><span class="label">立即檢查</span></button>
     </header>
     <div id="banner" hidden></div>
     <section id="view"></section>

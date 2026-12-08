@@ -45,8 +45,8 @@ class EpicPromotions(Source):
     schema = [
         {"key": "country", "label": "國家", "type": "text", "help": "例如 TW、HK、US"},
         {"key": "locale", "label": "語系", "type": "text", "help": "例如 zh-Hant、en-US"},
-        {"key": "include_upcoming", "label": "包含即將開始的優惠", "type": "bool"},
-        {"key": "interval_minutes", "label": "掃描間隔（分鐘）", "type": "number", "help": "留空則用全域設定"},
+        {"key": "include_upcoming", "label": "也抓下週的免費遊戲預告", "type": "bool"},
+        {"key": "interval_minutes", "label": "檢查間隔（分鐘）", "type": "number", "help": "留空＝用「設定」裡的預設值"},
     ]
 
     def fetch(self) -> list[Deal]:

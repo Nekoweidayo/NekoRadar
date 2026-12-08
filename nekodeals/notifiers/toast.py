@@ -11,8 +11,48 @@ import os
 import subprocess
 import sys
 
+from .. import paths
 from ..registry import notifier
 from . import Notifier
+
+APP_ID = "NekoDeals.App"
+POWERSHELL_ID = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
+_registered: str | None = None
+
+
+def _icon_png() -> Path | None:
+    shipped = paths.CODE_ROOT / "nekodeals" / "gui" / "web" / "icon.png"
+    if shipped.exists():
+        return shipped
+    out = paths.home() / "data" / "icon.png"
+    if out.exists():
+        return out
+    try:
+        from ..gui.icon import make_icon
+        out.parent.mkdir(parents=True, exist_ok=True)
+        make_icon(128).save(out)
+        return out
+    except Exception:  # Pillow missing (stdlib-only CLI): no icon
+        return None
+
+
+def app_id() -> str:
+    """Register NekoDeals as a toast sender so notifications say "NekoDeals"
+    with our icon instead of "Windows PowerShell". Falls back to PowerShell's id."""
+    global _registered
+    if _registered:
+        return _registered
+    try:
+        import winreg
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rf"Software\Classes\AppUserModelId\{APP_ID}") as k:
+            winreg.SetValueEx(k, "DisplayName", 0, winreg.REG_SZ, "NekoDeals")
+            icon = _icon_png()
+            if icon:
+                winreg.SetValueEx(k, "IconUri", 0, winreg.REG_SZ, str(icon))
+        _registered = APP_ID
+    except (OSError, ImportError):
+        _registered = POWERSHELL_ID
+    return _registered
 
 PS_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
@@ -20,7 +60,7 @@ $ErrorActionPreference = 'Stop'
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
 $json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:NEKODEALS_TOAST))
 $items = ConvertFrom-Json $json
-$appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+$appId = $env:NEKODEALS_AUMID
 $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId)
 foreach ($t in $items) {
   $e = { param($s) [Security.SecurityElement]::Escape([string]$s) }
@@ -40,14 +80,14 @@ foreach ($t in $items) {
 class WindowsToast(Notifier):
     label = "Windows 通知"
     schema = [
-        {"key": "max_each", "label": "最多幾則個別通知", "type": "number", "help": "超過就合併成一則摘要"},
+        {"key": "max_each", "label": "一次最多跳幾則通知", "type": "number", "help": "超過就合併成一則，列出所有遊戲名稱"},
         {"key": "show_image", "label": "顯示圖片", "type": "bool"},
-        {"key": "toast_title", "label": "標題模板", "type": "text"},
-        {"key": "template", "label": "內容模板", "type": "textarea"},
+        {"key": "toast_title", "label": "標題格式", "type": "text"},
+        {"key": "template", "label": "內容格式", "type": "textarea", "help": "可用 {title} 名稱、{off_text} 折扣或「免費」、{price_text} 價格、{original_text} 原價、{ends_hint} 結束時間、{url} 連結"},
     ]
     """max_each: up to this many deals get their own toast; more become one summary."""
     defaults = {"max_each": 3, "show_image": True,
-                "toast_title": "{title}  -{discount_pct}%",
+                "toast_title": "{title}  {off_text}",
                 "template": "{price_text}（原價 {original_text}）{ends_hint}"}
 
     def build(self, rule, items, template=""):
@@ -64,7 +104,7 @@ class WindowsToast(Notifier):
         if sys.platform != "win32":
             raise RuntimeError("windows_toast 只能在 Windows 使用")
         toasts = self.build(rule, items, template)
-        env = {**os.environ, "NEKODEALS_TOAST": base64.b64encode(
+        env = {**os.environ, "NEKODEALS_AUMID": app_id(), "NEKODEALS_TOAST": base64.b64encode(
             json.dumps(toasts, ensure_ascii=False).encode("utf-8")).decode("ascii")}
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",

@@ -5,7 +5,7 @@
 [settings]
 interval_minutes = 360              # 來源預設掃描間隔（各來源可覆寫）
 request_interval_seconds = 1.5      # 對同一網站的請求間隔，避免被限流
-default_notify = ["desktop", "console"]   # 規則沒寫 notify 時用這些
+default_notify = ["Windows 通知"]   # 規則沒寫 notify 時用這些
 quiet_hours = ""                    # 例如 "23:30-08:00"：期間不通知，結束後補送
 ignore = []                         # 永遠忽略的遊戲，例如 ["steam:570"]
 ignore_title_regex = ""             # 標題符合就忽略，例如 "(?i)soundtrack|artbook"
@@ -14,16 +14,16 @@ data_dir = "data"
 plugins_dir = "plugins"
 
 # ───────────────────────── 來源 ─────────────────────────
-# 同一個 type 可以設定很多個，名字自己取。
+# 同一個 type 可以設定很多個，名字自己取（中文名稱要加引號）。
 
-[sources.epic_free]
+[sources."Epic 免費遊戲"]
 type = "epic_promotions"            # Epic 每週免費 + 該頁的折扣
 country = "TW"
 locale = "zh-Hant"
 include_upcoming = true             # 也抓「下週免費」
 interval_minutes = 180
 
-[sources.steam_specials]
+[sources."Steam 特價"]
 type = "steam_search"               # 任何 Steam 商店搜尋
 cc = "tw"
 language = "tchinese"
@@ -33,7 +33,7 @@ pages = 4                           # 每頁 50 筆
 #   sort_by="Reviews_DESC" / supportedlang="tchinese" / os="win"
 params = { specials = 1, category1 = 998, sort_by = "Reviews_DESC" }
 
-[sources.steam_free]
+[sources."Steam 限時免費"]
 type = "steam_search"
 params = { specials = 1, maxprice = "free" }   # 原本付費、現在 100% off
 interval_minutes = 120
@@ -51,7 +51,7 @@ interval_minutes = 120
 # 模板可用 {欄位}，例如 {title} {discount_pct} {price_text} {original_text}
 # {ends_text} {review_pct} {review_label} {tags_text} {url} {rule} {store}
 
-[notifiers.desktop]
+[notifiers."Windows 通知"]
 type = "windows_toast"
 max_each = 3                        # 超過就合併成一則摘要
 
@@ -89,7 +89,7 @@ renotify = "better"                 # 「即將免費」開始時會再提醒一
 
 [[rules]]
 name = "好評大作大折扣"
-sources = ["steam_specials"]
+sources = ["Steam 特價"]
 conditions = [
   { field = "discount_pct", op = ">=", value = 60 },
   { field = "review_pct", op = ">=", value = 85 },

@@ -156,6 +156,22 @@ class StoreTest(unittest.TestCase):
         s.save_deals("src", [], now=4)
         self.assertEqual(s.active_deals(), [])
 
+    def test_removed_source_deals_are_hidden(self):
+        s = Store(":memory:")
+        s.save_deals("old", [Deal(store="steam", id="1", title="A", price_final=1)], now=1)
+        s.save_deals("new", [Deal(store="steam", id="2", title="B", price_final=1)], now=1)
+        self.assertEqual([d.title for d in s.active_deals(["new"])], ["B"])
+        self.assertEqual(len(s.active_deals()), 2)
+        self.assertEqual(s.titles(["steam:1", "steam:9"]), {"steam:1": "A"})
+
+    def test_rename_rule_keeps_notified(self):
+        s = Store(":memory:")
+        d = Deal(store="steam", id="1", title="x", price_final=100, discount_pct=50)
+        s.mark_notified("old", d, now=1)
+        s.rename_rule("old", "new")
+        self.assertFalse(s.should_notify("new", "better", 0, d, now=2))
+        self.assertTrue(s.should_notify("old", "better", 0, d, now=2))
+
 
 class TomlWriter(unittest.TestCase):
     def test_round_trip_example_config(self):

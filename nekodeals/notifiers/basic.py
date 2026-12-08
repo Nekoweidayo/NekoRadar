@@ -13,7 +13,7 @@ from . import Notifier
 @notifier("console")
 class Console(Notifier):
     label = "主控台"
-    schema = [{"key": "template", "label": "內容模板", "type": "textarea", "help": "可用 {title} {discount_pct} {price_text} {original_text} {ends_text} {url} 等欄位"}]
+    schema = [{"key": "template", "label": "內容格式", "type": "textarea", "help": "可用 {title} 名稱、{off_text} 折扣或「免費」、{price_text} 價格、{original_text} 原價、{ends_hint} 結束時間、{url} 連結"}]
 
     def send(self, rule, items, template=""):
         print(f"\n== {rule}：{len(items)} 筆 ==")
@@ -27,7 +27,7 @@ class File(Notifier):
     label = "寫入檔案"
     defaults = {"path": "data/notifications.log", "format": "text"}
     schema = [{"key": "path", "label": "檔案路徑", "type": "text"},
-              {"key": "format", "label": "格式", "type": "select", "options": ["text", "jsonl"]}, {"key": "template", "label": "內容模板", "type": "textarea", "help": "可用 {title} {discount_pct} {price_text} {original_text} {ends_text} {url} 等欄位"}]
+              {"key": "format", "label": "格式", "type": "select", "options": ["text", "jsonl"]}, {"key": "template", "label": "內容格式", "type": "textarea", "help": "可用 {title} 名稱、{off_text} 折扣或「免費」、{price_text} 價格、{original_text} 原價、{ends_hint} 結束時間、{url} 連結"}]
 
     def send(self, rule, items, template=""):
         path = Path(self.cfg["path"])
@@ -47,11 +47,11 @@ class File(Notifier):
 class Webhook(Notifier):
     """POST JSON {"rule", "deals": [...]} to any URL (Home Assistant, n8n, ntfy...).
     With `body_template`, POSTs that rendered text per deal instead."""
-    label = "Webhook（JSON）"
+    label = "Webhook（進階）"
     defaults = {"url": "", "headers": {}, "body_template": ""}
     schema = [{"key": "url", "label": "網址", "type": "secret"},
               {"key": "headers", "label": "HTTP 標頭", "type": "kv"},
-              {"key": "body_template", "label": "純文字內容模板", "type": "textarea",
+              {"key": "body_template", "label": "改送純文字", "type": "textarea",
                "help": "留空＝送 JSON；填了就每筆送一次這段文字（ntfy 等服務可用）"}]
 
     def send(self, rule, items, template=""):

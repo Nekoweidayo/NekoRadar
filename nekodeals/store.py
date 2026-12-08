@@ -80,9 +80,21 @@ class Store:
                 else "UPDATE deals SET active=0 WHERE source=?", (source, *keys))
 
     @locked
-    def active_deals(self) -> list[Deal]:
-        rows = self.db.execute("SELECT data FROM deals WHERE active=1").fetchall()
-        return [Deal.from_dict(json.loads(r["data"])) for r in rows]
+    def active_deals(self, sources: Iterable[str] | None = None) -> list[Deal]:
+        """Deals still on sale. With sources, only those found by these sources
+        (a removed or renamed source leaves its old rows behind)."""
+        rows = self.db.execute("SELECT source, data FROM deals WHERE active=1").fetchall()
+        keep = None if sources is None else set(sources)
+        return [Deal.from_dict(json.loads(r["data"])) for r in rows if keep is None or r["source"] in keep]
+
+    @locked
+    def titles(self, keys: Iterable[str]) -> dict[str, str]:
+        keys = list(keys)
+        if not keys:
+            return {}
+        rows = self.db.execute(f"SELECT key, data FROM deals WHERE key IN ({','.join('?' * len(keys))})",
+                               keys).fetchall()
+        return {r["key"]: json.loads(r["data"]).get("title", "") for r in rows}
 
     @locked
     def price_history(self, key: str) -> list[dict[str, Any]]:
@@ -131,6 +143,11 @@ class Store:
         return cur.rowcount
 
     # ------------------------------------------------------------ activity log
+    @locked
+    def rename_rule(self, old: str, new: str) -> None:
+        with self.db:
+            self.db.execute("UPDATE OR REPLACE notified SET rule=? WHERE rule=?", (new, old))
+
     @locked
     def log_event(self, level: str, kind: str, message: str, data: Any = None) -> None:
         with self.db:

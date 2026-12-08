@@ -21,6 +21,7 @@ from .api import UI_DEFAULTS, Api, backup, dump, validate_text
 log = logging.getLogger("nekodeals.gui")
 WEB = Path(__file__).resolve().parent / "web"
 TITLE = "NekoDeals"
+SHOW_EVENT = "Local\\NekoDeals.Show"   # a second launch sets this to bring the window back
 
 
 class Controller:
@@ -89,7 +90,7 @@ class Controller:
         return self.save_text(dump(raw))
 
     def save_ui(self, ui: dict[str, Any]) -> None:
-        self.ui = {**UI_DEFAULTS, **ui}
+        self.ui = {**UI_DEFAULTS, **self.ui, **ui}
         self.ui_path.write_text(json.dumps(self.ui, ensure_ascii=False, indent=1), encoding="utf-8")
         self.apply_titlebar()
 
@@ -126,6 +127,8 @@ class Controller:
         def progress(stage: str, info: dict) -> None:
             self.progress = f"正在掃描 {info['name']}…" if stage == "source" else ""
             self.push("scan_progress", {"text": self.progress})
+            if self.tray:
+                self.tray.title = "NekoDeals：正在檢查特價…"
 
         try:
             rep = app.scan(only=only, only_due=only_due, progress=progress)
@@ -157,6 +160,23 @@ class Controller:
             self.window.show()
             self.window.restore()
             self.apply_titlebar()
+            hwnd = _own_window()
+            if hwnd:
+                ctypes.windll.user32.SetForegroundWindow(hwnd)
+
+    def listen_for_show(self) -> None:
+        """Wait for a second NekoDeals launch to ask for the window."""
+        if sys.platform != "win32":
+            return
+        k32 = ctypes.windll.kernel32
+        k32.CreateEventW.restype = ctypes.c_void_p
+        k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        ev = k32.CreateEventW(None, False, False, SHOW_EVENT)
+        if not ev:
+            return
+        while not self.quitting:
+            if k32.WaitForSingleObject(ev, 1000) == 0:  # WAIT_OBJECT_0
+                self.show()
 
     def window_action(self, action: str) -> None:
         if action == "hide" and self.window:
@@ -172,6 +192,13 @@ class Controller:
                 self.tray.stop()
             return True
         threading.Thread(target=self.window.hide, daemon=True).start()
+        if not self.ui.get("tray_hint_shown"):
+            try:
+                self.tray.notify("NekoDeals 會在背景繼續檢查特價。點右下角的圖示打開視窗；要完全關閉請按右鍵 → 結束。",
+                                 "NekoDeals 還在執行")
+            except Exception:
+                pass
+            self.save_ui({"tray_hint_shown": True})
         return False
 
     def quit(self) -> None:
@@ -190,7 +217,7 @@ class Controller:
         if theme == "system":
             theme = "light" if _system_light() else "dark"
         try:
-            hwnd = ctypes.windll.user32.FindWindowW(None, TITLE)
+            hwnd = _own_window()
             if hwnd:
                 value = ctypes.c_int(1 if theme == "dark" else 0)
                 for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (new, old id)
@@ -203,7 +230,7 @@ class Controller:
     def update_tray_title(self) -> None:
         if self.tray and self.last_scan:
             n = sum(self.last_scan.get("sent", {}).values())
-            self.tray.title = f"NekoDeals — 上次掃描 {time.strftime('%H:%M')}" + (f"，新通知 {n} 筆" if n else "")
+            self.tray.title = f"NekoDeals：{time.strftime('%H:%M')} 檢查過" + (f"，有 {n} 則新通知" if n else "")
 
     def start_tray(self) -> None:
         try:
@@ -213,13 +240,41 @@ class Controller:
             log.warning("pystray 未安裝，沒有系統匣圖示")
             return
         menu = pystray.Menu(
-            pystray.MenuItem("開啟 NekoDeals", lambda: self.show(), default=True),
-            pystray.MenuItem("立即掃描", lambda: self.request_scan()),
+            pystray.MenuItem("打開 NekoDeals", lambda: self.show(), default=True),
+            pystray.MenuItem("立即檢查特價", lambda: self.request_scan()),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("結束", lambda: self.quit()),
         )
         self.tray = pystray.Icon("NekoDeals", make_icon(64), "NekoDeals", menu)
         self.tray.run_detached()
+
+
+def _own_window() -> int | None:
+    """Our main window. Looked up by process, not just by title: Windows 11 keeps
+    taskbar proxy windows with the same title in explorer.exe."""
+    if sys.platform != "win32":
+        return None
+    import ctypes.wintypes as wt
+    import os
+    u32 = ctypes.windll.user32
+    found: list[int] = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
+    def check(hwnd, _):
+        pid = wt.DWORD()
+        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == os.getpid():
+            buf = ctypes.create_unicode_buffer(64)
+            u32.GetWindowTextW(hwnd, buf, 64)
+            cls = ctypes.create_unicode_buffer(64)
+            u32.GetClassNameW(hwnd, cls, 64)
+            if buf.value == TITLE and cls.value.startswith("WindowsForms"):
+                found.append(hwnd)
+                return False
+        return True
+
+    u32.EnumWindows(check, 0)
+    return found[0] if found else None
 
 
 def _system_light() -> bool:
@@ -235,16 +290,22 @@ def _system_light() -> bool:
 def _single_instance() -> bool:
     if sys.platform != "win32":
         return True
-    ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\NekoDeals.SingleInstance")
-    if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
-        hwnd = ctypes.windll.user32.FindWindowW(None, TITLE)
-        if hwnd:
-            ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-            ctypes.windll.user32.SetForegroundWindow(hwnd)
-        else:
-            ctypes.windll.user32.MessageBoxW(None, "NekoDeals 已經在執行中（請看系統匣）。", TITLE, 0x40)
-        return False
-    return True
+    k32 = ctypes.windll.kernel32
+    k32.CreateMutexW.restype = ctypes.c_void_p
+    k32.OpenEventW.restype = ctypes.c_void_p
+    k32.SetEvent.argtypes = k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    _single_instance.mutex = k32.CreateMutexW(None, False, "Local\\NekoDeals.SingleInstance")
+    if k32.GetLastError() != 183:  # ERROR_ALREADY_EXISTS
+        return True
+    if "--minimized" in sys.argv:
+        return False  # autostart while already running: nothing to do
+    ev = k32.OpenEventW(0x0002, False, SHOW_EVENT)  # EVENT_MODIFY_STATE
+    if ev:
+        k32.SetEvent(ev)
+        k32.CloseHandle(ev)
+    else:
+        ctypes.windll.user32.MessageBoxW(None, "NekoDeals 已經在執行，請看右下角的系統匣圖示。", TITLE, 0x40)
+    return False
 
 
 def _setup_logging(home: Path) -> None:
@@ -283,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     ctl.window.events.shown += lambda: ctl.apply_titlebar()
     ctl.start_tray()
     threading.Thread(target=ctl.scheduler, name="scheduler", daemon=True).start()
+    threading.Thread(target=ctl.listen_for_show, name="show-signal", daemon=True).start()
     webview.start(gui="edgechromium", debug="--debug" in argv, private_mode=True,
                   icon=str(WEB / "icon.ico"))
     ctl.quitting = True

@@ -35,11 +35,12 @@ class SteamSource(Source):
     defaults = {"cc": "tw", "language": "tchinese", "review_scope": "all", "only_discounted": True}
     schema = [
         {"key": "cc", "label": "地區", "type": "text", "help": "Steam 國家代碼，例如 tw、hk、us、jp"},
-        {"key": "language", "label": "語言", "type": "select", "options": ["tchinese", "schinese", "english", "japanese", "koreana"]},
-        {"key": "review_scope", "label": "評價範圍", "type": "select", "options": ["all", "language"],
-         "help": "all＝全部語言的評價；language＝只算上面語言的評價"},
-        {"key": "only_discounted", "label": "只保留有折扣的", "type": "bool"},
-        {"key": "interval_minutes", "label": "掃描間隔（分鐘）", "type": "number", "help": "留空則用全域設定"},
+        {"key": "language", "label": "語言", "type": "select", "options": [
+            ["tchinese", "繁體中文"], ["schinese", "簡體中文"], ["english", "英文"], ["japanese", "日文"], ["koreana", "韓文"]]},
+        {"key": "review_scope", "label": "好評率怎麼算", "type": "select",
+         "options": [["all", "所有語言的評價"], ["language", "只算上面這個語言的評價"]]},
+        {"key": "only_discounted", "label": "只保留有打折的", "type": "bool"},
+        {"key": "interval_minutes", "label": "檢查間隔（分鐘）", "type": "number", "help": "留空＝用「設定」裡的預設值"},
     ]
 
     def app_ids(self) -> list[int]:
@@ -172,13 +173,12 @@ class SteamSearch(SteamSource):
     everything the store search page can filter (specials, maxprice, tags,
     category1, os, supportedlang, term, sort_by...) works here."""
     label = "Steam 商店搜尋"
-    description = "任何 Steam 商店搜尋條件：特價、免費、標籤、排序…"
+    description = "用 Steam 商店的搜尋條件找特價，例如特價中、免費、指定標籤。"
     defaults = {**SteamSource.defaults, "params": {"specials": 1}, "pages": 2, "page_size": 50}
     schema = [
-        {"key": "params", "label": "搜尋參數", "type": "kv",
-         "help": "直接送給 Steam 搜尋。常用：specials=1 特價、maxprice=free 免費、category1=998 只要遊戲、"
-                 "tags=標籤ID、sort_by=Reviews_DESC、term=關鍵字"},
-        {"key": "pages", "label": "頁數（每頁 50 筆）", "type": "number"},
+        {"key": "params", "label": "搜尋條件", "type": "kv",
+         "help": "會直接送給 Steam 商店搜尋。用上面的「常用」按鈕最簡單；進階用法：tags=標籤ID、term=關鍵字、maxprice=最高價格。"},
+        {"key": "pages", "label": "抓幾頁（每頁 50 款）", "type": "number"},
     ] + SteamSource.schema
 
     def app_ids(self) -> list[int]:

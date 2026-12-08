@@ -6,7 +6,7 @@ import string
 from pathlib import Path
 from typing import Any
 
-DEFAULT_TEMPLATE = "【{store}】{title}  -{discount_pct}%  {price_text}（原價 {original_text}）{ends_hint}\n{url}"
+DEFAULT_TEMPLATE = "【{store}】{title}  {off_text}  {price_text}（原價 {original_text}）{ends_hint}\n{url}"
 
 
 class _Blank(dict):
@@ -32,6 +32,9 @@ def render(template: str, values: dict[str, Any]) -> str:
         v["ends_hint"] = f"  截止 {values['ends_text']}" if values.get("ends_text") else ""
         if values.get("upcoming"):
             v["ends_hint"] = f"  {values.get('starts_text', '')} 開始"
+    if "off_text" not in v:  # "-75%", or "免費" / "即將免費" for giveaways
+        free = values.get("price_final") == 0
+        v["off_text"] = ("即將免費" if values.get("upcoming") else "免費") if free else f"-{values.get('discount_pct', 0)}%"
     v["rule"] = values.get("rule", "")
     try:
         return _FMT.vformat(template, (), v)

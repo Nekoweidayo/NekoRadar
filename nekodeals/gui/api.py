@@ -25,22 +25,23 @@ from ..rules import OPS, Rule, RuleError, sort_values
 
 log = logging.getLogger("nekodeals.gui")
 
-UI_DEFAULTS = {"theme": "system", "accent": "#7c5cff", "close_to_tray": True, "start_minimized": False,
+UI_DEFAULTS = {"theme": "system", "accent": "system", "close_to_tray": True, "start_minimized": False,
                "card_size": "normal"}
 
 FIELD_LABELS = {
-    "title": "標題", "store": "商店", "kind": "類型", "discount_pct": "折扣 %", "price_final": "售價",
-    "price_original": "原價", "free_to_keep": "限時免費", "upcoming": "即將開始", "review_pct": "好評率 %",
-    "review_count": "評論數", "review_label": "評價", "tags": "標籤", "developers": "開發商",
-    "publishers": "發行商", "hours_left": "剩餘小時", "saving": "省下金額", "currency": "幣別",
-    "source": "來源", "key": "識別碼", "is_free": "目前免費", "history_low": "本機記錄最低價",
-    "at_history_low": "本機史低", "history_points": "價格紀錄數",
+    "discount_pct": "折扣", "price_final": "售價", "price_original": "原價", "review_pct": "好評率",
+    "review_count": "評論數", "tags": "標籤", "title": "名稱", "free_to_keep": "限時免費",
+    "upcoming": "還沒開始", "store": "商店", "kind": "類型", "hours_left": "剩餘時間",
+    "at_history_low": "目前是記錄中最低價", "saving": "省下金額", "developers": "開發商",
+    "publishers": "發行商", "review_label": "評價文字", "history_low": "記錄中最低價",
+    "history_points": "價格記錄筆數", "is_free": "目前價格是 0", "source": "資料來源",
+    "currency": "幣別", "key": "識別碼",
 }
 OP_LABELS = {
     "==": "等於", "!=": "不等於", ">": "大於", ">=": "大於等於", "<": "小於", "<=": "小於等於",
     "in": "是其中之一", "not_in": "不是其中之一", "contains": "包含", "not_contains": "不包含",
     "contains_any": "包含任一", "contains_all": "全部包含", "contains_none": "都不包含",
-    "regex": "符合正規式", "not_regex": "不符合正規式", "exists": "有值",
+    "regex": "符合正規表示式", "not_regex": "不符合正規表示式", "exists": "有資料",
 }
 
 
@@ -64,6 +65,7 @@ class Api:
     # ------------------------------------------------------------ meta
     @safe
     def info(self) -> dict[str, Any]:
+        log.info("介面已載入")
         registry.load_builtins()
         return {
             "version": __version__,
@@ -77,6 +79,7 @@ class Api:
                                for k, c in registry.NOTIFIERS.items()},
             "autostart": autostart.enabled(),
             "autostart_supported": autostart.supported(),
+            "system_accent": _system_accent(),
         }
 
     @safe
@@ -105,7 +108,7 @@ class Api:
         rules = [r for r in app.config.rules if r.enabled]
         rows = []
         q = (opts.get("q") or "").casefold().strip()
-        for d in app.store.active_deals():
+        for d in app.store.active_deals(app.sources):
             if app.ignored(d):
                 continue
             v = app.values(d)
@@ -138,6 +141,18 @@ class Api:
         raw["settings"]["ignore"] = ignore
         return self._c.save_raw(raw)
 
+    @safe
+    def rename_rule(self, old: str, new: str) -> bool:
+        """Keep a renamed rule's "already notified" memory."""
+        self._c.require_app().store.rename_rule(old, new)
+        return True
+
+    @safe
+    def ignored_list(self) -> list[dict[str, str]]:
+        keys = list((self._c.raw.get("settings") or {}).get("ignore", []))
+        titles = self._c.store.titles(keys) if self._c.store else {}
+        return [{"key": k, "title": titles.get(k) or k} for k in keys]
+
     # ------------------------------------------------------------ scanning
     @safe
     def scan_now(self, sources: list[str] | None = None) -> dict[str, Any]:
@@ -149,16 +164,14 @@ class Api:
         app = self._c.require_app()
         r = Rule.from_config({**rule, "enabled": True, "name": rule.get("name") or "preview"})
         hits = []
-        for d in app.store.active_deals():
+        for d in app.store.active_deals(app.sources):
             if app.ignored(d):
                 continue
             v = app.values(d)
             if r.matches(d, v):
                 hits.append(v)
         hits = sort_values(hits, r.sort)
-        if r.limit:
-            hits = hits[:r.limit]
-        return {"count": len(hits), "sample": [{"title": h["title"], "discount_pct": h["discount_pct"],
+        return {"count": len(hits), "limit": r.limit, "sample": [{"title": h["title"], "discount_pct": h["discount_pct"],
                                                 "price_text": h["price_text"], "store": h["store"]}
                                                for h in hits[:8]]}
 
@@ -225,6 +238,20 @@ class Api:
     def window_action(self, action: str) -> bool:
         self._c.window_action(action)
         return True
+
+
+def _system_accent() -> dict[str, str] | None:
+    """Windows accent colour, in the shades Windows itself uses for each theme."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent") as k:
+            pal = winreg.QueryValueEx(k, "AccentPalette")[0]
+    except (OSError, ImportError):
+        return None
+    if len(pal) < 32:
+        return None
+    shade = lambda i: "#" + pal[i * 4:i * 4 + 3].hex()  # noqa: E731  (light3, light2, light1, base, dark1, dark2, dark3)
+    return {"light": shade(4), "dark": shade(1)}
 
 
 def validate_text(text: str) -> None:

@@ -93,7 +93,7 @@ def cmd_deals(args) -> int:
     rule = Rule.from_config({"name": "cli", "expr": args.expr or "", "stores": args.store or [],
                              "sources": args.source or []})
     rows = []
-    for d in app.store.active_deals():
+    for d in app.store.active_deals(app.sources):
         v = app.values(d)
         if (not args.free or d.free_to_keep) and rule.matches(d, v):
             rows.append(v)

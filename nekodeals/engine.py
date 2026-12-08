@@ -102,11 +102,11 @@ class App:
                 report.fetched[name] = len(deals)
                 fresh += deals
                 log.info("來源 %s：%d 筆", name, len(deals))
-                self.store.log_event("info", "source", f"來源 {name}：取得 {len(deals)} 筆")
+                self.store.log_event("info", "source", f"檢查「{name}」：找到 {len(deals)} 款")
             except Exception as e:
                 report.errors[name] = f"{type(e).__name__}: {e}"
                 log.warning("來源 %s 失敗：%s", name, e)
-                self.store.log_event("error", "source", f"來源 {name} 失敗：{e}")
+                self.store.log_event("error", "source", f"檢查「{name}」失敗：{e}")
                 log.debug("trace", exc_info=True)
 
         fresh = [d for d in fresh if not self.ignored(d)]
@@ -126,7 +126,7 @@ class App:
                         hits.append(d)
                 except (RuleError, TypeError, ValueError, ZeroDivisionError) as e:
                     report.errors[f"rule:{rule.name}"] = str(e)
-                    self.store.log_event("error", "rule", f"規則「{rule.name}」錯誤：{e}")
+                    self.store.log_event("error", "rule", f"規則「{rule.name}」有錯誤：{e}")
                     hits = []
                     break
             if rule.stop:
@@ -152,13 +152,13 @@ class App:
                 except Exception as e:
                     report.errors[f"notify:{n}"] = f"{type(e).__name__}: {e}"
                     log.warning("通知 %s 失敗：%s", n, e)
-                    self.store.log_event("error", "notify", f"通知 {n} 失敗：{e}")
+                    self.store.log_event("error", "notify", f"用「{n}」通知失敗：{e}")
             if ok:
                 by_key = {d.key: d for d in new}
                 for v in items:
                     self.store.mark_notified(rule.name, by_key[v["key"]], int(now))
                 report.sent[rule.name] = len(items)
-                self.store.log_event("info", "notify", f"規則「{rule.name}」通知 {len(items)} 筆",
+                self.store.log_event("info", "notify", f"「{rule.name}」通知了 {len(items)} 款",
                                      [{"key": v["key"], "title": v["title"], "url": v["url"],
                                        "discount_pct": v["discount_pct"], "price_text": v["price_text"]}
                                       for v in items])

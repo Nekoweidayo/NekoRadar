@@ -17,6 +17,7 @@ from nekodeals.store import Store
 CONFIG = """
 [settings]
 default_notify = ["log"]
+sources_off = ["Epic 免費遊戲", "Steam 限時免費", "Steam 特價", "Steam 願望清單"]
 quiet_hours = ""
 
 [sources.epic]

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__, autostart, qr, registry, tomlw
-from ..config import ConfigError, load
+from ..config import BUILTIN_SOURCES, DEFAULT_SETTINGS, ConfigError, builtin_sources, load
 from ..engine import App
 from ..models import Deal
 from ..rules import OPS, Rule, RuleError, sort_values
@@ -98,12 +98,20 @@ class Api:
         app = c.app
         now = time.time()
         sources = []
+        listed = builtin_sources({**DEFAULT_SETTINGS, **(c.raw.get("settings") or {})})
         for name, cfg in (c.raw.get("sources") or {}).items():
+            if name not in listed:
+                listed[name] = cfg
+        for name, cfg in listed.items():
             last = app.store.get(f"last_run:{name}") if app else None
             src = app.sources.get(name) if app else None
+            fail = app.store.get(f"fail:{name}") if app else None
             sources.append({"name": name, "type": cfg.get("type"), "enabled": cfg.get("enabled", True),
-                            "last_run": last,
-                            "next_run": (last or 0) + src.interval_minutes * 60 if src and last else None})
+                            "builtin": bool(cfg.get("builtin")),
+                            "about": BUILTIN_SOURCES.get(name, {}).get("about", ""),
+                            "last_run": last, "failing": bool(fail and fail.get("ts", 0) > (last or 0)),
+                            "count": app.store.count_active(name) if app else 0,
+                            "next_run": app.due_at(name) if src else None})
         return {"scanning": c.scanning, "progress": c.progress, "last_scan": c.last_scan,
                 "config_error": c.config_error, "sources": sources, "now": now,
                 "next_scan": (now + app.next_due_in(now)) if app and app.sources else None}

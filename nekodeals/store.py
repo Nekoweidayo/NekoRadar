@@ -107,6 +107,10 @@ class Store:
         return [Deal.from_dict(json.loads(r["data"])) for r in rows if keep is None or r["source"] in keep]
 
     @locked
+    def count_active(self, source: str) -> int:
+        return self.db.execute("SELECT COUNT(*) FROM deals WHERE active=1 AND source=?", (source,)).fetchone()[0]
+
+    @locked
     def titles(self, keys: Iterable[str]) -> dict[str, str]:
         keys = list(keys)
         if not keys:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 import logging
 import sys
 import threading
@@ -39,6 +40,7 @@ class Controller:
         self.store: Store | None = None
         self.config_error: str | None = None
         self.window = None
+        self._want_window = threading.Event()  # set when the tray / a second launch asks for the window
         self.tray = None
         self.quitting = False
         self.scanning = False
@@ -192,6 +194,9 @@ class Controller:
             pass  # window hidden or not ready
 
     def show(self) -> None:
+        if self.window is None:  # closed to the tray: main() builds a new one
+            self._want_window.set()
+            return
         if self.window:
             self.window.show()
             self.window.restore()
@@ -216,7 +221,7 @@ class Controller:
 
     def window_action(self, action: str) -> None:
         if action == "hide" and self.window:
-            self.window.hide()
+            self.window.destroy()
         elif action == "quit":
             self.quit()
 
@@ -227,7 +232,8 @@ class Controller:
             if self.tray:
                 self.tray.stop()
             return True
-        threading.Thread(target=self.window.hide, daemon=True).start()
+        # Let the window close: the browser engine (WebView2, ~150 MB) goes with it and the
+        # tray keeps checking in a few MB. Opening it again starts a fresh window.
         if not self.ui.get("tray_hint_shown"):
             try:
                 self.tray.notify("NekoDeals 會在背景繼續檢查特價。點右下角的圖示打開視窗；要完全關閉請按右鍵 → 結束。",
@@ -235,11 +241,12 @@ class Controller:
             except Exception:
                 pass
             self.save_ui({"tray_hint_shown": True})
-        return False
+        return True
 
     def quit(self) -> None:
         self.quitting = True
         self._wake.set()
+        self._want_window.set()
         if self.tray:
             self.tray.stop()
         if self.window:
@@ -283,6 +290,19 @@ class Controller:
         )
         self.tray = pystray.Icon("NekoDeals", make_icon(64), "NekoDeals", menu)
         self.tray.run_detached()
+
+
+def _trim_memory() -> None:
+    """Back in the tray: hand memory the window used back to Windows."""
+    import gc
+    gc.collect()
+    if sys.platform == "win32":
+        try:
+            k32 = ctypes.windll.kernel32
+            k32.SetProcessWorkingSetSize.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
+            k32.SetProcessWorkingSetSize(k32.GetCurrentProcess(), ctypes.c_size_t(-1).value, ctypes.c_size_t(-1).value)
+        except Exception:
+            pass
 
 
 def _own_window() -> int | None:
@@ -409,18 +429,40 @@ def main(argv: list[str] | None = None) -> int:
                                          "NekoDeals", 0x10)
         return 1
     api = Api(ctl)
-    dark = ctl.ui.get("theme") == "dark" or (ctl.ui.get("theme") == "system" and not _system_light())
-    ctl.window = webview.create_window(
-        TITLE, url=str(WEB / "index.html"), js_api=api, width=1320, height=860, min_size=(960, 640),
-        background_color="#16161c" if dark else "#f5f5f8", hidden=ctl.start_hidden, text_select=False)
-    ctl.window.events.before_show += _lock_navigation
-    ctl.window.events.closing += ctl.on_closing
-    ctl.window.events.shown += lambda: ctl.apply_titlebar()
+    # A small, static UI does not need the GPU process: without it WebView2 uses ~160 MB
+    # less private memory. Background services the app never uses are switched off too.
+    # Set the variable yourself to override.
+    os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", " ".join([
+        "--disable-gpu", "--renderer-process-limit=1", "--disable-extensions", "--disable-sync",
+        "--disable-background-networking", "--disable-component-update", "--no-first-run",
+        "--disable-features=Translate,AutofillServerCommunication,OptimizationHints,MediaRouter"]))
     ctl.start_tray()
     threading.Thread(target=ctl.scheduler, name="scheduler", daemon=True).start()
     threading.Thread(target=ctl.listen_for_show, name="show-signal", daemon=True).start()
-    webview.start(gui="edgechromium", debug="--debug" in argv, private_mode=True,
-                  icon=str(WEB / "icon.ico"))
+    if ctl.tray is None:  # no tray to come back from: always show the window
+        ctl.start_hidden = False
+    wanted = not ctl.start_hidden
+    # The window only exists while it is open. Closed to the tray, nothing but Python runs.
+    while not ctl.quitting:
+        if not wanted:
+            ctl._want_window.wait()
+            ctl._want_window.clear()
+            if ctl.quitting:
+                break
+        wanted = False
+        dark = ctl.ui.get("theme") == "dark" or (ctl.ui.get("theme") == "system" and not _system_light())
+        ctl.window = webview.create_window(
+            TITLE, url=str(WEB / "index.html"), js_api=api, width=1320, height=860, min_size=(960, 640),
+            background_color="#202020" if dark else "#f3f3f3", text_select=False)
+        ctl.window.events.before_show += _lock_navigation
+        ctl.window.events.closing += ctl.on_closing
+        ctl.window.events.shown += lambda: ctl.apply_titlebar()
+        webview.start(gui="edgechromium", debug="--debug" in argv, private_mode=True,
+                      icon=str(WEB / "icon.ico"))
+        ctl.window = None
+        if ctl.tray is None:
+            break
+        _trim_memory()
     ctl.quitting = True
     if ctl.tray:
         ctl.tray.stop()

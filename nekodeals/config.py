@@ -24,7 +24,42 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "shared_history": True,       # download the project's shared Steam price history (read-only)
     "shared_history_url": "",     # empty = the project's own price-data branch
     "history_cc": "tw",           # region of the shared / IsThereAnyDeal history
+    "region": "tw",               # store region for the built-in sources (prices, language)
+    "sources_off": [],            # built-in sources switched off, by name
 }
+
+# The sources everyone uses. Their queries are fixed here; the UI only switches them
+# on or off. [sources] in config.toml can still add others (or override one by name).
+BUILTIN_SOURCES: dict[str, dict[str, Any]] = {
+    "Epic 免費遊戲": {"type": "epic_promotions", "interval_minutes": 180,
+                    "about": "Epic 每週免費遊戲和下週預告"},
+    "Steam 限時免費": {"type": "steam_search", "params": {"specials": 1, "maxprice": "free"},
+                     "interval_minutes": 120, "about": "原本要錢、現在可以免費領的 Steam 遊戲"},
+    "Steam 特價": {"type": "steam_search", "pages": 4,
+                 "params": {"specials": 1, "category1": 998, "sort_by": "Reviews_DESC"},
+                 "about": "評價最高的 200 款特價遊戲"},
+    "Steam 願望清單": {"type": "steam_wishlist", "steamid": "auto",
+                    "about": "你願望清單裡正在特價的遊戲（需登入 Steam）"},
+}
+LANG = {"tw": ("tchinese", "zh-Hant"), "hk": ("tchinese", "zh-Hant"), "cn": ("schinese", "zh-CN"),
+        "jp": ("japanese", "ja"), "kr": ("koreana", "ko")}
+
+
+def builtin_sources(settings: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    region = str(settings.get("region") or "tw").lower()
+    steam_lang, epic_locale = LANG.get(region, ("english", "en-US"))
+    off = set(settings.get("sources_off") or [])
+    out = {}
+    for name, cfg in BUILTIN_SOURCES.items():
+        c = {k: v for k, v in cfg.items() if k != "about"}
+        if c["type"] == "epic_promotions":
+            c.update(country=region.upper(), locale=epic_locale)
+        else:
+            c.update(cc=region, language=steam_lang)
+        c["enabled"] = name not in off
+        c["builtin"] = True
+        out[name] = c
+    return out
 
 
 class ConfigError(ValueError):
@@ -93,7 +128,13 @@ def load(path: Path | str) -> Config:
     registry.load_builtins()
     registry.load_plugins(cfg.resolve(settings["plugins_dir"]))
 
+    cfg.sources.update(builtin_sources(settings))
     for name, s in (raw.get("sources") or {}).items():
+        if name in BUILTIN_SOURCES and isinstance(s, dict):
+            if s.get("enabled") is False and name not in settings["sources_off"]:  # older config files
+                settings["sources_off"] = [*settings["sources_off"], name]
+                cfg.sources[name]["enabled"] = False
+            continue  # the query itself is built in
         if not isinstance(s, dict) or "type" not in s:
             problems.append(f"來源「{name}」缺少 type")
         elif s["type"] not in registry.SOURCES:

@@ -205,6 +205,10 @@ class SteamWishlist(SteamSource):
 
     def app_ids(self) -> list[int]:
         steamid = str(self.cfg.get("steamid", "")).strip()
+        if steamid == "auto":  # the account signed in to NekoDeals
+            steamid = str((self.ctx.store.get("steam:account") or {}).get("steamid") or "")
+            if not steamid:
+                return []  # not signed in: nothing to do, not an error
         if not steamid.isdigit():
             raise ValueError("steam_wishlist 需要 17 位數的 steamid")
         data = self.ctx.http.get_json(WISHLIST, {"steamid": steamid})

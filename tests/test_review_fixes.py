@@ -166,6 +166,36 @@ class DownloadButtonTest(unittest.TestCase):
         self.assertEqual(sent[0]["components"][-1]["components"][0]["label"], "下載 NekoDeals")
 
 
+class BuiltinSourcesTest(unittest.TestCase):
+    def test_builtins_and_old_configs(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "config.toml"
+            p.write_text("""[settings]
+region = "jp"
+[sources."Steam 特價"]
+type = "steam_search"
+enabled = false
+params = { specials = 1 }
+[sources.mine]
+type = "steam_apps"
+appids = [620]
+""", encoding="utf-8")
+            c = load(p)
+        self.assertIn("Epic 免費遊戲", c.sources)
+        self.assertEqual(c.sources["Epic 免費遊戲"]["country"], "JP")
+        self.assertEqual(c.sources["Steam 特價"]["enabled"], False)              # old switch kept
+        self.assertEqual(c.sources["Steam 特價"]["params"]["category1"], 998)   # query is built in
+        self.assertEqual(c.sources["mine"]["appids"], [620])                    # extra sources still work
+
+    def test_wishlist_without_sign_in(self):
+        from nekodeals.sources import Context
+        from nekodeals.sources.steam import SteamWishlist
+        w = SteamWishlist("w", {"steamid": "auto"}, Context(None, Store(":memory:"), {}))
+        self.assertEqual(w.app_ids(), [])
+
+
 class EpicDecimalsTest(unittest.TestCase):
     def test_zero_decimals(self):
         from nekodeals.sources import epic

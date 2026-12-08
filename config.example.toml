@@ -15,35 +15,11 @@ data_dir = "data"
 plugins_dir = "plugins"
 
 # ───────────────────────── 來源 ─────────────────────────
-# 同一個 type 可以設定很多個，名字自己取（中文名稱要加引號）。
-
-[sources."Epic 免費遊戲"]
-type = "epic_promotions"            # Epic 每週免費 + 該頁的折扣
-country = "TW"
-locale = "zh-Hant"
-include_upcoming = true             # 也抓「下週免費」
-interval_minutes = 180
-
-[sources."Steam 特價"]
-type = "steam_search"               # 任何 Steam 商店搜尋
-cc = "tw"
-language = "tchinese"
-pages = 4                           # 每頁 50 筆
-# params 會原封不動送進 store.steampowered.com/search，商店搜尋頁能篩的都能用：
-#   specials=1 特價中 / maxprice="free" / category1=998 只要遊戲 / tags=19 標籤ID
-#   sort_by="Reviews_DESC" / supportedlang="tchinese" / os="win"
-params = { specials = 1, category1 = 998, sort_by = "Reviews_DESC" }
-
-[sources."Steam 限時免費"]
-type = "steam_search"
-params = { specials = 1, maxprice = "free" }   # 原本付費、現在 100% off
-interval_minutes = 120
-
-# [sources.my_wishlist]
-# type = "steam_wishlist"
-# steamid = "7656119xxxxxxxxxx"    # 個人檔案的「遊戲詳細資料」需設為公開
-
-# [sources.watch]
+# 內建四個來源，查詢方式已經寫好，不用設定：
+#   Epic 免費遊戲、Steam 限時免費、Steam 特價、Steam 願望清單（登入 Steam 後自動使用）
+# 在程式的「資料來源」頁面開關即可，對應 settings.sources_off。
+# 想另外加來源（進階）可以寫在這裡，例如追蹤指定遊戲：
+# [sources."我追蹤的遊戲"]
 # type = "steam_apps"
 # appids = [1361210, 1245620]
 # only_discounted = false           # 沒打折也記錄價格（用來累積價格歷史）

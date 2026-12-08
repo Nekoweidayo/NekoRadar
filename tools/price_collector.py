@@ -1,0 +1,93 @@
+"""Shared price history: run on a schedule (GitHub Actions), store Steam prices in git.
+
+Every run looks at all Steam games on sale in one region and appends a point to
+<data>/steam/<cc>/<appid>.json only when the price changed. Games that were on
+sale last run but are not any more are looked up again, so the moment a sale
+ends (price back to normal) is recorded too.
+
+NekoDeals downloads these files to draw the price wave, so everyone gets the
+same history without an API key, and nobody uploads anything.
+
+Usage: python tools/price_collector.py --data DIR [--cc tw] [--max-pages 400]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from nekodeals.net import Http  # noqa: E402
+from nekodeals.sources import Context  # noqa: E402
+from nekodeals.sources.steam import SteamApps, SteamSearch  # noqa: E402
+from nekodeals.store import Store  # noqa: E402
+
+log = logging.getLogger("collector")
+FORMAT = 1
+
+
+def load(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def record(folder: Path, deal, now: int) -> bool:
+    """Append a point if the price changed. True when the file was written."""
+    appid = int(deal.extra.get("steam_appid") or deal.id)
+    path = folder / f"{appid}.json"
+    data = load(path) or {"format": FORMAT, "appid": appid, "points": []}
+    point = [now, deal.price_final, deal.price_original, deal.discount_pct]
+    last = data["points"][-1] if data["points"] else None
+    data["title"] = deal.title
+    data["currency"] = deal.currency
+    if last and last[1:] == point[1:]:
+        return False
+    data["points"].append(point)
+    path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    return True
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", required=True, type=Path)
+    ap.add_argument("--cc", default="tw")
+    ap.add_argument("--max-pages", type=int, default=400, help="100 games per page")
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+
+    folder = args.data / "steam" / args.cc
+    folder.mkdir(parents=True, exist_ok=True)
+    index_path = args.data / "steam" / f"{args.cc}-index.json"
+    index = load(index_path)
+    now = int(time.time())
+
+    ctx = Context(Http(min_interval=1.0), Store(":memory:"), {})
+    cfg = {"cc": args.cc, "language": "english", "params": {"specials": 1},
+           "pages": args.max_pages, "page_size": 100, "only_discounted": True}
+    on_sale = SteamSearch("collector", cfg, ctx).fetch()
+    if not on_sale:
+        log.error("Steam returned no discounted games; not touching the data")
+        return 1
+    log.info("%d games on sale", len(on_sale))
+
+    # games that were on sale last time but no longer show up: look them up again
+    current = {int(d.extra.get("steam_appid") or d.id) for d in on_sale}
+    gone = [a for a in index.get("on_sale", []) if a not in current]
+    ended = SteamApps("collector", {**cfg, "appids": gone, "only_discounted": False}, ctx).fetch() if gone else []
+    log.info("%d left the sale list, %d found again", len(gone), len(ended))
+
+    written = sum(record(folder, d, now) for d in on_sale + ended)
+    index_path.write_text(json.dumps({"format": FORMAT, "cc": args.cc, "updated": now,
+                                      "on_sale": sorted(current)}, separators=(",", ":")), encoding="utf-8")
+    log.info("%d files changed", written)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

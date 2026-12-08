@@ -396,8 +396,12 @@ function priceChart(hist, currency) {
       h("span", { class: "pct" }, `-${s.pct}%`),
       h("b", {}, s.price === 0 ? "免費" : money(s.price))))) : null;
 
+  const srcs = new Set(pts.map((p) => p.src || "local"));
+  const from = [srcs.has("local") ? "這台電腦的紀錄" : null, srcs.has("shared") ? "NekoDeals 共享紀錄" : null,
+    srcs.has("itad") ? "IsThereAnyDeal" : null].filter(Boolean).join("、");
   return h("div", { class: "chart-box" }, readout, svg, list,
-    h("div", { class: "help" }, `從 ${fmtDay(pts[0].ts)} 開始記錄。NekoDeals 每次檢查時記下價格，用越久越完整。`));
+    h("div", { class: "help" }, `${fmtDay(pts[0].ts)} 起的紀錄，資料來自${from}。`,
+      srcs.has("itad") ? h("a", { href: "#", onclick: (e) => { e.preventDefault(); call("open_url", "https://isthereanydeal.com/"); } }, " 前往 IsThereAnyDeal") : null));
 }
 
 function esc(v) {
@@ -936,6 +940,9 @@ VIEWS.settings = () => {
       group("",
         row("對同一個網站的請求間隔", "秒。太短可能被商店暫時封鎖", h("input", { type: "number", min: 0.5, step: 0.5, value: st.request_interval_seconds ?? 1.5, style: { width: "90px" },
           onchange: (e) => saveSetting("request_interval_seconds", +e.target.value) })),
+        row("下載共享價格紀錄", "從 NekoDeals 專案下載每天自動記錄的 Steam 價格，看得到更早的特價。只下載，不會上傳任何東西。",
+          switchEl(st.shared_history !== false, (on) => saveSetting("shared_history", on, on ? "已開啟" : "已關閉"))),
+        itadRow(row),
         row("設定檔", "所有選項都在這個檔案裡，包含畫面上沒有的", h("button", { class: "btn", onclick: editRawConfig }, "編輯設定檔")))));
 };
 
@@ -948,6 +955,24 @@ async function editRawConfig() {
     h("button", { class: "btn primary", onclick: async () => {
       try { const r = await call("save_config_text", ta.value); S.config = r.config; toast("已儲存"); close(); await reloadAll(); } catch {}
     } }, "儲存")]);
+}
+
+function itadRow(row) {
+  const status = h("span", { class: "muted", style: { fontSize: "13px" } }, "");
+  const input = h("input", { type: "password", placeholder: "貼上 API 金鑰", autocomplete: "off", style: { width: "220px" } });
+  const save = h("button", { class: "btn", onclick: async () => {
+    save.disabled = true;
+    try {
+      const r = await call("set_itad_key", input.value);
+      input.value = "";
+      status.textContent = r.has_key ? "已設定" : "未設定";
+      toast(r.has_key ? "已儲存，打開遊戲詳細資料就會看到完整歷史" : "已移除金鑰");
+    } catch {} finally { save.disabled = false; }
+  } }, "儲存");
+  call("itad_status").then((r) => { status.textContent = r.has_key ? "已設定" : "未設定"; }).catch(() => {});
+  return row("IsThereAnyDeal 金鑰（選填）",
+    "填了就能看到以前好幾年的完整價格紀錄。到 IsThereAnyDeal 網站註冊應用程式即可免費取得。金鑰只存在這台電腦並加密；留空按儲存就是移除。",
+    h("div", { style: { display: "flex", gap: "8px", alignItems: "center" } }, status, input, save));
 }
 
 // ------------------------------------------------------------------ Steam account

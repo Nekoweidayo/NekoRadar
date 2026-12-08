@@ -16,6 +16,14 @@
 
 Steam 登入只保存登入權杖（不存密碼），並用 Windows DPAPI 加密，只有這台電腦的這個 Windows 帳號能解開。
 
+## 價格歷史
+
+遊戲詳細資料裡的價格波形圖，會合併三種來源：
+
+1. **這台電腦的紀錄**：每次檢查時記下的價格。
+2. **NekoDeals 共享紀錄**（預設開啟）：本專案用 GitHub Actions 每天兩次記錄 Steam 臺灣區所有特價（`tools/price_collector.py`，存在 `price-data` 分支）。程式只會下載，不會上傳任何東西；可以在「設定 → 進階設定」關閉。
+3. **IsThereAnyDeal**（選填）：在「進階設定」貼上自己的 IsThereAnyDeal API 金鑰，就能看到以前好幾年的價格。金鑰只加密存在你的電腦，資料也只在你的電腦上顯示。
+
 ## 下載與安裝
 
 1. 到本專案的 **Releases** 頁面下載 `NekoDeals-版本-win64.zip`

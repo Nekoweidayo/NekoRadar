@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from . import registry
 from .config import Config, parse_quiet_hours
+from .history import History
 from .models import Deal
 from .net import Http
 from .rules import RuleError, sort_values
@@ -44,6 +45,7 @@ class App:
         self.notifiers = {name: registry.NOTIFIERS[c["type"]](name, c, self.http, config.base)
                           for name, c in config.notifiers.items() if c.get("enabled", True)}
         self.steam = SteamAccount(self.store)
+        self.history = History(self.http, self.store, s)
         self._owned: tuple[float, set[int] | None] = (0.0, None)
 
     # ------------------------------------------------------------ helpers

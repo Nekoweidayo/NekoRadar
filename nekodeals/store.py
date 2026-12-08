@@ -193,6 +193,15 @@ class Store:
         return json.loads(row["v"])
 
     @locked
+    def deal(self, key: str) -> Deal | None:
+        row = self.db.execute("SELECT data FROM deals WHERE key=?", (key,)).fetchone()
+        return Deal.from_dict(json.loads(row["data"])) if row else None
+
+    @locked
+    def keys_like(self, pattern: str) -> list[str]:
+        return [r["k"] for r in self.db.execute("SELECT k FROM kv WHERE k LIKE ?", (pattern,))]
+
+    @locked
     def put(self, k: str, v: Any) -> None:
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO kv VALUES (?,?,?)",

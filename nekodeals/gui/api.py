@@ -125,7 +125,22 @@ class Api:
 
     @safe
     def history(self, key: str) -> list[dict[str, Any]]:
-        return self._c.require_app().store.price_history(key)
+        app = self._c.require_app()
+        local = app.store.price_history(key)
+        deal = app.store.deal(key)
+        return app.history.merged(deal, local) if deal else local
+
+    @safe
+    def itad_status(self) -> dict[str, Any]:
+        return {"has_key": bool(self._c.require_app().history.itad_key())}
+
+    @safe
+    def set_itad_key(self, key: str) -> dict[str, Any]:
+        hist = self._c.require_app().history
+        if (key or "").strip():
+            hist.check_itad_key(key)
+        hist.set_itad_key(key)
+        return {"has_key": bool(key and key.strip())}
 
     @safe
     def open_url(self, url: str) -> bool:

@@ -10,7 +10,9 @@ function h(tag, attrs, ...kids) {
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v === null || v === undefined || v === false) continue;
     if (k === "class") el.className = v;
-    else if (k === "style" && typeof v === "object") Object.assign(el.style, v);
+    else if (k === "style" && typeof v === "object") for (const [sk, sv] of Object.entries(v)) {
+      if (sk.startsWith("--")) el.style.setProperty(sk, sv); else el.style[sk] = sv;
+    }
     else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else if (k in el && typeof v !== "string") el[k] = v;
     else el.setAttribute(k, v === true ? "" : v);
@@ -101,7 +103,7 @@ function applyTheme() {
   const root = document.documentElement;
   root.dataset.theme = theme;
   const sys = S.info?.system_accent;
-  const accent = !ui.accent || ui.accent === "system" ? (sys ? sys[theme] : "#0f6cbd") : ui.accent;
+  const accent = ui.accent === "windows" && sys ? sys[theme] : /^#/.test(ui.accent || "") ? ui.accent : ACCENTS[0];
   root.style.setProperty("--accent", accent);
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(accent.slice(i, i + 2), 16));
   root.style.setProperty("--on-accent", 0.299 * r + 0.587 * g + 0.114 * b > 160 ? "#111" : "#fff");
@@ -170,35 +172,53 @@ function img(src) {
 }
 
 function dealCard(d) {
+  const free = d.price_final === 0;
   return h("div", { class: `card ${S.ui.card_size === "compact" ? "compact" : ""}`, onclick: () => openDeal(d) },
-    h("div", { class: "thumb" }, img(d.image)),
+    h("div", { class: "thumb" }, img(d.image),
+      d.discount_pct && !free ? h("span", { class: "off" }, `-${d.discount_pct}%`) : null,
+      h("div", { class: "mark" }, d.at_history_low ? h("span", {}, "史低") : null, d.owned ? h("span", {}, "已擁有") : null)),
     h("div", { class: "body" },
       h("div", { class: "title", title: d.title }, d.title),
+      h("div", { class: "price-row" },
+        h("span", { class: `price ${free ? "free" : ""}` }, d.price_text),
+        d.price_original ? h("span", { class: "orig" }, d.original_text) : null,
+        d.ends_at ? h("span", { class: "left", title: `${d.ends_text} 結束` }, left(d.ends_at)) : null),
       h("div", { class: "info" },
         h("span", {}, STORE[d.store] || d.store),
         d.kind !== "game" ? h("span", {}, KIND[d.kind] || d.kind) : null,
-        reviewText(d),
-        d.ends_at ? h("span", { title: `${d.ends_text} 結束` }, left(d.ends_at)) : null),
-      d.matched_rules.length ? h("div", { class: "flag" }, `符合「${d.matched_rules.join("」「")}」`) : null,
-      d.at_history_low ? h("div", { class: "flag" }, "目前是記錄中最低價") : null,
-      d.owned ? h("div", { class: "flag owned" }, "已在你的收藏庫") : null,
-      h("div", { class: "price-row" },
-        h("span", { class: `price ${d.price_final === 0 ? "free" : ""}` }, d.price_text),
-        d.price_original ? h("span", { class: "orig" }, d.original_text) : null,
-        d.discount_pct && d.price_final !== 0 ? h("span", { class: "pct" }, `-${d.discount_pct}%`) : null)));
+        reviewText(d)),
+      d.matched_rules.length ? h("div", { class: "flag", title: d.matched_rules.join("、") }, `★ ${d.matched_rules[0]}`) : null));
 }
 
-function freeItem(d) {
-  const state = d.owned ? h("div", { class: "state owned" }, "已在你的收藏庫")
-    : d.upcoming ? h("div", { class: "state soon" }, `${fmtTime(d.starts_at)} 開始免費（${later(d.starts_at)}）`)
-    : h("div", { class: "state" }, d.ends_at ? `免費中，到 ${fmtTime(d.ends_at)}（${left(d.ends_at)}）` : "免費中");
-  return h("div", { class: "fitem", onclick: () => openDeal(d) },
-    h("div", { class: "pic", style: { backgroundImage: d.image ? `url("${d.image}")` : "" } }),
-    h("div", { class: "txt" },
-      h("div", { class: "t", title: d.title }, d.extra?.mystery ? "神秘遊戲（還沒公布）" : d.title),
-      h("div", { class: "s" }, [STORE[d.store] || d.store, d.kind !== "game" ? KIND[d.kind] : null,
-        d.price_original ? `原價 ${d.original_text}` : null].filter(Boolean).join(" · ")),
-      state));
+function heroCard(d, main) {
+  const title = d.extra?.mystery ? "神秘遊戲（還沒公布）" : d.title;
+  const badge = d.owned ? h("span", { class: "badge owned" }, "✓ 已在收藏庫")
+    : d.upcoming ? h("span", { class: "badge soon" }, `${later(d.starts_at)}開始免費`)
+    : h("span", { class: "badge free" }, "限時免費");
+  const when = d.upcoming ? `${fmtTime(d.starts_at)} 開始`
+    : d.ends_at ? `免費到 ${fmtTime(d.ends_at)}（${left(d.ends_at)}）` : "現在免費";
+  return h("div", { class: `hero-card ${main ? "main" : ""}`, onclick: () => openDeal(d),
+    style: { backgroundImage: heroImage(d, main) } },
+    h("div", { class: "hero-shade" }),
+    h("div", { class: "hero-txt" }, badge,
+      h("div", { class: "hero-title", title }, title),
+      h("div", { class: "hero-sub" }, [STORE[d.store] || d.store, d.kind !== "game" ? KIND[d.kind] : null,
+        d.price_original ? `原價 ${d.original_text}` : null, when].filter(Boolean).join(" · ")),
+      main ? h("div", { class: "hero-actions" }, h("button", { class: "btn primary" }, d.upcoming ? "查看" : "免費領取")) : null));
+}
+
+function heroImage(d, main) {
+  if (!d.image) return "";
+  const big = main && d.store === "steam" && /\/header\.jpg/.test(d.image) ? d.image.replace(/\/header\.jpg/, "/capsule_616x353.jpg") : null;
+  return (big ? `url("${big}"), ` : "") + `url("${d.image}")`;
+}
+
+function heroSection(frees) {
+  const [first, ...rest] = frees;
+  if (!first) return null;
+  return [h("div", { class: "section-title" }, "限時免費", h("small", {}, "領取後永久保留")),
+    h("div", { class: `hero-grid ${rest.length ? "" : "single"}` }, heroCard(first, true),
+      rest.length ? h("div", { class: "hero-side" }, rest.slice(0, 3).map((d) => heroCard(d, false))) : null)];
 }
 
 const SORTS = [["-discount_pct", "折扣最多"], ["price_final", "價格最低"], ["-review_pct", "好評率最高"],
@@ -209,6 +229,14 @@ function select(value, options, onchange) {
     options.map(([v, l]) => h("option", { value: v, selected: String(value) === String(v) }, l)));
 }
 
+function pills(value, options, onchange) {
+  const box = h("div", { class: "pills" });
+  const draw = (v) => box.replaceChildren(...options.map(([k, l]) =>
+    h("button", { class: `pill ${String(v) === String(k) ? "on" : ""}`, onclick: () => { draw(k); onchange(k); } }, l)));
+  draw(value);
+  return box;
+}
+
 VIEWS.deals = () => {
   const f = S.f;
   if (!S.deals.length) {
@@ -217,23 +245,27 @@ VIEWS.deals = () => {
       "按「立即檢查」抓取 Steam 和 Epic 目前的特價，大約要半分鐘。",
       h("div", {}, h("button", { class: "btn primary", onclick: () => startScan() }, "立即檢查")));
   }
-  const frees = S.deals.filter((d) => d.free_to_keep).sort((a, b) => a.upcoming - b.upcoming || (a.ends_at || 0) - (b.ends_at || 0));
-  const search = h("input", { type: "search", placeholder: "搜尋名稱或標籤", value: f.q });
+  const frees = S.deals.filter((d) => d.free_to_keep)
+    .sort((a, b) => a.upcoming - b.upcoming || a.owned - b.owned || (a.ends_at || 0) - (b.ends_at || 0));
+  const search = h("input", { type: "search", placeholder: "搜尋遊戲或標籤", value: f.q });
   search.addEventListener("input", debounce(() => { f.q = search.value; fillGrid(); }, 200));
   const grid = h("div", { class: "grid", id: "deal-grid" });
   const out = h("div", {},
-    frees.length ? [h("div", { class: "section-title" }, "限時免費", h("small", {}, "領取後永久保留")),
-      h("div", { class: "free-list" }, frees.map(freeItem))] : null,
-    h("div", { class: "section-title" }, "特價中", h("small", { id: "deal-count" })),
-    h("div", { class: "toolbar" },
+    heroSection(frees),
+    h("div", { class: "section-title" }, "特價中", h("small", { id: "deal-count" }), h("span", { class: "grow" }),
+      h("span", { class: "title-tools" },
+        select(f.kind, [["game", "只看遊戲"], ["other", "DLC 和其他"], ["all", "全部類型"]], (v) => { f.kind = v; fillGrid(); }),
+        select(f.sort, SORTS, (v) => { f.sort = v; S.deals = sortDeals(S.deals, v); fillGrid(); }))),
+    h("div", { class: "filters" },
       h("div", { class: "search" }, icon("search"), search),
-      select(f.store, [["all", "全部商店"], ["steam", "Steam"], ["epic", "Epic"]], (v) => { f.store = v; fillGrid(); }),
-      select(f.kind, [["game", "只看遊戲"], ["other", "DLC 和其他"], ["all", "全部類型"]], (v) => { f.kind = v; fillGrid(); }),
-      select(f.min, [[0, "不限折扣"], [30, "-30% 以上"], [50, "-50% 以上"], [70, "-70% 以上"], [90, "-90% 以上"]], (v) => { f.min = +v; fillGrid(); }),
-      select(f.sort, SORTS, (v) => { f.sort = v; S.deals = sortDeals(S.deals, v); fillGrid(); }),
-      h("label", { class: "check" }, h("input", { type: "checkbox", checked: f.matched, onchange: (e) => { f.matched = e.target.checked; fillGrid(); } }), "只看符合提醒規則的"),
-      S.steam?.logged_in ? h("label", { class: "check" }, h("input", { type: "checkbox", checked: f.hideOwned, onchange: (e) => { f.hideOwned = e.target.checked; fillGrid(); } }), "隱藏已擁有的") : null),
+      pills(f.store, [["all", "全部"], ["steam", "Steam"], ["epic", "Epic"]], (v) => { f.store = v; fillGrid(); }),
+      pills(f.min, [[0, "所有折扣"], [50, "-50% 以上"], [75, "-75% 以上"], [90, "-90% 以上"]], (v) => { f.min = +v; fillGrid(); }),
+      pills(f.matched ? 1 : 0, [[1, "★ 符合我的規則"]], () => {}),
+      S.steam?.logged_in ? h("label", { class: "check" }, h("input", { type: "checkbox", checked: f.hideOwned, onchange: (e) => { f.hideOwned = e.target.checked; fillGrid(); } }), "隱藏已擁有") : null),
     grid);
+  // the rules pill toggles on each click
+  const rp = out.querySelectorAll(".filters .pills")[2];
+  rp.firstChild.onclick = () => { f.matched = !f.matched; rp.firstChild.classList.toggle("on", f.matched); fillGrid(); };
   fillGrid(grid, out);
   return out;
 };
@@ -653,6 +685,9 @@ function intro(text, guide, ...actions) {
 
 function stopClick(el) { el.addEventListener("click", (e) => e.stopPropagation()); return el; }
 
+const TINT = { gift: "#ffc94d", heart: "#ff6b9a", down: "#3ddc84", coin: "#f5b840", search: "#5aa9ff", star: "var(--accent)", plus: "var(--accent)" };
+function tileIcon(name) { return h("span", { class: "ico", style: { "--tint": TINT[name] || "var(--accent)" } }, icon(name)); }
+
 VIEWS.rules = () => {
   const raw = S.config || {};
   const rules = raw.rules || [];
@@ -660,29 +695,28 @@ VIEWS.rules = () => {
   for (const d of S.deals) for (const r of d.matched_rules) counts[r] = (counts[r] || 0) + 1;
   const defaults = (raw.settings?.default_notify || []).filter((n) => n !== "console");
   return h("div", {},
-    intro("特價符合規則時會通知你。同一款遊戲只通知一次，之後變得更便宜才會再提醒。", "rules",
+    intro("每條規則是一句「什麼樣的特價要通知我」。同一款遊戲只通知一次，變得更便宜才會再提醒。", "rules",
       h("button", { class: "btn primary", onclick: newRule }, icon("plus"), "新增規則")),
-    rules.length ? h("div", { class: "stack" }, rules.map((r, i) => {
+    h("div", { class: "tiles" }, rules.map((r, i) => {
       const on = r.enabled !== false;
       const via = (r.notify || defaults).filter((n) => n !== "console");
-      return h("div", { class: `scard click ${on ? "" : "off"}`, onclick: () => editRule(i) },
-        h("span", { class: "ico" }, icon(ruleIcon(r))),
-        h("div", { class: "main" },
-          h("div", { class: "name" }, r.name, h("small", {}, on ? `目前 ${counts[r.name] || 0} 款符合` : "已關閉")),
-          h("div", { class: "desc" }, ruleSummary(r)),
-          h("div", { class: "desc" }, via.length ? `通知：${via.join("、")}` : "沒有設定通知方式")),
-        h("div", { class: "side" },
-          stopClick(switchEl(on, async (v) => { const c = clone(raw); c.rules[i].enabled = v; await saveConfig(c, v ? "已開啟" : "已關閉"); await reloadDeals(); })),
-          h("span", { class: "chev" }, "›")));
-    })) : h("div", { class: "empty" }, h("b", {}, "還沒有規則"), "按「新增規則」，從範本開始最簡單。",
-      h("div", {}, h("button", { class: "btn primary", onclick: newRule }, "新增規則"))));
+      const n = counts[r.name] || 0;
+      return h("div", { class: `tile click ${on ? "" : "off"}`, onclick: () => editRule(i) },
+        h("div", { class: "top" }, tileIcon(ruleIcon(r)), h("div", { class: "name" }, r.name),
+          stopClick(switchEl(on, async (v) => { const c = clone(raw); c.rules[i].enabled = v; await saveConfig(c, v ? "已開啟" : "已關閉"); await reloadDeals(); }))),
+        h("div", { class: "desc" }, ruleSummary(r)),
+        h("div", { class: "foot" },
+          on ? h("span", { class: `chipline ${n ? "accent" : ""}` }, `${n} 款符合`) : h("span", { class: "chipline" }, "已關閉"),
+          h("span", { class: "grow" }),
+          h("span", {}, via.length ? `→ ${via.join("、")}` : "沒有通知方式")));
+    }), h("div", { class: "tile add", onclick: newRule }, h("span", { class: "ico" }, icon("plus")), "新增規則")));
 };
 
 function newRule() {
   const close = openModal("新增規則", [
     h("div", { class: "help" }, "先選一個最接近的，下一步可以再調整。"),
     h("div", { class: "tpl-grid" }, TEMPLATES.map((t) => h("button", { class: "tpl", onclick: () => { close(); editRule(-1, t); } },
-      h("span", { class: "ico" }, icon(t.icon)), h("b", {}, t.name), h("small", {}, t.about)))),
+      tileIcon(t.icon), h("b", {}, t.name), h("small", {}, t.about)))),
   ], [h("button", { class: "btn", onclick: () => close() }, "取消")]);
 }
 
@@ -941,24 +975,28 @@ VIEWS.sources = () => {
     }
     await reloadDeals(); rerender();
   };
+  const SRC_TINT = { epic_promotions: "#ffc94d", steam_search: "#5aa9ff", steam_wishlist: "#ff6b9a" };
   const card = (s) => {
     const on = s.enabled !== false;
     const needLogin = s.type === "steam_wishlist" && !S.steam?.logged_in;
+    const dot = !on ? "off" : needLogin ? "off" : s.failing ? "bad" : "";
     const status = !on ? "已關閉"
       : needLogin ? "登入 Steam 後才會使用"
-      : s.failing ? "上次檢查失敗，稍後會自動再試"
-      : s.last_run ? [`上次 ${fmtTime(s.last_run)}`, `目前 ${s.count} 款`, s.next_run ? `下次${s.next_run > now() + 60 ? ` ${later(s.next_run)}` : "：很快"}` : null].filter(Boolean).join(" · ")
+      : s.failing ? "上次失敗，稍後自動再試"
+      : s.last_run ? `${fmtTime(s.last_run)} 檢查過` + (s.next_run && s.next_run > now() + 60 ? `，${later(s.next_run)}再查` : "")
       : "還沒檢查過";
-    return h("div", { class: `scard ${on ? "" : "off"}` },
-      h("span", { class: "ico" }, icon(SRC_ICON[s.type] || "globe")),
-      h("div", { class: "main" },
-        h("div", { class: "name" }, s.name, s.builtin ? null : h("span", { class: "tagline" }, "設定檔")),
-        h("div", { class: "desc" }, s.about || typeLabel("sources", s.type)),
-        h("div", { class: `desc ${on && s.failing ? "err" : ""}` }, status)),
-      h("div", { class: "side" },
+    return h("div", { class: `tile ${on ? "" : "off"}` },
+      h("div", { class: "top" },
+        h("span", { class: "ico", style: { "--tint": SRC_TINT[s.type] || "var(--accent)" } }, icon(SRC_ICON[s.type] || "globe")),
+        h("div", { class: "name" }, s.name, s.builtin ? null : h("span", { class: "tagline", style: { marginLeft: "8px" } }, "設定檔")),
+        switchEl(on, (v) => toggle(s, v))),
+      h("div", { class: "desc" }, s.about || typeLabel("sources", s.type)),
+      h("div", { class: "foot" },
+        h("span", { class: `dot ${dot}` }), h("span", {}, status),
+        on && !needLogin && s.last_run ? h("span", { class: "chipline" }, `${s.count} 款`) : null,
+        h("span", { class: "grow" }),
         on && needLogin ? h("button", { class: "btn small", onclick: steamLogin }, "登入 Steam")
-          : on ? h("button", { class: "btn small subtle", onclick: () => startScan([s.name]) }, "立即檢查") : null,
-        switchEl(on, (v) => toggle(s, v))));
+          : on ? h("button", { class: "btn small subtle", onclick: () => startScan([s.name]) }, "立即檢查") : null));
   };
   const minutes = st.interval_minutes ?? 360;
   const hourOpts = HOURS.map((x) => [x * 60, `每 ${x} 小時`]);
@@ -968,8 +1006,8 @@ VIEWS.sources = () => {
   const builtin = list.filter((s) => s.builtin), extra = list.filter((s) => !s.builtin);
   return h("div", {},
     intro("NekoDeals 會定時到這些地方找特價。查詢方式都已經設定好，只要決定要不要開。", "sources"),
-    h("div", { class: "stack" }, builtin.map(card)),
-    extra.length ? h("div", { class: "stack" }, h("div", { class: "stack-title" }, "其他來源（寫在設定檔裡）"), extra.map(card)) : null,
+    h("div", { class: "tiles" }, builtin.map(card)),
+    extra.length ? [h("div", { class: "stack-title", style: { margin: "32px 0 12px" } }, "其他來源（寫在設定檔裡）"), h("div", { class: "tiles" }, extra.map(card))] : null,
     h("div", { class: "stack" }, h("div", { class: "stack-title" }, "檢查方式"),
       settingCard("多久檢查一次", "限時免費會自動檢查得比較勤，不用另外設定",
         select(minutes, hourOpts, (v) => saveSetting("interval_minutes", +v)), "clock"),
@@ -1025,7 +1063,7 @@ VIEWS.activity = () => {
 };
 
 // ------------------------------------------------------------------ settings
-const ACCENTS = ["#0f6cbd", "#0f8b8d", "#107c10", "#c77700", "#c42b1c", "#8764b8"];
+const ACCENTS = ["#ff8a3d", "#ff5c8a", "#4c9dff", "#22c3b0", "#5cc96b", "#a57cff"];
 
 VIEWS.settings = () => {
   const raw = S.config || {};
@@ -1036,9 +1074,9 @@ VIEWS.settings = () => {
 
   const sysAccent = S.info.system_accent;
   const accentCtl = h("div", { class: "swatches" },
-    sysAccent ? h("span", { class: `swatch ${!ui.accent || ui.accent === "system" ? "on" : ""}`, title: "跟隨 Windows", style: { background: sysAccent[document.documentElement.dataset.theme] },
-      onclick: () => { saveUi({ accent: "system" }); rerender(); } }) : null,
-    ACCENTS.map((c) => h("span", { class: `swatch ${ui.accent === c ? "on" : ""}`, style: { background: c }, onclick: () => { saveUi({ accent: c }); rerender(); } })));
+    sysAccent ? h("span", { class: `swatch ${ui.accent === "windows" ? "on" : ""}`, title: "跟隨 Windows", style: { background: sysAccent[document.documentElement.dataset.theme] },
+      onclick: () => { saveUi({ accent: "windows" }); rerender(); } }) : null,
+    ACCENTS.map((c, i) => h("span", { class: `swatch ${ui.accent === c || (!i && !/^#/.test(ui.accent || "") && !(ui.accent === "windows" && sysAccent)) ? "on" : ""}`, style: { background: c }, onclick: () => { saveUi({ accent: c }); rerender(); } })));
 
   const [qa, qb] = (st.quiet_hours || "").split("-");
   const qStart = h("input", { type: "time", value: qa || "23:00" }), qEnd = h("input", { type: "time", value: qb || "08:00" });

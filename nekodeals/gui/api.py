@@ -26,7 +26,7 @@ from ..steam_account import SteamError
 
 log = logging.getLogger("nekodeals.gui")
 
-UI_DEFAULTS = {"theme": "system", "accent": "system", "close_to_tray": True, "start_minimized": False,
+UI_DEFAULTS = {"theme": "system", "accent": "", "close_to_tray": True, "start_minimized": False,
                "card_size": "normal"}
 
 FIELD_LABELS = {

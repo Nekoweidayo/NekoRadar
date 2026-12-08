@@ -12,14 +12,16 @@
 
 ## 下載
 
-1. 到 [Releases](https://github.com/Nekoweidayo/NekoRadar/releases) 下載 `NekoRadar-版本-win64.zip`
-2. 解壓縮到任何資料夾，執行 `NekoRadar.exe`
+1. 到 [Releases](https://github.com/Nekoweidayo/NekoRadar/releases) 下載 `NekoRadar-版本-setup.exe`
+2. 執行它，選擇安裝位置，按下一步就好。不需要系統管理員權限。
 
 需要 Windows 10 或 11。
 
-第一次執行時，Windows 可能會跳出「Windows 已保護您的電腦」，因為這個程式沒有付費的數位簽章。按「其他資訊」→「仍要執行」就可以了。
+執行安裝檔時，Windows 可能會跳出「Windows 已保護您的電腦」，因為這個程式沒有付費的數位簽章。按「其他資訊」→「仍要執行」就可以了。
 
-更新：程式會在有新版本時提醒你（可以在設定裡關掉）。下載新的 zip，覆蓋原本的資料夾即可，設定和資料都會保留。
+不想安裝的話，也可以下載 `NekoRadar-版本-win64.zip`，解壓縮後直接執行 `NekoRadar.exe`。
+
+更新：程式會在有新版本時提醒你（可以在設定裡關掉）。下載新的安裝檔執行一次即可，設定和資料都會保留。
 
 ## 怎麼用
 
@@ -44,7 +46,7 @@ Steam 登入不會存你的密碼，只會存登入憑證，而且用 Windows �
 `%APPDATA%\NekoRadar`。
 
 **怎麼移除？**
-執行程式資料夾裡的 `Uninstall.exe`。它會關閉程式、取消開機自動執行，並問你要不要一起刪除設定和資料。
+到 Windows「設定 → 應用程式 → 已安裝的應用程式」找到 NekoRadar 解除安裝。它會關閉程式、取消開機自動執行，並問你要不要一起刪除設定和資料。用 zip 版的話，結束程式後刪掉資料夾即可。
 
 **價格歷史從哪來？**
 程式每次檢查都會記下價格。另外會下載本專案每天整理的 Steam 台灣區特價紀錄（只下載，不會上傳任何東西）。想看更久以前的價格，可以在進階設定填自己的 [IsThereAnyDeal](https://isthereanydeal.com/) API 金鑰。

@@ -30,18 +30,16 @@ if ($LASTEXITCODE -ne 0) { throw "pyinstaller failed" }
 & $py tools\collect_licenses.py dist\NekoRadar\licenses
 if ($LASTEXITCODE -ne 0) { throw "license collection failed" }
 
-# Uninstall.exe: a small one-file exe (standard library only) next to NekoRadar.exe
-& $py -m PyInstaller --noconfirm --windowed --onefile --name Uninstall `
-    --icon "$PSScriptRoot\nekoradar\gui\web\icon.ico" `
-    --version-file "$PSScriptRoot\build\version_info.txt" `
-    --distpath build\uninstall --workpath build\uninstall-work --specpath build `
-    nekoradar\uninstall.py
-if ($LASTEXITCODE -ne 0) { throw "uninstaller build failed" }
-
-Copy-Item README.md, LICENSE, build\uninstall\Uninstall.exe dist\NekoRadar\
+Copy-Item README.md, LICENSE dist\NekoRadar\
 
 $version = (& $py -c "import nekoradar; print(nekoradar.__version__)").Trim()
 $zip = "dist\NekoRadar-$version-win64.zip"
 if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path dist\NekoRadar -DestinationPath $zip
-Write-Output "built dist\NekoRadar\NekoRadar.exe and $zip"
+# The installer (Inno Setup 7: winget install --id JRSoftware.InnoSetup.7 -e)
+$iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe", "$env:ProgramFiles\Inno Setup 7\ISCC.exe") |
+    Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $iscc) { throw "Inno Setup 7 not found (ISCC.exe)" }
+& $iscc /Q "/DAppVersion=$version" installer.iss
+if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
+Write-Output "built dist\NekoRadar-$version-setup.exe and $zip"

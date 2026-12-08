@@ -1,0 +1,97 @@
+; NekoRadar installer (Inno Setup 7). Built by build.ps1:
+;   ISCC /DAppVersion=0.1.0 installer.iss  ->  dist\NekoRadar-0.1.0-setup.exe
+; Installs for the current user only (no administrator rights needed).
+
+#ifndef AppVersion
+  #define AppVersion "0.0.0"
+#endif
+
+[Setup]
+AppId={{6F3C2A51-8E4D-4B7A-9C1E-5D2B7A9F4E30}
+AppName=NekoRadar
+AppVersion={#AppVersion}
+AppVerName=NekoRadar {#AppVersion}
+AppPublisher=Nekoweidayo
+AppPublisherURL=https://github.com/Nekoweidayo/NekoRadar
+AppSupportURL=https://github.com/Nekoweidayo/NekoRadar/issues
+AppUpdatesURL=https://github.com/Nekoweidayo/NekoRadar/releases/latest
+AppCopyright=Copyright (C) 2026 Nekoweidayo
+VersionInfoVersion={#AppVersion}
+PrivilegesRequired=lowest
+DefaultDirName={autopf}\NekoRadar
+DisableDirPage=no
+DisableProgramGroupPage=yes
+UsePreviousAppDir=yes
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+OutputDir=dist
+OutputBaseFilename=NekoRadar-{#AppVersion}-setup
+SetupIconFile=nekoradar\gui\web\icon.ico
+UninstallDisplayIcon={app}\NekoRadar.exe
+UninstallDisplayName=NekoRadar
+LicenseFile=LICENSE
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+CloseApplications=force
+
+[Languages]
+Name: "zh_tw"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "建立桌面捷徑"; GroupDescription: "其他選項："
+
+[Files]
+Source: "dist\NekoRadar\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[InstallDelete]
+; old builds: files that newer versions no longer ship
+Type: filesandordirs; Name: "{app}\_internal"
+Type: files; Name: "{app}\Uninstall.exe"
+
+[Icons]
+Name: "{autoprograms}\NekoRadar"; Filename: "{app}\NekoRadar.exe"
+Name: "{autodesktop}\NekoRadar"; Filename: "{app}\NekoRadar.exe"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\NekoRadar.exe"; Description: "啟動 NekoRadar"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{sys}\taskkill.exe"; Parameters: "/f /im NekoRadar.exe"; Flags: runhidden; RunOnceId: "StopApp"
+
+[Code]
+procedure StopApp();
+var
+  Code: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im NekoRadar.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopApp();  { NekoRadar keeps running in the tray: close it before replacing its files }
+  Result := '';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Data: String;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    { "start with Windows" is written by the app itself }
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'NekoRadar');
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'NekoDeals');
+  end;
+  if CurUninstallStep = usPostUninstall then
+  begin
+    Data := ExpandConstant('{userappdata}\NekoRadar');
+    if DirExists(Data) and not UninstallSilent() then
+      if MsgBox('要一起刪除你的設定和資料嗎？' + #13#10#13#10 +
+                '包含提醒規則、通知方式、價格紀錄和 Steam 登入。' + #13#10 +
+                '選「否」會保留，之後重新安裝可以繼續使用。' + #13#10#13#10 + '位置：' + Data,
+                mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+        DelTree(Data, True, True, True);
+  end;
+end;

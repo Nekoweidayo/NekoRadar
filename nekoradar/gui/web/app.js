@@ -611,7 +611,7 @@ const SIMPLE = [
   { id: "cnt", text: "評論數至少", field: "review_count", op: ">=", unit: "則", def: 1000 },
   { id: "tags", text: "有這些標籤", field: "tags", op: "contains_any", tags: true, hint: "有其中一個就算" },
   { id: "notags", text: "排除這些標籤", field: "tags", op: "contains_none", tags: true, hint: "有其中一個就不通知" },
-  { id: "title", text: "名稱包含", field: "title", op: "contains", text_value: true, ph: "例如：Resident Evil" },
+  { id: "title", text: "名稱包含", field: "title", op: "contains", text_value: true, ph: "例如：Hollow Knight", hint: "會直接到 Steam 搜尋這個名稱" },
   { id: "low", text: "現在是這台電腦記錄到的最低價", cond: { field: "at_history_low", op: "==", value: true } },
   { id: "owned", text: "不要通知我已經擁有的（需登入 Steam）", cond: { field: "owned", op: "!=", value: true } },
 ];
@@ -753,7 +753,7 @@ const TEMPLATES = [
     rule: { conditions: [C.price(100), C.rev(80)] } },
   { icon: "down", name: "史低提醒", about: "價格是這台電腦記錄到的最低時通知",
     rule: { conditions: [{ field: "at_history_low", op: "==", value: true }, C.disc(1)] } },
-  { icon: "search", name: "指定遊戲", about: "名稱有某些字的遊戲打折時通知",
+  { icon: "search", name: "指定遊戲", about: "等某款遊戲打折：直接到 Steam 搜尋它",
     rule: { conditions: [{ field: "title", op: "contains", value: "" }] } },
   { icon: "plus", name: "從空白開始", about: "自己勾選要哪些條件", rule: { conditions: [] } },
 ];
@@ -1037,7 +1037,7 @@ function entityEditor(kind, name) {
   const initial = snapshot();
 }
 
-const SRC_ICON = { epic_promotions: "gift", steam_search: "tag", steam_wishlist: "heart", steam_apps: "list" };
+const SRC_ICON = { epic_promotions: "gift", steam_search: "tag", steam_wishlist: "heart", steam_apps: "list", steam_terms: "search" };
 const REGIONS = [["tw", "台灣"], ["hk", "香港"], ["jp", "日本"], ["kr", "韓國"], ["us", "美國"], ["gb", "英國"], ["cn", "中國"]];
 const HOURS = [1, 2, 3, 6, 12, 24];
 
@@ -1067,13 +1067,21 @@ VIEWS.sources = () => {
     }
     await reloadDeals(); rerender();
   };
-  const SRC_TINT = { epic_promotions: "#ffc94d", steam_search: "#5aa9ff", steam_wishlist: "#ff6b9a" };
+  const SRC_TINT = { epic_promotions: "#ffc94d", steam_search: "#5aa9ff", steam_wishlist: "#ff6b9a", steam_terms: "#3ddc84" };
+  const count = st.steam_specials_count || 1000;
+  const countOpts = [200, 500, 1000, 2000].map((n) => [n, `抓 ${n.toLocaleString()} 款`]);
+  if (!countOpts.some(([n]) => n === count)) countOpts.push([count, `抓 ${count.toLocaleString()} 款`]);
+  const extraCtl = (s) => s.name === "Steam 特價" && s.enabled !== false
+    ? stopClick(select(count, countOpts, async (v) => { await saveSetting("steam_specials_count", +v, "已儲存，下次檢查會用新的數量"); rerender(); }))
+    : null;
   const card = (s) => {
     const on = s.enabled !== false;
     const needLogin = s.type === "steam_wishlist" && !S.steam?.logged_in;
-    const dot = !on ? "off" : needLogin ? "off" : s.failing ? "bad" : "";
+    const noTerms = s.type === "steam_terms" && !(s.terms || []).length;
+    const dot = !on || needLogin || noTerms ? "off" : s.failing ? "bad" : "";
     const status = !on ? "已關閉"
       : needLogin ? "登入 Steam 後才會使用"
+      : noTerms ? "還沒有「名稱包含」的規則，目前不會搜尋"
       : s.failing ? "上次失敗，稍後自動再試"
       : s.last_run ? `${fmtTime(s.last_run)} 檢查過` + (s.next_run && s.next_run > now() + 60 ? `，${later(s.next_run)}再查` : "")
       : "還沒檢查過";
@@ -1082,12 +1090,13 @@ VIEWS.sources = () => {
         h("span", { class: "ico", style: { "--tint": SRC_TINT[s.type] || "var(--accent)" } }, icon(SRC_ICON[s.type] || "globe")),
         h("div", { class: "name" }, s.name, s.builtin ? null : h("span", { class: "tagline", style: { marginLeft: "8px" } }, "設定檔")),
         switchEl(on, (v) => toggle(s, v), `開啟／關閉「${s.name}」`)),
-      h("div", { class: "desc" }, s.about || typeLabel("sources", s.type)),
+      h("div", { class: "desc" }, s.about || typeLabel("sources", s.type),
+        on && !noTerms && s.terms?.length ? h("div", { class: "terms" }, `搜尋：${s.terms.join("、")}`) : null),
       h("div", { class: "foot" },
         h("span", { class: `dot ${dot}` }), h("span", {}, status),
         on && !needLogin && s.last_run ? h("span", { class: "chipline" }, `${s.count} 款`) : null,
         h("span", { class: "grow" }),
-        on && needLogin ? h("button", { class: "btn small", onclick: steamLogin }, "登入 Steam") : null));
+        on && needLogin ? h("button", { class: "btn small", onclick: steamLogin }, "登入 Steam") : extraCtl(s)));
   };
   const minutes = st.interval_minutes ?? 360;
   const hourOpts = HOURS.map((x) => [x * 60, `每 ${x} 小時`]);
@@ -1252,7 +1261,8 @@ const GUIDES = {
     steps: [
       "NekoRadar 會定時到 Steam 和 Epic 查詢特價，這些查詢方式都已經內建好了。",
       "Epic 免費遊戲：每週的免費遊戲和下週預告。Steam 限時免費：原本要錢、現在可以免費領的遊戲。",
-      "Steam 特價：評價最高的 200 款特價遊戲。Steam 願望清單：登入 Steam 後，你願望清單裡的特價。",
+      "Steam 特價：評價最高的特價遊戲，預設 1,000 款，可以在卡片上改成 200～2,000 款。越多越完整，但每次檢查越久（1,000 款約 1 分鐘，在背景進行）。",
+      "Steam 願望清單：登入 Steam 後，你願望清單裡的特價。Steam 指定遊戲：提醒規則裡用「名稱包含」指定的遊戲，會直接到 Steam 搜尋，不受上面的數量限制。",
       "不需要的關掉即可。「商店地區」決定價格和遊戲名稱用哪個地區的。",
     ],
   },

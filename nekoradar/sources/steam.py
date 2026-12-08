@@ -195,6 +195,25 @@ class SteamSearch(SteamSource):
         return ids
 
 
+@source("steam_terms")
+class SteamTerms(SteamSource):
+    """Searches Steam by name for each game a rule asks for, so a rule like
+    "name contains Hollow Knight" works however far down the specials it is."""
+    label = "Steam 指定遊戲"
+    description = "用名稱搜尋 Steam 上正在特價的遊戲"
+    defaults = {**SteamSource.defaults, "terms": [], "per_term": 25}
+    schema = [{"key": "terms", "label": "名稱", "type": "list"}] + SteamSource.schema
+
+    def app_ids(self) -> list[int]:
+        ids: list[int] = []
+        for term in self.cfg.get("terms") or []:
+            params = {"term": term, "specials": 1, "cc": self.cfg["cc"], "l": self.cfg["language"],
+                      "infinite": 1, "json": 1, "start": 0, "count": int(self.cfg["per_term"])}
+            data = self.ctx.http.get_json(SEARCH, params)
+            ids += [r["appid"] for r in parse_search_html(data.get("results_html", ""))]
+        return ids
+
+
 @source("steam_wishlist")
 class SteamWishlist(SteamSource):
     """A public wishlist (profile privacy: game details must be public)."""

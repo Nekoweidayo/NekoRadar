@@ -195,6 +195,58 @@ appids = [620]
         w = SteamWishlist("w", {"steamid": "auto"}, Context(None, Store(":memory:"), {}))
         self.assertEqual(w.app_ids(), [])
 
+    def _load(self, text):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "config.toml"
+            p.write_text(text, encoding="utf-8")
+            return load(p)
+
+    def test_specials_count(self):
+        self.assertEqual(self._load("").sources["Steam 特價"]["pages"], 20)        # default 1000
+        c = self._load('[settings]' + chr(10) + 'steam_specials_count = 500' + chr(10))
+        self.assertEqual(c.sources["Steam 特價"]["pages"], 10)
+        c = self._load('[settings]' + chr(10) + 'steam_specials_count = 99999' + chr(10))             # capped
+        self.assertEqual(c.sources["Steam 特價"]["pages"], 60)
+        c = self._load('[settings]' + chr(10) + 'steam_specials_count = "lots"' + chr(10))            # nonsense: default
+        self.assertEqual(c.sources["Steam 特價"]["pages"], 20)
+
+    def test_title_rules_feed_the_search(self):
+        c = self._load("""
+[[rules]]
+name = "a"
+conditions = [{ field = "title", op = "contains", value = "Hollow Knight" }]
+[[rules]]
+name = "b"
+enabled = false
+conditions = [{ field = "title", op = "contains", value = "Celeste" }]
+[[rules]]
+name = "c"
+conditions = [{ field = "title", op = "contains", value = "hollow knight" }]
+""")
+        self.assertEqual(c.sources["Steam 指定遊戲"]["terms"], ["Hollow Knight"])  # enabled only, no duplicates
+
+    def test_terms_search_steam(self):
+        import json
+        from pathlib import Path
+        from nekoradar.sources import Context
+        from nekoradar.sources.steam import SteamTerms
+        page = json.loads((Path(__file__).parent / "fixtures" / "steam_search.json").read_text(encoding="utf-8"))
+        asked = []
+
+        class Http:
+            def get_json(self, url, params=None):
+                asked.append(params)
+                return page
+
+        t = SteamTerms("t", {"terms": ["Hollow Knight", "Celeste"]}, Context(Http(), Store(":memory:"), {}))
+        ids = t.app_ids()
+        self.assertTrue(ids)
+        self.assertEqual([a["term"] for a in asked], ["Hollow Knight", "Celeste"])
+        self.assertTrue(all(a["specials"] == 1 for a in asked))
+        self.assertEqual(SteamTerms("t", {"terms": []}, Context(Http(), Store(":memory:"), {})).fetch(), [])
+
 
 class EpicDecimalsTest(unittest.TestCase):
     def test_zero_decimals(self):

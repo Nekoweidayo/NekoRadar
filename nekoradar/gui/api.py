@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__, autostart, qr, registry, tomlw
-from ..config import BUILTIN_SOURCES, DEFAULT_SETTINGS, ConfigError, builtin_sources, load
+from ..config import DEFAULT_SETTINGS, ConfigError, builtin_about, builtin_sources, load
 from ..engine import App
 from ..models import Deal
 from ..rules import OPS, Rule, RuleError, sort_values
@@ -98,7 +98,8 @@ class Api:
         app = c.app
         now = time.time()
         sources = []
-        listed = builtin_sources({**DEFAULT_SETTINGS, **(c.raw.get("settings") or {})})
+        settings = {**DEFAULT_SETTINGS, **(c.raw.get("settings") or {})}
+        listed = builtin_sources(settings, c.raw.get("rules"))
         for name, cfg in (c.raw.get("sources") or {}).items():
             if name not in listed:
                 listed[name] = cfg
@@ -108,7 +109,8 @@ class Api:
             fail = app.store.get(f"fail:{name}") if app else None
             sources.append({"name": name, "type": cfg.get("type"), "enabled": cfg.get("enabled", True),
                             "builtin": bool(cfg.get("builtin")),
-                            "about": BUILTIN_SOURCES.get(name, {}).get("about", ""),
+                            "about": builtin_about(name, settings),
+                            "terms": cfg.get("terms"),
                             "last_run": last, "failing": bool(fail and fail.get("ts", 0) > (last or 0)),
                             "count": app.store.count_active(name) if app else 0,
                             "next_run": app.due_at(name) if src else None})

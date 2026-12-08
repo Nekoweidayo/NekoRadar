@@ -26,7 +26,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "history_cc": "tw",           # region of the shared / IsThereAnyDeal history
     "region": "tw",               # store region for the built-in sources (prices, language)
     "sources_off": [],            # built-in sources switched off, by name
+    "steam_specials_count": 1000, # how many Steam specials to read, best reviewed first
 }
+SPECIALS_COUNTS = (200, 500, 1000, 2000)
+MAX_TERMS = 10  # title searches per check, from the rules that name a game
 
 # The sources everyone uses. Their queries are fixed here; the UI only switches them
 # on or off. [sources] in config.toml can still add others (or override one by name).
@@ -35,9 +38,11 @@ BUILTIN_SOURCES: dict[str, dict[str, Any]] = {
                     "about": "Epic 每週免費遊戲和下週預告"},
     "Steam 限時免費": {"type": "steam_search", "params": {"specials": 1, "maxprice": "free"},
                      "interval_minutes": 120, "about": "原本要錢、現在可以免費領的 Steam 遊戲"},
-    "Steam 特價": {"type": "steam_search", "pages": 4,
+    "Steam 特價": {"type": "steam_search", "pages": 20,
                  "params": {"specials": 1, "category1": 998, "sort_by": "Reviews_DESC"},
-                 "about": "評價最高的 200 款特價遊戲"},
+                 "about": "評價最高的 {count} 款特價遊戲"},
+    "Steam 指定遊戲": {"type": "steam_terms",
+                    "about": "「名稱包含」規則裡寫的遊戲，直接到 Steam 搜尋，排名再後面也找得到"},
     "Steam 願望清單": {"type": "steam_wishlist", "steamid": "auto",
                     "about": "你願望清單裡正在特價的遊戲（需登入 Steam）"},
 }
@@ -45,7 +50,33 @@ LANG = {"tw": ("tchinese", "zh-Hant"), "hk": ("tchinese", "zh-Hant"), "cn": ("sc
         "jp": ("japanese", "ja"), "kr": ("koreana", "ko")}
 
 
-def builtin_sources(settings: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def specials_count(settings: dict[str, Any]) -> int:
+    try:
+        n = int(settings.get("steam_specials_count") or DEFAULT_SETTINGS["steam_specials_count"])
+    except (TypeError, ValueError):
+        n = DEFAULT_SETTINGS["steam_specials_count"]
+    return max(50, min(3000, n // 50 * 50))
+
+
+def title_terms(rules: list[dict[str, Any]] | None) -> list[str]:
+    """Words from enabled rules' "name contains" conditions, searched on Steam directly."""
+    out: list[str] = []
+    for r in rules or []:
+        if not isinstance(r, dict) or r.get("enabled") is False:
+            continue
+        for c in r.get("conditions") or []:
+            if isinstance(c, dict) and c.get("field") == "title" and c.get("op") == "contains":
+                v = str(c.get("value") or "").strip()
+                if v and v.lower() not in (t.lower() for t in out):
+                    out.append(v)
+    return out[:MAX_TERMS]
+
+
+def builtin_about(name: str, settings: dict[str, Any]) -> str:
+    return BUILTIN_SOURCES.get(name, {}).get("about", "").replace("{count}", f"{specials_count(settings):,}")
+
+
+def builtin_sources(settings: dict[str, Any], rules: list[dict[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
     region = str(settings.get("region") or "tw").lower()
     steam_lang, epic_locale = LANG.get(region, ("english", "en-US"))
     off = set(settings.get("sources_off") or [])
@@ -56,6 +87,10 @@ def builtin_sources(settings: dict[str, Any]) -> dict[str, dict[str, Any]]:
             c.update(country=region.upper(), locale=epic_locale)
         else:
             c.update(cc=region, language=steam_lang)
+        if name == "Steam 特價":
+            c["pages"] = specials_count(settings) // 50
+        if c["type"] == "steam_terms":
+            c["terms"] = title_terms(rules)
         c["enabled"] = name not in off
         c["builtin"] = True
         out[name] = c
@@ -128,7 +163,8 @@ def load(path: Path | str) -> Config:
     registry.load_builtins()
     registry.load_plugins(cfg.resolve(settings["plugins_dir"]))
 
-    cfg.sources.update(builtin_sources(settings))
+    settings["steam_specials_count"] = specials_count(settings)
+    cfg.sources.update(builtin_sources(settings, raw.get("rules")))
     for name, s in (raw.get("sources") or {}).items():
         if name in BUILTIN_SOURCES and isinstance(s, dict):
             if s.get("enabled") is False and name not in settings["sources_off"]:  # older config files

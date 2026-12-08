@@ -720,8 +720,9 @@ function schemaForm(schema, values, defaults) {
       if (s.type === "secret") input.addEventListener("focus", () => (input.type = "text"));
       read = () => input.value.trim() || undefined;
     }
-    const el = s.type === "kv" || s.type === "bool" ? h("div", { class: "field" }, h("span", {}, s.label), input, s.help ? h("div", { class: "help" }, s.help) : null)
-      : field(s.label, input, s.help);
+    const help = s.guide ? h("span", {}, s.help ? s.help + "　" : "", guideLink(s.guide)) : s.help;
+    const el = s.type === "kv" || s.type === "bool" ? h("div", { class: "field" }, h("span", {}, s.label), input, help ? h("div", { class: "help" }, help) : null)
+      : field(s.label, input, help);
     (s.advanced ? adv : rows).push(el);
     if (s.advanced && values[s.key] !== undefined && values[s.key] !== "") advUsed = true;
     readers.push([s.key, read]);
@@ -935,6 +936,7 @@ VIEWS.settings = () => {
       h("div", { class: "setting", style: { alignItems: "flex-start" } }, h("div", { class: "txt" }, h("b", {}, "不再顯示的遊戲"), h("small", {}, "在特價詳細資料按「不再顯示這款」加入")), ignoreBox)),
     group("其他",
       row("資料夾", "設定和紀錄都存在這裡", h("button", { class: "btn", onclick: () => call("open_folder") }, "打開")),
+      row("使用教學", "第一次用可以先看這個", h("button", { class: "btn", onclick: () => showGuide("start") }, "快速上手")),
       row("版本", `NekoDeals ${S.info.version}`, h("span"))),
     h("details", { class: "more settings-more" }, h("summary", {}, "進階設定（一般不需要調整）"),
       group("",
@@ -957,6 +959,51 @@ async function editRawConfig() {
     } }, "儲存")]);
 }
 
+const GUIDES = {
+  start: {
+    title: "快速上手",
+    steps: [
+      "「特價」頁會列出目前的限時免費和 Steam 特價。點任何一款可以看詳細資料和價格變化。",
+      "想收到通知：到「通知方式」確認「Windows 通知」是開著的，按「傳送測試」看看會不會跳出來。也可以加一個 Discord。",
+      "想調整哪些特價要通知你：到「提醒規則」，例如把「折扣至少 70%」改成 80%。編輯時會直接顯示目前有幾款符合。",
+      "想自動領 Steam 免費遊戲：到「設定」登入 Steam，再打開「自動領取」。只會領免費的，不會購買。",
+      "關掉視窗後程式會留在右下角系統匣，繼續定時檢查。要完全結束，在系統匣的貓咪圖示按右鍵 → 結束。",
+    ],
+  },
+  discord: {
+    title: "怎麼取得 Discord Webhook 網址",
+    steps: [
+      "在 Discord 打開你要收通知的伺服器（需要有「管理 Webhook」權限，自己的伺服器就有）。",
+      "伺服器名稱 → 「伺服器設定」 → 「整合」 → 「Webhook」。",
+      "按「新 Webhook」，選擇要發訊息的頻道，名稱可以隨便取。",
+      "按「複製 Webhook 網址」，回到 NekoDeals 貼到「Webhook 網址」，按「傳送測試」確認。",
+      "這個網址等於發文的鑰匙，不要分享給別人。",
+    ],
+  },
+  itad: {
+    title: "怎麼申請 IsThereAnyDeal 金鑰",
+    steps: [
+      "到 IsThereAnyDeal 網站註冊並登入帳號（免費）。建議驗證 email，使用上限會比較高。",
+      "打開「My Apps」頁面（按下面的按鈕），註冊一個新的應用程式，名稱可以填 NekoDeals。",
+      "註冊完成後頁面會顯示 API Key，把它複製起來。",
+      "回到 NekoDeals 的「設定 → 進階設定 → IsThereAnyDeal 金鑰」，貼上後按「儲存」。",
+      "之後打開 Steam 遊戲的詳細資料，價格圖就會包含以前的特價紀錄。",
+    ],
+    url: ["打開 My Apps 頁面", "https://isthereanydeal.com/apps/my/"],
+  },
+};
+
+function showGuide(name) {
+  const g = GUIDES[name];
+  const close = openModal(g.title, [
+    h("ol", { class: "steps guide" }, g.steps.map((t) => h("li", {}, t))),
+    g.url ? h("div", {}, h("button", { class: "btn", onclick: () => call("open_url", g.url[1]) }, icon("ext"), g.url[0])) : null,
+  ], [h("button", { class: "btn primary", onclick: () => close() }, "知道了")]);
+}
+
+const guideLink = (name, text = "怎麼做？") =>
+  h("button", { type: "button", class: "linkish", onclick: (e) => { e.preventDefault(); showGuide(name); } }, text);
+
 function itadRow(row) {
   const status = h("span", { class: "muted", style: { fontSize: "13px" } }, "");
   const input = h("input", { type: "password", placeholder: "貼上 API 金鑰", autocomplete: "off", style: { width: "220px" } });
@@ -970,8 +1017,8 @@ function itadRow(row) {
     } catch {} finally { save.disabled = false; }
   } }, "儲存");
   call("itad_status").then((r) => { status.textContent = r.has_key ? "已設定" : "未設定"; }).catch(() => {});
-  return row("IsThereAnyDeal 金鑰（選填）",
-    "填了就能看到以前好幾年的完整價格紀錄。到 IsThereAnyDeal 網站註冊應用程式即可免費取得。金鑰只存在這台電腦並加密；留空按儲存就是移除。",
+  return row(h("span", {}, "IsThereAnyDeal 金鑰（選填）　", guideLink("itad", "怎麼申請？")),
+    "填了就能看到以前好幾年的完整價格紀錄，免費申請。金鑰只存在這台電腦並加密；留空按儲存就是移除。",
     h("div", { style: { display: "flex", gap: "8px", alignItems: "center" } }, status, input, save));
 }
 

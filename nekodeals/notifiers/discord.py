@@ -11,7 +11,7 @@ COLORS = {"steam": 0x1B2838, "epic": 0x2A2A2A}
 class DiscordWebhook(Notifier):
     label = "Discord"
     schema = [
-        {"key": "url", "label": "Webhook 網址", "type": "secret", "help": "Discord 頻道設定 → 整合 → Webhook → 複製網址"},
+        {"key": "url", "label": "Webhook 網址", "type": "secret", "help": "在 Discord 伺服器設定裡建立 Webhook 後複製的網址", "guide": "discord"},
         {"key": "show_image", "label": "顯示遊戲圖片", "type": "bool"},
         {"key": "username", "label": "顯示名稱", "type": "text", "advanced": True},
         {"key": "avatar_url", "label": "頭像圖片網址", "type": "text", "advanced": True},

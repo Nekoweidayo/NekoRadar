@@ -271,3 +271,5 @@ details.settings-more > summary { padding: 4px 0; }
   .nav { justify-content: center; padding: 9px 0; }
 }
 .sale-row .pct { justify-self: start; }
+.linkish { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.steps.guide { gap: 10px; line-height: 1.6; max-width: 560px; }

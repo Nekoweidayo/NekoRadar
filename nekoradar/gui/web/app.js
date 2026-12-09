@@ -1744,7 +1744,8 @@ window.nd = {
       if (data.steam_lost) {
         // One toast: the sign-in problem, with the scan summary under it instead of a second toast.
         toast(`Steam 登入已失效：${data.steam_lost}。\n到「設定」→「Steam 帳號與自動領取」按「重新登入」，重新掃 QR Code。`
-          + (errs.length ? `\n其他失敗：${errs.map(([k, v]) => `${k.replace(/^claim:/, "領取 ")}：${v}`).join("；")}` : summary ? `\n${summary}` : ""),
+          + (summary ? `\n${summary}` : "")
+          + (errs.length ? `\n其他失敗：${errs.map(([k, v]) => `${k.replace(/^claim:/, "領取 ")}：${v}`).join("；")}` : ""),
           "error", 15000);
         refreshSteam().then(() => { if (S.view === "settings") rerender(); }).catch(() => {});
       } else if (errs.length) toast(`有些項目失敗：\n${errs.map(([k, v]) => `${k.replace(/^claim:/, "領取 ")}：${v}`).join("\n")}`, "error", 9000);

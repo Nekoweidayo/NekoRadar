@@ -87,7 +87,9 @@ class Http:
         parts = urllib.parse.urlsplit(url)
         if parts.scheme not in ("http", "https"):
             raise HttpError(url, None, "只支援 http:// 或 https:// 網址")
-        host = parts.netloc
+        # hostname, not netloc: a webhook address may carry user:password@, and host goes to the log,
+        # the retry callback and the per-host spacing (the same server is one turn, whoever signs in)
+        host = parts.hostname or ""
         hdrs = {"User-Agent": self.user_agent, "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8"}
         hdrs.update(headers or {})
         last_err: HttpError | None = None

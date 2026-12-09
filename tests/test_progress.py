@@ -162,6 +162,32 @@ class ScanProgress(unittest.TestCase):
         self.assertEqual(http_detail(HttpError("u", None, "x", kind="timeout")), "連線逾時")
         self.assertEqual(http_detail(HttpError("u", None, "x", kind="connect_timeout")), "建立連線逾時")
 
+    def test_retries_never_log_or_report_a_password_in_the_address(self):
+        url = "https://neko:s3cretpass@hooks.example.com:8443/hook"
+        hosts = []
+        token = net.ON_WAIT.set(lambda host, *a: hosts.append(host))
+        try:
+            with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("down")), \
+                    mock.patch("time.sleep"), self.assertLogs("nekoradar", "WARNING") as logs:
+                with self.assertRaises(HttpError) as cm:
+                    net.Http(min_interval=0, retries=2).request(url)
+        finally:
+            net.ON_WAIT.reset(token)
+        said = "\n".join(logs.output + hosts + [str(cm.exception)])
+        self.assertNotIn("s3cretpass", said)
+        self.assertNotIn("neko:", said)
+        self.assertEqual(hosts, ["hooks.example.com"] * 2)
+        self.assertTrue(all("hooks.example.com" in line for line in logs.output), logs.output)
+
+    def test_one_turn_per_server_whatever_the_sign_in(self):
+        http = net.Http(min_interval=10)
+        with mock.patch("urllib.request.urlopen") as urlopen, mock.patch("time.sleep") as sleep:
+            urlopen.return_value.__enter__.return_value.read.return_value = b"{}"
+            http.request("https://a:1@hooks.example.com/x")
+            http.request("https://b:2@hooks.example.com/y")
+        self.assertEqual(list(http._last), ["hooks.example.com"])
+        self.assertEqual(sleep.call_count, 1)                       # the second request waited its turn
+
     def test_timeouts_and_failed_connections_are_told_apart(self):
         import socket
         cases = [(urllib.error.URLError(socket.timeout("timed out")), "connect_timeout"),

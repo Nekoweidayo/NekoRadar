@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable
 
-from . import paths, registry
+from . import paths, registry, steam_dlc
 from .config import Config, parse_quiet_hours
 from .history import History
 from .models import Deal
@@ -155,41 +155,24 @@ class App:
         appid = deal.extra.get("steam_appid")
         parent = deal.extra.get("steam_parent_appid")
         if "steam_parent_appid" not in deal.extra and deal.kind == "dlc" and appid:
-            parent = self._item_info(int(appid)).get("parent_appid")  # saved before this was kept
+            parent = steam_dlc.parent_appid(self.http, int(appid), self._region())  # saved before this was kept
         if parent and int(parent) not in self.steam.owned()["apps"]:
             # The user may have just added it in the Steam client: look again before refusing.
             if int(parent) not in self.steam.owned(refresh=True)["apps"]:
                 self._owned = (0.0, None)
-                raise self._needs_base(int(parent))
+                raise steam_dlc.needs_base_error(self.http, int(parent), self._region())
         ok = self.steam.claim(int(deal.extra["steam_packageid"]), int(appid) if appid else None)
         self._owned = (0.0, None)
         return ok
 
-    def _item_info(self, appid: int) -> dict[str, Any]:
-        from .config import LANG
-        from .sources.steam import item_info
-        region = str(self.config.settings.get("region") or "tw")
-        return item_info(self.http, appid, region, LANG.get(region, ("english",))[0])
-
-    def _needs_base(self, parent: int) -> NeedsBaseGame:
-        info = self._item_info(parent)
-        name, free = info.get("name") or f"AppID {parent}", bool(info.get("is_free"))
-        if free:
-            msg = (f"這是《{name}》的 DLC，要先有主程式才能領。《{name}》是免費遊戲，但 Steam 只讓 Steam 用戶端加入："
-                   "在 NekoRadar 按「先加入主程式」，到 Steam 視窗按「安裝」或「開始遊戲」。主程式進了收藏庫，"
-                   "再按一次領取；開著自動領取的話，NekoRadar 下次檢查時會自己領")
-        else:
-            msg = f"這是《{name}》的 DLC，你的收藏庫裡沒有主程式，Steam 不讓你領。主程式要付費，買了之後就能領"
-        return NeedsBaseGame(msg, parent, name, free)
+    def _region(self) -> str:
+        return str(self.config.settings.get("region") or "tw")
 
     def base_game(self, deal: Deal) -> dict[str, Any] | None:
-        """The missing base game of a DLC, for the drawer: {appid, name, free, url}."""
+        """The missing base game of a DLC, for the drawer: {appid, name, free, url, message};
+        free is None when Steam couldn't be asked."""
         parent = deal.extra.get("steam_parent_appid")
-        if not parent:
-            return None
-        info = self._item_info(int(parent))
-        return {"appid": int(parent), "name": info.get("name") or f"AppID {parent}",
-                "free": bool(info.get("is_free")), "url": f"https://store.steampowered.com/app/{int(parent)}/"}
+        return steam_dlc.lookup(self.http, int(parent), self._region()) if parent else None
 
     def auto_claim(self, report: ScanReport, held: bool, now: float | None = None) -> set[str]:
         """Add every free-to-keep Steam giveaway to the signed-in account."""

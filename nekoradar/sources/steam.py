@@ -199,25 +199,26 @@ def item_to_deal(item: dict[str, Any], tag_names: dict[int, str], source_name: s
     )
 
 
-def item_info(http: Any, appid: int, cc: str = "tw", language: str = "tchinese") -> dict[str, Any]:
-    """{"name", "parent_appid", "is_free"} of one store item; {} when Steam can't be reached."""
+def item_info(http: Any, appid: int, cc: str = "tw", language: str = "tchinese") -> dict[str, Any] | None:
+    """{"name", "parent_appid", "is_free"} of one store item; {} when Steam doesn't know it,
+    None when Steam can't be reached (an outage must not read as "not free")."""
+    payload = {"ids": [{"appid": int(appid)}], "context": {"language": language, "country_code": cc.upper()},
+               "data_request": {"include_basic_info": True}}
     try:
-        payload = {"ids": [{"appid": int(appid)}], "context": {"language": language, "country_code": cc.upper()},
-                   "data_request": {"include_basic_info": True}}
         data = http.get_json(GET_ITEMS, {"input_json": json.dumps(payload)})
         items = (data.get("response") or {}).get("store_items") or []
-        if items:
-            return {"name": items[0].get("name") or "",
-                    "parent_appid": (items[0].get("related_items") or {}).get("parent_appid"),
-                    "is_free": bool(items[0].get("is_free"))}
     except Exception:
-        pass
-    return {}
+        return None
+    if not items or items[0].get("success", 1) != 1:
+        return {}
+    return {"name": items[0].get("name") or "",
+            "parent_appid": (items[0].get("related_items") or {}).get("parent_appid"),
+            "is_free": bool(items[0].get("is_free"))}
 
 
 def app_name(http: Any, appid: int, cc: str = "tw", language: str = "tchinese") -> str:
     """A game's store name, for messages. Falls back to the app id."""
-    return item_info(http, appid, cc, language).get("name") or f"AppID {appid}"
+    return (item_info(http, appid, cc, language) or {}).get("name") or f"AppID {appid}"
 
 
 def _currency(formatted: str) -> str:

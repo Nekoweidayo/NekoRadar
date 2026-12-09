@@ -216,6 +216,24 @@ class AutoClaimTest(EngineTest):
         self.assertIn("要付費", str(cm.exception))
         self.assertEqual(app.base_game(self._dlc())["url"], "https://store.steampowered.com/app/99/")
 
+    def test_base_game_words_come_from_one_place(self):
+        from nekoradar.steam_account import NeedsBaseGame
+        app = self.make()
+        app.steam = FakeAccount()
+        for free in (True, False):
+            app.http = self._base_http(free)
+            with self.assertRaises(NeedsBaseGame) as cm:
+                app.claim_one(self._dlc())
+            drawer = app.base_game(self._dlc())
+            self.assertEqual(drawer["message"], str(cm.exception))      # the drawer and the notice say the same
+            self.assertIs(drawer["free"], free)
+
+    def test_engine_does_not_reach_into_the_steam_source(self):
+        import nekoradar.engine as engine
+        src = Path(engine.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("sources.steam", src)
+        self.assertNotIn("的 DLC", src)                                 # the words live in steam_dlc
+
     def test_base_game_added_just_now_is_seen(self):
         app = self.make()
         acc = FakeAccount()

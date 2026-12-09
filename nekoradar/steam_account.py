@@ -53,6 +53,16 @@ class SteamError(Exception):
     pass
 
 
+class NeedsBaseGame(SteamError):
+    """A DLC whose base game is not in the library; Steam refuses the DLC until it is.
+    A free-to-play base game can't be added from the web either (Steam answers
+    purchaseresultdetail 5, tested 2026-12-09), only by the Steam client."""
+
+    def __init__(self, message: str, appid: int, name: str, free: bool):
+        super().__init__(message)
+        self.appid, self.name, self.free = int(appid), name, free
+
+
 # ---------------------------------------------------------------- protobuf (just what we need)
 def _varint(n: int) -> bytes:
     out = bytearray()

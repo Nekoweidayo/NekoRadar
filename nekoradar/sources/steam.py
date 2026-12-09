@@ -146,7 +146,7 @@ def item_to_deal(item: dict[str, Any], tag_names: dict[int, str], source_name: s
 
 
 def item_info(http: Any, appid: int, cc: str = "tw", language: str = "tchinese") -> dict[str, Any]:
-    """{"name", "parent_appid"} of one store item; {} when Steam can't be reached."""
+    """{"name", "parent_appid", "is_free"} of one store item; {} when Steam can't be reached."""
     try:
         payload = {"ids": [{"appid": int(appid)}], "context": {"language": language, "country_code": cc.upper()},
                    "data_request": {"include_basic_info": True}}
@@ -154,7 +154,8 @@ def item_info(http: Any, appid: int, cc: str = "tw", language: str = "tchinese")
         items = (data.get("response") or {}).get("store_items") or []
         if items:
             return {"name": items[0].get("name") or "",
-                    "parent_appid": (items[0].get("related_items") or {}).get("parent_appid")}
+                    "parent_appid": (items[0].get("related_items") or {}).get("parent_appid"),
+                    "is_free": bool(items[0].get("is_free"))}
     except Exception:
         pass
     return {}

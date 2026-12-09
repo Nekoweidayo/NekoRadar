@@ -213,6 +213,7 @@ function heroCard(d, main) {
     : d.upcoming ? `${fmtTime(d.starts_at)} 開始`
     : d.ends_at ? `免費到 ${fmtTime(d.ends_at)}（${left(d.ends_at)}）` : "現在免費";
   const act = d.owned || d.upcoming || over ? null
+    : canClaim(d) && S.steam?.logged_in && d.needs_base ? ["需要主程式", () => openDeal(d)]
     : canClaim(d) && S.steam?.logged_in ? ["一鍵領取", (b) => claimNow(d, b)]
     : [d.store === "epic" ? "去 Epic 領取" : "去商店領取", () => call("open_url", d.url)];
   return h("div", { class: `hero-card ${main ? "main" : ""}`, tabindex: 0, "data-click": "", onclick: () => openDeal(d),
@@ -1436,7 +1437,34 @@ function claimBox(d) {
     return h("div", { class: "preview" }, "登入 Steam 後可以一鍵領取，或開啟自動領取。",
       h("button", { class: "btn small", style: { marginLeft: "10px" }, onclick: () => { closeDrawer(); steamLogin(); } }, "登入 Steam"));
   }
+  if (d.needs_base) return baseGameBox(d);
   return h("div", { class: "btns" }, h("button", { class: "btn primary", onclick: (e) => claimNow(d, e.currentTarget) }, "領取到 Steam 收藏庫"));
+}
+
+// A DLC whose base game isn't in the library. Steam won't let the web add even a free
+// base game, so the user adds it in the Steam client and comes back (or auto-claim does).
+function baseGameBox(d) {
+  const box = h("div", { class: "preview" }, "這是 DLC，你的收藏庫裡還沒有主程式。正在查主程式…");
+  call("steam_base_game", d.key).then((b) => {
+    if (!b) return;
+    const claim = h("button", { class: "btn", onclick: (e) => claimNow(d, e.currentTarget) }, "領取到 Steam 收藏庫");
+    if (b.free) {
+      box.replaceChildren(
+        h("div", {}, `這是《${b.name}》的 DLC，要先有主程式才能領。《${b.name}》是免費遊戲：按「先加入主程式」，`
+          + "Steam 會打開這款遊戲，按「安裝」或「開始遊戲」就會加入收藏庫。加好之後回來按「領取到 Steam 收藏庫」"
+          + (S.steam?.auto_claim ? "，或等 NekoRadar 下次檢查時自動領取。" : "。")),
+        h("div", { class: "btns", style: { marginTop: "10px" } },
+          h("button", { class: "btn primary", onclick: () => call("steam_open_game", b.appid)
+            .then(() => toast(`已請 Steam 打開《${b.name}》`, "ok", 6000)).catch(() => {}) }, "先加入主程式"),
+          claim));
+    } else {
+      box.replaceChildren(
+        h("div", {}, `這是《${b.name}》的 DLC，要先有主程式才能領。主程式要付費，買了之後就能領。`),
+        h("div", { class: "btns", style: { marginTop: "10px" } },
+          h("button", { class: "btn", onclick: () => call("open_url", b.url) }, icon("ext"), "查看主程式"), claim));
+    }
+  }).catch(() => {});
+  return box;
 }
 
 function steamGroup(group, row, raw, saveSetting) {

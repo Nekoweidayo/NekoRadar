@@ -253,6 +253,24 @@ class Api:
         return {"ok": True}
 
     @safe
+    def steam_base_game(self, key: str) -> dict[str, Any] | None:
+        """The base game a DLC giveaway needs: {appid, name, free, url}."""
+        app = self._c.require_app()
+        deal = next((d for d in app.store.active_deals() if d.key == key), None)
+        return app.base_game(deal) if deal else None
+
+    @safe
+    def steam_open_game(self, appid: int) -> bool:
+        """Ask the Steam client to add a free game (its own "Play Game" button does the same).
+        Only a number goes into the URL, so a page can't make this open anything else."""
+        appid = int(appid)
+        if appid <= 0:
+            raise ValueError("appid")
+        import os
+        os.startfile(f"steam://run/{appid}")  # type: ignore[attr-defined]
+        return True
+
+    @safe
     def rename_rule(self, old: str, new: str) -> bool:
         """Keep a renamed rule's "already notified" memory."""
         self._c.require_app().store.rename_rule(old, new)

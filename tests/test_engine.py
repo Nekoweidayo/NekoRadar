@@ -188,6 +188,78 @@ class AutoClaimTest(EngineTest):
             app.claim_one(dlc)
         self.assertEqual(app.steam.claimed, [])
 
+    def _base_http(self, free, calls=None):
+        def get_json(_self, url, params=None):
+            if calls is not None:
+                calls.append(url)
+            return {"response": {"store_items": [{"name": "Base Game", "is_free": free}]}}
+        return type("H", (), {"get_json": get_json})()
+
+    def _dlc(self):
+        return Deal(store="steam", id="3", title="Pack", kind="dlc", price_final=0, price_original=100,
+                    discount_pct=100, free_to_keep=True,
+                    extra={"steam_appid": 3, "steam_packageid": 7, "steam_parent_appid": 99})
+
+    def test_free_base_game_says_how_to_add_it(self):
+        from nekoradar.steam_account import NeedsBaseGame
+        app = self.make()
+        app.steam = FakeAccount()
+        app.http = self._base_http(True)
+        with self.assertRaises(NeedsBaseGame) as cm:
+            app.claim_one(self._dlc())
+        self.assertEqual((cm.exception.appid, cm.exception.name, cm.exception.free), (99, "Base Game", True))
+        self.assertIn("先加入主程式", str(cm.exception))
+        app.http = self._base_http(False)
+        with self.assertRaises(NeedsBaseGame) as cm:
+            app.claim_one(self._dlc())
+        self.assertFalse(cm.exception.free)
+        self.assertIn("要付費", str(cm.exception))
+        self.assertEqual(app.base_game(self._dlc())["url"], "https://store.steampowered.com/app/99/")
+
+    def test_base_game_added_just_now_is_seen(self):
+        app = self.make()
+        acc = FakeAccount()
+        acc.owned = lambda refresh=False: {"apps": {1, 99} if refresh else {1}, "packages": set()}
+        app.steam = acc
+        self.assertTrue(app.claim_one(self._dlc()))                  # stale cache, but a fresh read has it
+        self.assertEqual(acc.claimed, [7])
+
+    def test_needs_base_flag(self):
+        app = self.make()
+        app.steam = FakeAccount()
+        self.assertEqual(app.values(self._dlc())["needs_base"], 99)
+        owned_base = self._dlc()
+        owned_base.extra["steam_parent_appid"] = 1
+        self.assertIsNone(app.values(owned_base)["needs_base"])
+        app.steam.cached_owned_apps = lambda: None                    # signed out: unknown, no hint
+        app._owned = (0.0, None)
+        self.assertIsNone(app.values(self._dlc())["needs_base"])
+
+    def test_auto_claim_waits_for_the_base_game(self):
+        from nekoradar.engine import ScanReport
+        app = self.make(CONFIG.replace('quiet_hours = ""', "auto_claim_steam = true"))
+        acc = FakeAccount()
+        apps = {1}
+        acc.owned = lambda refresh=False: {"apps": set(apps), "packages": set()}
+        app.steam = acc
+        calls = []
+        app.http = self._base_http(True, calls)
+        dlc = self._dlc()
+        app.claimable = lambda: [dlc]
+        self.assertEqual(app.auto_claim(ScanReport(), held=False, now=1000), set())
+        self.assertEqual([x["rule"] for x in self.sent()], ["自動領取失敗"])
+        self.assertIn("先加入主程式", self.sent()[0]["claim_error"])
+        asked = len(calls)
+        for t in (2000, 3000, 1000 + 13 * 3600, 1000 + 40 * 3600):   # still missing, also past the 12 h retry reset
+            self.assertEqual(app.auto_claim(ScanReport(), held=False, now=t), set())
+        self.assertEqual(len(self.sent()), 1)                          # told once
+        self.assertEqual(len(calls), asked)                            # and Steam wasn't asked again
+        self.assertEqual(acc.claimed, [])
+        apps.add(99)                                                   # the user added the base game
+        self.assertEqual(app.auto_claim(ScanReport(), held=False, now=1000 + 41 * 3600), {"steam:3"})
+        self.assertEqual(acc.claimed, [7])
+        self.assertEqual(self.sent()[-1]["rule"], "自動領取")
+
     def test_off_by_default(self):
         app = self.make()
         app.steam = FakeAccount()

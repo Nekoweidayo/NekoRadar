@@ -17,7 +17,7 @@ from .net import Http, HttpError
 from .notifiers import PartialSend
 from .rules import RuleError, sort_values
 from .sources import Context, Source
-from .steam_account import SteamAccount, SteamError
+from .steam_account import NeedsBaseGame, SteamAccount, SteamError
 from .store import Store
 
 log = logging.getLogger("nekoradar")
@@ -111,6 +111,9 @@ class App:
         owned = self.owned_apps() if deal.store == "steam" else None
         appid = deal.extra.get("steam_appid")
         v["owned"] = None if owned is None or not appid else int(appid) in owned
+        parent = deal.extra.get("steam_parent_appid")
+        # A DLC whose base game the signed-in account lacks: the app offers "add the base game first".
+        v["needs_base"] = int(parent) if parent and owned is not None and int(parent) not in owned else None
         return v
 
     def owned_apps(self) -> set[int] | None:
@@ -132,20 +135,43 @@ class App:
                 and deal.extra.get("steam_packageid")):
             raise SteamError("只有 Steam 限時免費的遊戲可以領取")
         appid = deal.extra.get("steam_appid")
-        from .config import LANG
-        from .sources.steam import app_name, item_info
-        region = str(self.config.settings.get("region") or "tw")
-        lang = LANG.get(region, ("english",))[0]
         parent = deal.extra.get("steam_parent_appid")
         if "steam_parent_appid" not in deal.extra and deal.kind == "dlc" and appid:
-            parent = item_info(self.http, int(appid), region, lang).get("parent_appid")  # saved before this was kept
+            parent = self._item_info(int(appid)).get("parent_appid")  # saved before this was kept
         if parent and int(parent) not in self.steam.owned()["apps"]:
-            name = app_name(self.http, int(parent), region, lang)
-            raise SteamError(f"這是《{name}》的 DLC，你的收藏庫裡沒有主程式，Steam 不讓你領。"
-                             "先把主程式加入收藏庫（如果主程式免費，到商店頁按「開始遊戲」或「加入收藏庫」）再領")
+            # The user may have just added it in the Steam client: look again before refusing.
+            if int(parent) not in self.steam.owned(refresh=True)["apps"]:
+                self._owned = (0.0, None)
+                raise self._needs_base(int(parent))
         ok = self.steam.claim(int(deal.extra["steam_packageid"]), int(appid) if appid else None)
         self._owned = (0.0, None)
         return ok
+
+    def _item_info(self, appid: int) -> dict[str, Any]:
+        from .config import LANG
+        from .sources.steam import item_info
+        region = str(self.config.settings.get("region") or "tw")
+        return item_info(self.http, appid, region, LANG.get(region, ("english",))[0])
+
+    def _needs_base(self, parent: int) -> NeedsBaseGame:
+        info = self._item_info(parent)
+        name, free = info.get("name") or f"AppID {parent}", bool(info.get("is_free"))
+        if free:
+            msg = (f"這是《{name}》的 DLC，要先有主程式才能領。《{name}》是免費遊戲，但 Steam 只讓 Steam 用戶端加入："
+                   "在 NekoRadar 按「先加入主程式」，到 Steam 視窗按「安裝」或「開始遊戲」。主程式進了收藏庫，"
+                   "再按一次領取；開著自動領取的話，NekoRadar 下次檢查時會自己領")
+        else:
+            msg = f"這是《{name}》的 DLC，你的收藏庫裡沒有主程式，Steam 不讓你領。主程式要付費，買了之後就能領"
+        return NeedsBaseGame(msg, parent, name, free)
+
+    def base_game(self, deal: Deal) -> dict[str, Any] | None:
+        """The missing base game of a DLC, for the drawer: {appid, name, free, url}."""
+        parent = deal.extra.get("steam_parent_appid")
+        if not parent:
+            return None
+        info = self._item_info(int(parent))
+        return {"appid": int(parent), "name": info.get("name") or f"AppID {parent}",
+                "free": bool(info.get("is_free")), "url": f"https://store.steampowered.com/app/{int(parent)}/"}
 
     def auto_claim(self, report: ScanReport, held: bool, now: float | None = None) -> set[str]:
         """Add every free-to-keep Steam giveaway to the signed-in account."""
@@ -168,12 +194,28 @@ class App:
             now = time.time() if now is None else now
             mark = self.store.get(f"claim:{d.key}") or {}
             if mark.get("ends_at") != d.ends_at or now - mark.get("ts", 0) > 12 * 3600:
-                mark = {} if not mark.get("done") or mark.get("ends_at") != d.ends_at else mark
+                if mark.get("ends_at") != d.ends_at:
+                    mark = {}
+                elif not mark.get("done"):  # retry after 12 h, but keep "waiting for the base game"
+                    mark = {k: mark[k] for k in ("wait_base", "ends_at") if k in mark}
             if mark.get("done") or mark.get("tries", 0) >= 3:
                 continue
+            wait = mark.get("wait_base")
+            if wait and int(wait) not in own["apps"]:
+                continue  # still waiting for the user to add the base game; nothing to ask Steam
             try:
                 ok = self.claim_one(d)
                 err = ""
+            except NeedsBaseGame as e:
+                # Not a failed try: it works as soon as the base game is in the library.
+                self.store.put(f"claim:{d.key}", {"done": False, "tries": mark.get("tries", 0),
+                                                  "ts": mark.get("ts") or now, "ends_at": d.ends_at,
+                                                  "wait_base": e.appid})
+                report.errors[f"claim:{d.title}"] = str(e)
+                if not wait:  # say so once; then wait quietly
+                    self.store.log_event("error", "claim", f"自動領取「{d.title}」：{e}")
+                    failed.append({**self.values(d), "rule": "自動領取失敗", "claim_error": str(e)})
+                continue
             except SteamError as e:
                 ok, err = False, str(e)
             except Exception as e:  # e.g. a dropped connection: count it as a failed try, go on

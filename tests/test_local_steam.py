@@ -186,5 +186,20 @@ class WishlistAuto(unittest.TestCase):
         d.assert_not_called()
 
 
+class LocalAccountApi(unittest.TestCase):
+    def api(self):
+        from nekoradar.gui.api import Api
+        return Api(controller=None)
+
+    def test_returns_only_the_account_name(self):
+        with mock.patch.object(local_steam, "detect", return_value={"steamid": B, "account_name": "neko_main"}):
+            self.assertEqual(self.api().local_steam_account(), {"account_name": "neko_main"})
+
+    def test_nothing_found(self):
+        for found in (None, {"steamid": B, "account_name": ""}):
+            with self.subTest(found=found), mock.patch.object(local_steam, "detect", return_value=found):
+                self.assertEqual(self.api().local_steam_account(), {})
+
+
 if __name__ == "__main__":
     unittest.main()

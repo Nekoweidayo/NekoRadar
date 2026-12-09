@@ -1565,6 +1565,10 @@ function steamLogin() {
       h("div", { class: "help" }, "密碼只用來向 Steam 登入，NekoRadar 不會保存。")));
     say("");
     setTimeout(() => user.focus(), 0);
+    // prefill the account name the Steam client on this computer uses
+    window.pywebview.api.local_steam_account().then((r) => {
+      if (r?.account_name && !user.value && mode === "password") { user.value = r.account_name; pass.focus(); }
+    }).catch(() => {});
   }
   function askCode(r) {
     const code = h("input", { type: "text", placeholder: "例如 ABC12", style: { textTransform: "uppercase", width: "160px" } });

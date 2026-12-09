@@ -486,6 +486,12 @@ class StartupTest(unittest.TestCase):
         self.assertFalse(p.exists())
         self.assertIsNone(selfupdate.startup(False, self.tmp, now=1000, current="0.1.1"))  # only once
 
+    def test_notice_wording(self):
+        self.assertEqual(selfupdate.failed_notice("0.1.1", "0.1.2"),
+                         "上次自動安裝 NekoRadar 0.1.2 沒有完成，已維持原本的 0.1.1 版。"
+                         "可以再按一次「下載並安裝」，或改按「前往下載」自己安裝。")
+        self.assertTrue(selfupdate.failed_notice("0.1.1").startswith("上次自動安裝新版沒有完成"))
+
     def test_flag_without_a_folder_still_says_it(self):
         self.assertIn("沒有完成", selfupdate.startup(True, self.tmp, now=1000, current="0.1.1"))
 

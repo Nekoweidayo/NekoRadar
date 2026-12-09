@@ -275,8 +275,8 @@ NOTICE: str | None = None   # what the window says once after a failed automatic
 
 
 def failed_notice(current: str = __version__, to: str = "") -> str:
-    v = f" {to}" if to else ""
-    return (f"上次自動安裝新版{v}沒有完成，已維持原本的 {current} 版。"
+    what = f" NekoRadar {to} " if to else "新版"
+    return (f"上次自動安裝{what}沒有完成，已維持原本的 {current} 版。"
             "可以再按一次「下載並安裝」，或改按「前往下載」自己安裝。")
 
 

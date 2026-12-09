@@ -441,7 +441,8 @@ class InstallTest(unittest.TestCase):
                   "if InstallDone or not RelaunchAfterUpdate() then", "'--update-failed'"):
             self.assertIn(s, iss)
         app = (Path(__file__).resolve().parents[1] / "nekoradar" / "gui" / "app.py").read_text(encoding="utf-8")
-        self.assertIn('selfupdate.startup(update_failed="--update-failed" in argv)', app)
+        self.assertIn('selfupdate.startup(update_failed="--update-failed" in argv,', app)
+        self.assertIn('log_dir=paths.home() / "data"', app)
 
     def test_installer_iss_supports_those_arguments(self):
         iss = (Path(__file__).resolve().parents[1] / "installer.iss").read_text(encoding="utf-8-sig")
@@ -496,6 +497,19 @@ class StartupTest(unittest.TestCase):
                          "上次自動安裝 NekoRadar 0.1.2 沒有完成，已維持原本的 0.1.1 版。"
                          "可以再按一次「下載並安裝」，或改按「前往下載」自己安裝。")
         self.assertTrue(selfupdate.failed_notice("0.1.1").startswith("上次自動安裝新版沒有完成"))
+
+    def test_installer_log_is_kept_before_cleanup(self):
+        p = self.attempt("0.1.2", age=7200)
+        (p.parent / selfupdate.INSTALL_LOG).write_text("Log opened.\nSetup failed.\nLog closed.\n", encoding="utf-8")
+        old = time.time() - 7200
+        os.utime(p.parent, (old, old))
+        logs = self.tmp / "logs"
+        with self.assertLogs("nekoradar.selfupdate", "WARNING") as cm:
+            with mock.patch.object(selfupdate, "cleanup_leftovers", wraps=selfupdate.cleanup_leftovers) as clean:
+                self.assertIn("沒有完成", selfupdate.startup(True, self.tmp, now=time.time(), current="0.1.1", log_dir=logs))
+        clean.assert_called_once()
+        self.assertEqual((logs / "install-failed.log").read_text(encoding="utf-8"), "Log opened.\nSetup failed.\nLog closed.\n")
+        self.assertIn(str(logs / "install-failed.log"), "\n".join(cm.output))   # the log points at the copy
 
     def test_flag_without_a_folder_still_says_it(self):
         self.assertIn("沒有完成", selfupdate.startup(True, self.tmp, now=1000, current="0.1.1"))

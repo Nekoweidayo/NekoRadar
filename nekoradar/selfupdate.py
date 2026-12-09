@@ -281,12 +281,14 @@ def failed_notice(current: str = __version__, to: str = "") -> str:
 
 
 def startup(update_failed: bool = False, temp: Path | None = None, now: float | None = None,
-            current: str = __version__) -> str | None:
+            current: str = __version__, log_dir: Path | None = None) -> str | None:
     """At start: did the last 下載並安裝 finish? The notice to show once, or None. Then old folders go.
 
     update_failed: installer.iss opened this (old) version again with --update-failed. Without it, an
     attempt still pending after half an hour while this is not the new version also counts as failed
-    (the installer never got to the end); a younger one may still be running, so it is left alone."""
+    (the installer never got to the end); a younger one may still be running, so it is left alone.
+    log_dir: NekoRadar's own log folder; the failed attempt's install.log is copied there first,
+    because its temp folder is cleaned up later."""
     temp = temp or Path(tempfile.gettempdir())
     now = time.time() if now is None else now
     notice = None
@@ -301,7 +303,14 @@ def startup(update_failed: bool = False, temp: Path | None = None, now: float | 
                 pending.unlink()   # it worked: this is the new version
                 continue
             if update_failed or now - float(info.get("time") or 0) > 1800:
-                log.warning("automatic install of %s did not finish; installer log: %s", to, d / INSTALL_LOG)
+                kept = d / INSTALL_LOG
+                if log_dir and kept.is_file():
+                    try:
+                        log_dir.mkdir(parents=True, exist_ok=True)
+                        kept = Path(shutil.copy2(kept, log_dir / "install-failed.log"))
+                    except OSError:
+                        log.exception("copying the installer log")
+                log.warning("automatic install of %s did not finish; installer log: %s", to, kept)
                 notice = failed_notice(current, to)
                 pending.unlink()
         except (OSError, ValueError, TypeError):

@@ -439,7 +439,8 @@ def main(argv: list[str] | None = None) -> int:
     _setup_logging(paths.home())
     try:  # 下載並安裝: did the last one finish? (--update-failed: installer.iss opened this old version again)
         from .. import selfupdate
-        selfupdate.NOTICE = selfupdate.startup(update_failed="--update-failed" in argv)
+        selfupdate.NOTICE = selfupdate.startup(update_failed="--update-failed" in argv,
+                                               log_dir=paths.home() / "data")  # next to nekoradar.log
     except Exception:
         log.exception("update cleanup")
     try:  # the app was called NekoDeals: carry over its start-with-Windows entry

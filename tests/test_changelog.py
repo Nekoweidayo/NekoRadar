@@ -1,0 +1,266 @@
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from nekoradar import __version__, changelog
+from nekoradar.gui.api import Api
+
+import jsrun
+
+ROOT = Path(__file__).resolve().parents[1]
+
+README = """# NekoRadar
+
+## 更新紀錄
+
+### 0.2.0
+
+新功能
+- 新的東西
+- 另一個 `東西`，見 [說明](https://example.com)
+
+修正
+- 修好了
+
+### 0.1.1
+
+- 舊的
+
+## 授權
+
+GPL
+"""
+
+
+class SectionTest(unittest.TestCase):
+    def test_section_stops_at_next_version(self):
+        self.assertEqual(changelog.section(README, "0.1.1"), "- 舊的")
+
+    def test_section_stops_at_next_chapter_and_accepts_v(self):
+        self.assertIn("修好了", changelog.section(README, "v0.2.0"))
+        self.assertNotIn("舊的", changelog.section(README, "0.2.0"))
+        self.assertNotIn("GPL", changelog.section(README, "0.1.1"))
+
+    def test_missing_version(self):
+        self.assertEqual(changelog.section(README, "9.9.9"), "")
+        self.assertEqual(changelog.notes("9.9.9", text=README), [])
+
+    def test_blocks_titles_lists_and_inline_markup(self):
+        self.assertEqual(changelog.notes("0.2.0", text=README), [
+            {"type": "heading", "text": "新功能"},
+            {"type": "list", "items": ["新的東西", "另一個 東西，見 說明"]},
+            {"type": "heading", "text": "修正"},
+            {"type": "list", "items": ["修好了"]},
+        ])
+
+    def test_release_body_with_headings_and_paragraphs(self):
+        body = "第一個正式版。\r\n\r\n## 安裝\r\n下載下面的 `x.exe`。\r\n執行就好。\r\n\r\n## 檔案\r\n- `a`：`123`\r\n"
+        self.assertEqual(changelog.blocks(body), [
+            {"type": "text", "text": "第一個正式版。"},
+            {"type": "heading", "text": "安裝"},
+            {"type": "text", "text": "下載下面的 x.exe。\n執行就好。"},
+            {"type": "heading", "text": "檔案"},
+            {"type": "list", "items": ["a：123"]},
+        ])
+        self.assertEqual(changelog.blocks(""), [])
+
+    def test_only_a_short_line_alone_above_a_list_is_its_title(self):
+        self.assertEqual(changelog.blocks("新功能\n- a"), [{"type": "heading", "text": "新功能"},
+                                                            {"type": "list", "items": ["a"]}])
+        for text in ("這次修好了下面幾件事：", "這次修好了下面幾件事。", "第一行\n第二行",
+                     "這是一個超過二十個字的長句子所以它不會被當成標題來顯示"):
+            out = changelog.blocks(text + "\n- a")
+            self.assertEqual(out[0], {"type": "text", "text": text}, text)
+            self.assertEqual(out[1], {"type": "list", "items": ["a"]})
+
+    def test_code_blocks_stay_as_they_are(self):
+        md = "安裝：\n\n```powershell\n# 不是標題\n- 也不是清單\n  .\\setup.exe `/S`\n```\n\n## 之後"
+        self.assertEqual(changelog.blocks(md), [
+            {"type": "text", "text": "安裝："},
+            {"type": "text", "text": "# 不是標題\n- 也不是清單\n  .\\setup.exe `/S`"},
+            {"type": "heading", "text": "之後"}])
+        self.assertEqual(changelog.blocks("```\n# x"), [{"type": "text", "text": "# x"}])   # never closed
+
+    def test_html_stays_text(self):
+        self.assertEqual(changelog.blocks("- <img src=x onerror=alert(1)>"),
+                         [{"type": "list", "items": ["<img src=x onerror=alert(1)>"]}])
+
+
+class ShippedNotesTest(unittest.TestCase):
+    """The window reads README.md, so every version must have its notes there and in the build."""
+
+    def test_readme_has_notes_for_this_version(self):
+        blocks = changelog.notes(__version__, text=(ROOT / "README.md").read_text(encoding="utf-8"))
+        self.assertTrue(any(b["type"] == "list" and b["items"] for b in blocks), __version__)
+
+    def test_readme_found_from_source(self):
+        self.assertIn(f"### {__version__}", changelog.readme_text())
+
+    def test_build_bundles_readme(self):
+        self.assertIn('--add-data "README.md;."', (ROOT / "build.ps1").read_text(encoding="utf-8"))
+
+    def test_frozen_looks_inside_the_bundle_first(self):
+        with mock.patch.object(changelog.sys, "frozen", True, create=True), \
+                mock.patch.object(changelog.sys, "_MEIPASS", "C:/app/_internal", create=True):
+            first = changelog.readme_candidates()[0]
+        self.assertEqual(first, Path("C:/app/_internal") / "README.md")
+
+
+class ShowOnceTest(unittest.TestCase):
+    def test_fresh_install_gets_the_guide_not_the_notes(self):
+        self.assertFalse(changelog.should_show({}, "0.1.1"))
+
+    def test_updated_from_0_1_0(self):
+        # 0.1.0 saved seen_intro but knew nothing about seen_changelog
+        self.assertTrue(changelog.should_show({"seen_intro": True}, "0.1.1"))
+        self.assertTrue(changelog.should_show({"seen_intro": True, "seen_changelog": "0.1.0"}, "0.1.1"))
+
+    def test_once_per_version(self):
+        self.assertFalse(changelog.should_show({"seen_intro": True, "seen_changelog": "0.1.1"}, "0.1.1"))
+        self.assertTrue(changelog.should_show({"seen_intro": True, "seen_changelog": "0.1.1"}, "0.1.2"))
+        self.assertTrue(changelog.should_show({"seen_intro": True, "seen_changelog": "0.1.9"}, "0.1.10"))
+
+    def test_going_back_to_an_older_version_stays_quiet(self):
+        self.assertFalse(changelog.should_show({"seen_intro": True, "seen_changelog": "0.2.0"}, "0.1.1"))
+
+
+class ApiTest(unittest.TestCase):
+    def api(self, ui):
+        return Api(mock.Mock(ui=ui))
+
+    def test_whats_new_auto_after_update(self):
+        r = self.api({"seen_intro": True, "seen_changelog": "0.1.0"}).whats_new()
+        self.assertEqual(r["version"], __version__)
+        self.assertTrue(r["auto"])
+        self.assertTrue(r["blocks"])
+
+    def test_whats_new_quiet_once_seen(self):
+        r = self.api({"seen_intro": True, "seen_changelog": __version__}).whats_new()
+        self.assertFalse(r["auto"])
+        self.assertTrue(r["blocks"])  # 查看更新內容 still opens it
+
+    def test_whats_new_never_auto_without_notes(self):
+        with mock.patch.object(changelog, "readme_text", return_value=""):
+            r = self.api({"seen_intro": True}).whats_new()
+        self.assertEqual((r["blocks"], r["auto"]), ([], False))
+
+    def test_update_check_draws_release_notes_as_blocks(self):
+        from nekoradar import updates
+        found = {"current": __version__, "latest": "9.0.0", "newer": True, "url": "https://x",
+                 "notes": "## 新功能\n- 很棒", "checked": 1}
+        with mock.patch.object(updates, "check", return_value=dict(found)):
+            r = Api(mock.Mock()).check_update(True)
+        self.assertEqual(r["notes_blocks"], [{"type": "heading", "text": "新功能"},
+                                             {"type": "list", "items": ["很棒"]}])
+
+
+@unittest.skipUnless(jsrun.NODE, "Node.js is not installed")
+class FirstWindowTest(unittest.TestCase):
+    """app.js whatsNewAction with the real Api.whats_new: what opens after starting, and what is saved."""
+
+    def start(self, ui, version=__version__, wn=None):
+        """One start of the window: returns (what it shows, ui.json afterwards)."""
+        if wn is None:
+            with mock.patch("nekoradar.gui.api.__version__", version):
+                wn = Api(mock.Mock(ui=dict(ui))).whats_new()
+        r = jsrun.call([jsrun.function("whatsNewAction")], "whatsNewAction", [[ui, wn, version]])[0]
+        return r["show"], {**ui, **(r["save"] or {})}
+
+    def test_fresh_install_gets_the_guide_and_never_the_notes(self):
+        show, ui = self.start({})
+        self.assertEqual(show, "guide")
+        self.assertEqual(ui, {"seen_intro": True, "seen_changelog": __version__})
+        self.assertEqual(self.start(ui)[0], "none")
+
+    def test_updated_from_0_1_0_shows_the_notes_once(self):
+        show, ui = self.start({"seen_intro": True, "theme": "dark"})      # 0.1.0 never wrote seen_changelog
+        self.assertEqual(show, "notes")
+        self.assertEqual(ui, {"seen_intro": True, "theme": "dark", "seen_changelog": __version__})
+        self.assertEqual(self.start(ui), ("none", ui))                   # the next start stays quiet
+
+    def test_already_seen(self):
+        ui = {"seen_intro": True, "seen_changelog": __version__}
+        self.assertEqual(self.start(ui), ("none", ui))
+
+    def test_going_back_to_an_older_version_stays_quiet(self):
+        ui = {"seen_intro": True, "seen_changelog": "9.0.0"}
+        self.assertEqual(self.start(ui), ("none", ui))                   # and seen_changelog is not lowered
+
+    def opened(self, first, wn=None):
+        """openFirstWindow(first, wn) with recording window functions: the calls it made."""
+        rec = """
+function run(first, wn) {
+  const calls = [];
+  const rec = (name) => (...args) => { calls.push([name, ...args]); };
+  openFirstWindow(first, wn, { showGuide: rec("showGuide"), showWhatsNew: rec("showWhatsNew"), saveUi: rec("saveUi") });
+  return calls;
+}"""
+        return jsrun.call([jsrun.function("openFirstWindow"), rec], "run", [[first, wn]])[0]
+
+    def test_boot_carries_out_the_action(self):
+        self.assertIn("openFirstWindow(whatsNewAction(S.ui, wn, S.info.version), wn);", jsrun.function("boot"))
+        save = {"seen_intro": True, "seen_changelog": "0.1.1"}
+        self.assertEqual(self.opened({"show": "guide", "save": save}),
+                         [["showGuide", "start"], ["saveUi", save]])
+        wn = {"version": "0.1.1", "auto": True, "blocks": []}
+        self.assertEqual(self.opened({"show": "notes", "save": {"seen_changelog": "0.1.1"}}, wn),
+                         [["showWhatsNew", wn, True], ["saveUi", {"seen_changelog": "0.1.1"}]])
+        self.assertEqual(self.opened({"show": "none", "save": None}, wn), [])
+
+    def test_a_start_after_an_update_opens_the_notes_once_and_saves(self):
+        """whatsNewAction and openFirstWindow together, with the real Api.whats_new."""
+        ui = {"seen_intro": True}
+        wn = Api(mock.Mock(ui=dict(ui))).whats_new()
+        first = jsrun.call([jsrun.function("whatsNewAction")], "whatsNewAction", [[ui, wn, __version__]])[0]
+        calls = self.opened(first, wn)
+        self.assertEqual([c[0] for c in calls], ["showWhatsNew", "saveUi"])
+        self.assertEqual(calls[1][1], {"seen_changelog": __version__})
+
+    def test_the_intro_line_only_when_it_opens_by_itself(self):
+        src = jsrun.source()
+        intro = jsrun.call([jsrun.function("whatsNewIntro")], "whatsNewIntro", [["0.1.1"]])[0]
+        self.assertEqual(intro, "NekoRadar 已更新到 0.1.1。這個說明只會自動顯示一次，"
+                                "之後可以在「設定」最下面的「查看更新內容」再打開。")
+        self.assertIn('ui.showWhatsNew(wn, true)', jsrun.function("openFirstWindow"))  # after an update: with it
+        self.assertIn('onclick: () => showWhatsNew() }, "查看更新內容"', src)          # from 設定: without it
+        self.assertIn("auto ? h(", jsrun.function("showWhatsNew"))
+
+    def test_whats_new_failing_shows_nothing_and_saves_nothing(self):
+        ui = {"seen_intro": True, "seen_changelog": "0.1.0"}
+        for wn in ({"error": "讀不到 README"}, False):                    # an error answer, or the call threw
+            self.assertEqual(self.start(ui, wn=wn), ("none", ui))
+
+
+class NotesStayTextTest(unittest.TestCase):
+    """Release notes come from GitHub; the window must draw them as text, never as HTML."""
+    HTML_SINKS = ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "DOMParser")
+
+    def test_no_html_sinks_in_the_notes_windows(self):
+        for name in ("h", "notesEl", "showWhatsNew", "showUpdate"):
+            body = jsrun.function(name)
+            for sink in self.HTML_SINKS:
+                self.assertNotIn(sink, body, name)
+
+    @unittest.skipUnless(jsrun.NODE, "Node.js is not installed")
+    def test_markup_in_notes_ends_up_as_text_nodes(self):
+        fake_dom = """
+class Node { constructor(tag) { this.tag = tag; this.kids = []; this.attrs = {}; }
+  append(...k) { this.kids.push(...k); } setAttribute(k, v) { this.attrs[k] = v; }
+  addEventListener() {}
+  set innerHTML(v) { throw new Error("innerHTML used"); } }
+class Text extends Node { constructor(t) { super("#text"); this.text = t; } }
+const document = { createElement: (t) => new Node(t), createTextNode: (t) => new Text(t) };
+const dump = (n) => n.tag === "#text" ? n.text : { tag: n.tag, kids: n.kids.map(dump) };
+const notes = (blocks) => dump(notesEl(blocks));
+"""
+        evil = "<img src=x onerror=alert(1)>"
+        blocks = [{"type": "heading", "text": evil}, {"type": "list", "items": [evil]}, {"type": "para", "text": evil}]
+        tree = jsrun.call([fake_dom, jsrun.function("h"), jsrun.function("notesEl")], "notes", [[blocks]])[0]
+        self.assertEqual(tree, {"tag": "div", "kids": [
+            {"tag": "h4", "kids": [evil]},
+            {"tag": "ul", "kids": [{"tag": "li", "kids": [evil]}]},
+            {"tag": "p", "kids": [evil]}]})
+
+
+if __name__ == "__main__":
+    unittest.main()

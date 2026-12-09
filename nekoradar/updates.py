@@ -34,6 +34,6 @@ def check(http: Http | None = None, force: bool = False, now: float | None = Non
     _cache.clear()
     _cache.update(current=__version__, latest=tag.lstrip("vV"),
                   newer=bool(tag) and version_tuple(tag) > version_tuple(__version__),
-                  url=data.get("html_url") or RELEASES, notes=str(data.get("body") or "")[:2000],
+                  url=data.get("html_url") or RELEASES, notes=str(data.get("body") or "")[:8000],
                   checked=now)
     return dict(_cache)

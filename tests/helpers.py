@@ -32,9 +32,10 @@ class FakeHttp:
             if url.startswith(prefix):
                 if isinstance(data, Exception):
                     raise data
-                if "GetItems" in url:  # answer only the app ids asked for
-                    wanted = {i["appid"] for i in json.loads(params["input_json"])["ids"]}
-                    items = [i for i in data["response"]["store_items"] if i["id"] in wanted]
+                if "GetItems" in url:  # answer only the ids asked for (apps, packages, bundles)
+                    kinds = {"appid": 0, "packageid": 1, "bundleid": 2}
+                    wanted = {(kinds[k], v) for i in json.loads(params["input_json"])["ids"] for k, v in i.items()}
+                    items = [i for i in data["response"]["store_items"] if (i.get("item_type", 0), i["id"]) in wanted]
                     return {"response": {"store_items": items}}
                 return data
         raise AssertionError(f"unexpected GET {url}")

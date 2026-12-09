@@ -120,7 +120,7 @@ class Store:
                 found = [s for s in found if s in keep]
                 if not found:
                     continue
-            deal = Deal.from_dict(json.loads(r["data"]))
+            deal = _load(r["data"])
             deal.source, deal.sources = found[0], found
             out.append(deal)
         return out
@@ -238,7 +238,7 @@ class Store:
     @locked
     def deal(self, key: str) -> Deal | None:
         row = self.db.execute("SELECT data FROM deals WHERE key=?", (key,)).fetchone()
-        return Deal.from_dict(json.loads(row["data"])) if row else None
+        return _load(row["data"]) if row else None
 
     @locked
     def keys_like(self, pattern: str) -> list[str]:
@@ -249,3 +249,14 @@ class Store:
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO kv VALUES (?,?,?)",
                             (k, json.dumps(v, ensure_ascii=False), int(time.time())))
+
+
+def _load(data: str) -> Deal:
+    """A saved deal, brought up to date with what newer versions store.
+    0.1.0 saved Steam packages and bundles (they carry steam_included_appids) without the
+    kind_rules_only flag, so until the next scan they would reach every rule: add it here."""
+    from .rules import KIND_RULES_ONLY
+    deal = Deal.from_dict(json.loads(data))
+    if "steam_included_appids" in deal.extra and KIND_RULES_ONLY not in deal.extra:
+        deal.extra[KIND_RULES_ONLY] = not deal.free_to_keep
+    return deal

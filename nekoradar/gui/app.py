@@ -18,6 +18,7 @@ from typing import Any
 from .. import paths
 from ..config import ConfigError, load
 from ..engine import App
+from ..progress import ScanProgress
 from ..steam_account import SteamAccount
 from ..store import Store
 from .api import UI_DEFAULTS, Api, backup, dump, validate_text
@@ -44,7 +45,7 @@ class Controller:
         self.tray = None
         self.quitting = False
         self.scanning = False
-        self.progress = ""
+        self.progress: dict[str, Any] = {}  # ScanProgress.as_dict() while scanning
         self.last_scan: dict[str, Any] | None = None
         self._lock = threading.RLock()
         self._wake = threading.Event()
@@ -161,26 +162,32 @@ class Controller:
         if only_due and not stored_only and not any(app.due(n, time.time()) for n in app.sources):
             return
         self.scanning = True
-        self.push("scan_start", {})
+        prog = ScanProgress(started=time.time())
+        self.progress = prog.as_dict()
+        self.push("scan_start", self.progress)
 
         def progress(stage: str, info: dict) -> None:
-            self.progress = f"正在掃描 {info['name']}…" if stage == "source" else ""
-            self.push("scan_progress", {"text": self.progress})
+            if not prog.apply(stage, info, time.time()):
+                return
+            self.progress = prog.as_dict()
+            self.push("scan_progress", self.progress)
             if self.tray:
-                self.tray.title = "NekoRadar：正在檢查特價…"
+                pct = prog.percent
+                self.tray.title = "NekoRadar：正在檢查特價…" + (f" {pct}%" if pct is not None else "")
 
         try:
             rep = app.scan(only=only, only_due=only_due, progress=progress, stored_only=stored_only)
             self.last_scan = {"time": time.time(), "fetched": rep.fetched, "errors": rep.errors,
                               "matched": {k: len(v) for k, v in rep.matched.items()},
-                              "sent": rep.sent, "held": rep.held, "claimed": rep.claimed}
+                              "sent": rep.sent, "held": rep.held, "claimed": rep.claimed,
+                              "steam_lost": rep.steam_lost, "details": rep.details}
         except Exception as e:
             log.exception("scan failed")
             self.last_scan = {"time": time.time(), "fetched": {}, "errors": {"scan": str(e)},
                               "matched": {}, "sent": {}, "held": False}
         finally:
             self.scanning = False
-            self.progress = ""
+            self.progress = {}
         self.push("scan_done", self.last_scan)
         self.update_tray_title()
 

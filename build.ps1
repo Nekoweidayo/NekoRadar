@@ -22,6 +22,7 @@ if ($LASTEXITCODE -ne 0) { throw "tests failed" }
     --version-file build\version_info.txt `
     --add-data "nekoradar\gui\web;nekoradar\gui\web" `
     --add-data "config.example.toml;." `
+    --add-data "README.md;." `
     --hidden-import pystray._win32 `
     --collect-submodules nekoradar `
     NekoRadar.pyw

@@ -5,37 +5,113 @@ import json
 import logging
 import re
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable
 
-from . import paths, registry
+from . import paths, registry, steam_dlc
 from .config import Config, parse_quiet_hours
 from .history import History
 from .models import Deal
+from . import net
 from .net import Http, HttpError
 from .notifiers import PartialSend
 from .rules import RuleError, sort_values
-from .sources import Context, Source
-from .steam_account import SteamAccount, SteamError
+from .sources import PROGRESS, Context, Source
+from .steam_account import NeedsBaseGame, SteamAccount, SteamError, SteamLoginLost
 from .store import Store
 
 log = logging.getLogger("nekoradar")
 
 
-def friendly_error(e: Exception) -> str:
-    """Plain words for the errors people actually see."""
+def friendly_error(e: Exception, notify: bool = False) -> str:
+    """Plain words for the errors people actually see. notify: it failed sending a notification
+    (a Discord webhook...), not asking a store. Status codes go to error_detail(), shown as a tooltip."""
     if isinstance(e, HttpError):
-        if e.status is None:
-            return "連不上網路或商店，稍後會自動再試"
-        if e.status == 429:
-            return "商店暫時限制連線次數，稍後會自動再試"
-        if e.status >= 500:
-            return f"商店暫時有問題（HTTP {e.status}），稍後會自動再試"
-        return f"商店回應錯誤（HTTP {e.status}）"
+        who = _store_of(e, "通知管道" if notify else "商店")
+        if e.status is None or e.status == 429 or e.status >= 500:
+            return f"{http_reason(e, who)}，{'下次檢查時會再送一次' if notify else '稍後會自動再試'}"
+        sp = " " if who[-1:].isascii() else ""
+        if notify:
+            return f"{who}{sp}拒絕了這則通知，請檢查這個通知管道的設定（例如 Webhook 網址是否正確）"
+        return f"{who}{sp}拒絕了這次查詢，稍後會再試；一直這樣的話請回報"
     if isinstance(e, (KeyError, TypeError, AttributeError)):
         return f"商店回傳的資料格式和預期不同（{type(e).__name__}: {e}）"
     return str(e) or type(e).__name__
+
+
+def error_detail(e: Exception) -> str:
+    """The technical side of friendly_error, for a tooltip: "HTTP 403". Empty when there is none."""
+    return http_detail(e) if isinstance(e, HttpError) else ""
+
+
+def store_name(host: str) -> str:
+    """"Steam" for store.steampowered.com: from what each source and notifier type declares it talks to."""
+    hosts = {k: v for cls in [*registry.SOURCES.values(), *registry.NOTIFIERS.values()]
+             for k, v in getattr(cls, "hosts", {}).items()}
+    h = host.split(":")[0].lower()
+    return next((v for k, v in hosts.items() if h == k or h.endswith("." + k)), host)
+
+
+def _store_of(err: Exception, unknown: str = "商店") -> str:
+    # hostname, not netloc: a webhook address may carry user:password@ (like net._short)
+    host = urllib.parse.urlsplit(getattr(err, "url", "") or "").hostname or ""
+    return (store_name(host) if host else "") or unknown
+
+
+def http_reason(err: Exception, store: str = "") -> str:
+    """Why a request failed, in everyday words: "Steam 伺服器忙線中". No status codes:
+    those go to http_detail(), which the UI shows only as a tooltip."""
+    store = store or _store_of(err)
+    s = store + (" " if store[-1:].isascii() else "")      # 「Steam 伺服器」, 「商店伺服器」
+    status = getattr(err, "status", None)
+    if status is None:
+        if getattr(err, "kind", "") == "connect_timeout":
+            return f"{s}一直沒有接受連線（可能是網路或防火牆問題）"
+        if getattr(err, "kind", "") == "timeout":
+            after = getattr(err, "after", None)
+            return f"{s}回應很慢（超過 {after:g} 秒沒有回應）" if after else f"{s}回應很慢"
+        return f"連不上{' ' if store[:1].isascii() else ''}{store}（可能是網路問題）"
+    if status == 429:
+        return f"{s}限制了短時間內的查詢次數"
+    if status == 503:
+        return f"{s}伺服器忙線中"
+    if status == 504:
+        return f"{s}伺服器回應太慢"
+    return f"{s}伺服器暫時出錯"
+
+
+def http_detail(err: Exception) -> str:
+    """The technical side of http_reason, for a tooltip: "HTTP 503", "連線逾時"."""
+    status = getattr(err, "status", None)
+    if status is not None:
+        return f"HTTP {status}"
+    kind = getattr(err, "kind", "")
+    return ("連線逾時" if kind == "timeout" else "建立連線逾時" if kind == "connect_timeout"
+            else f"連線失敗：{err}")
+
+
+def http_advice(err: Exception) -> str:
+    """Does the user need to do anything while NekoRadar retries? Only when it may be their network."""
+    if getattr(err, "status", None) is not None:
+        return "不用做任何事"
+    kind = getattr(err, "kind", "")
+    if kind == "connect_timeout":
+        return "如果一直這樣，請檢查這台電腦的網路"
+    if kind != "timeout":
+        return "如果一直連不上，請檢查這台電腦的網路"
+    return "不用做任何事"
+
+
+def _detail(e: Exception) -> dict[str, str] | None:
+    """An event's data for the 紀錄 page: the technical detail, shown as a tooltip."""
+    return {"detail": error_detail(e)} if error_detail(e) else None
+
+
+def _wait_reason(host: str, err: Exception) -> str:
+    """Why a retry waits: "Steam 伺服器忙線中". The UI adds the countdown."""
+    return http_reason(err, store_name(host))
 
 
 @dataclass
@@ -47,6 +123,15 @@ class ScanReport:
     sent: dict[str, int] = field(default_factory=dict)
     held: bool = False
     claimed: list[str] = field(default_factory=list)   # titles added to the Steam library
+    steam_lost: str = ""   # set when this scan found the Steam sign-in no longer works
+    details: dict[str, str] = field(default_factory=dict)  # errors' technical side: "HTTP 403"
+
+    def fail(self, key: str, e: Exception, notify: bool = False) -> str:
+        """Record e under key (in plain words, and its technical detail); returns the plain words."""
+        self.errors[key] = friendly_error(e, notify)
+        if error_detail(e):
+            self.details[key] = error_detail(e)
+        return self.errors[key]
 
 
 class App:
@@ -111,6 +196,15 @@ class App:
         owned = self.owned_apps() if deal.store == "steam" else None
         appid = deal.extra.get("steam_appid")
         v["owned"] = None if owned is None or not appid else int(appid) in owned
+        inside = deal.extra.get("steam_included_appids")
+        if inside:  # a package or bundle: how many of its games are already in the library
+            v["included_count"] = len(inside)
+            v["owned_count"] = None if owned is None else sum(1 for a in inside if int(a) in owned)
+            if owned is not None:
+                v["owned"] = v["owned_count"] == len(inside)
+        parent = deal.extra.get("steam_parent_appid")
+        # A DLC whose base game the signed-in account lacks: the app offers "add the base game first".
+        v["needs_base"] = int(parent) if parent and owned is not None and int(parent) not in owned else None
         return v
 
     def owned_apps(self) -> set[int] | None:
@@ -132,20 +226,60 @@ class App:
                 and deal.extra.get("steam_packageid")):
             raise SteamError("只有 Steam 限時免費的遊戲可以領取")
         appid = deal.extra.get("steam_appid")
-        from .config import LANG
-        from .sources.steam import app_name, item_info
-        region = str(self.config.settings.get("region") or "tw")
-        lang = LANG.get(region, ("english",))[0]
         parent = deal.extra.get("steam_parent_appid")
         if "steam_parent_appid" not in deal.extra and deal.kind == "dlc" and appid:
-            parent = item_info(self.http, int(appid), region, lang).get("parent_appid")  # saved before this was kept
+            parent = steam_dlc.parent_appid(self.http, int(appid), self._region())  # saved before this was kept
         if parent and int(parent) not in self.steam.owned()["apps"]:
-            name = app_name(self.http, int(parent), region, lang)
-            raise SteamError(f"這是《{name}》的 DLC，你的收藏庫裡沒有主程式，Steam 不讓你領。"
-                             "先把主程式加入收藏庫（如果主程式免費，到商店頁按「開始遊戲」或「加入收藏庫」）再領")
+            # The user may have just added it in the Steam client: look again before refusing.
+            if int(parent) not in self.steam.owned(refresh=True)["apps"]:
+                self._owned = (0.0, None)
+                raise steam_dlc.needs_base_error(self.http, int(parent), self._region(), self._auto_claim())
         ok = self.steam.claim(int(deal.extra["steam_packageid"]), int(appid) if appid else None)
         self._owned = (0.0, None)
         return ok
+
+    CLAIM_RESULTS = {"claimed": ("info", "成功，已加入 Steam 收藏庫"), "owned": ("info", "已經擁有，不用領取"),
+                     "skipped": ("warn", "略過。"), "failed": ("error", "失敗。")}
+
+    @staticmethod
+    def claim_error(e: Exception) -> str:
+        """Why a claim failed on something other than Steam's own refusal, in plain words, also when
+        the exception says nothing (ConnectionError())."""
+        if str(e) or isinstance(e, HttpError):
+            return friendly_error(e)
+        if isinstance(e, (ConnectionError, TimeoutError, OSError)):
+            return "連不上 Steam（可能是網路問題），稍後會自動再試"
+        return "Steam 沒有說明原因"
+
+    def log_claim(self, deal: Deal, result: str, reason: str = "", manual: bool = False) -> None:
+        """One line on the 紀錄 page per claim: 「自動領取《名稱》（Steam）：成功，已加入 Steam 收藏庫」.
+        result: claimed / owned / skipped / failed; reason says why for the last two, in plain words.
+        Names only the game and the store, never the Steam account. Never raises: a 紀錄 line that
+        can't be written must not stop the claims after it."""
+        try:
+            self._log_claim(deal, result, reason, manual)
+        except Exception:
+            log.exception("could not log the claim of %s", deal.key)
+
+    def _log_claim(self, deal: Deal, result: str, reason: str, manual: bool) -> None:
+        level, said = self.CLAIM_RESULTS[result]
+        store = {"steam": "Steam", "epic": "Epic"}.get(deal.store, deal.store)
+        how = "手動" if manual else "自動"
+        text = f"{how}領取《{deal.title}》（{store}）：{said}{reason if result in ('skipped', 'failed') else ''}"
+        self.store.log_event(level, "claim", text, [{"key": deal.key, "title": deal.title, "url": deal.url,
+                                                    "store": deal.store, "result": result, "how": how}])
+
+    def _auto_claim(self) -> bool:
+        return bool(self.config.settings.get("auto_claim_steam")) and self.steam.logged_in
+
+    def _region(self) -> str:
+        return str(self.config.settings.get("region") or "tw")
+
+    def base_game(self, deal: Deal) -> dict[str, Any] | None:
+        """The missing base game of a DLC, for the drawer: {appid, name, free, url, message};
+        free is None when Steam couldn't be asked."""
+        parent = deal.extra.get("steam_parent_appid")
+        return steam_dlc.lookup(self.http, int(parent), self._region(), self._auto_claim()) if parent else None
 
     def auto_claim(self, report: ScanReport, held: bool, now: float | None = None) -> set[str]:
         """Add every free-to-keep Steam giveaway to the signed-in account."""
@@ -156,6 +290,9 @@ class App:
             return set()
         try:
             own = self.steam.owned(refresh=True)
+        except SteamLoginLost:
+            self.check_steam_login(report, held, now)  # tell the user now, once
+            return set()
         except SteamError as e:
             report.errors["steam"] = str(e)
             self.store.log_event("error", "claim", f"自動領取：{e}")
@@ -163,43 +300,105 @@ class App:
         got, failed = [], []
         for d in todo:
             appid = d.extra.get("steam_appid")
-            if (appid and int(appid) in own["apps"]) or int(d.extra["steam_packageid"]) in own["packages"]:
-                continue
             now = time.time() if now is None else now
             mark = self.store.get(f"claim:{d.key}") or {}
+            if (appid and int(appid) in own["apps"]) or int(d.extra["steam_packageid"]) in own["packages"]:
+                if not mark.get("done") or mark.get("ends_at") != d.ends_at:  # say so once per giveaway
+                    self.store.put(f"claim:{d.key}", {"done": True, "owned": True, "ts": now, "ends_at": d.ends_at})
+                    self.log_claim(d, "owned")
+                continue
             if mark.get("ends_at") != d.ends_at or now - mark.get("ts", 0) > 12 * 3600:
-                mark = {} if not mark.get("done") or mark.get("ends_at") != d.ends_at else mark
+                if mark.get("ends_at") != d.ends_at:
+                    mark = {}
+                elif not mark.get("done"):  # retry after 12 h, but keep "waiting for the base game"
+                    mark = {k: mark[k] for k in ("wait_base", "told", "ends_at") if k in mark}
             if mark.get("done") or mark.get("tries", 0) >= 3:
                 continue
+            wait = mark.get("wait_base")
+            # What the user was told about the base game: free / paid / unknown. A record from 0.1.0
+            # has no "told", and 0.1.0 called the base game paid whenever Steam couldn't be reached:
+            # ask once more ("legacy") and correct it if the base game turns out to be free. While
+            # Steam can't be asked, such a record stays "legacy_unknown": still only "free" is news.
+            told = mark.get("told") or ("legacy" if wait else None)
+            legacy = told in ("legacy", "legacy_unknown")
+            if wait and int(wait) not in own["apps"] and told not in ("unknown", "legacy", "legacy_unknown"):
+                continue  # still waiting for the user to add the base game; nothing to ask Steam
             try:
                 ok = self.claim_one(d)
                 err = ""
+            except SteamLoginLost:
+                self.check_steam_login(report, held, now)  # not this giveaway's fault: stop, tell once
+                break
+            except NeedsBaseGame as e:
+                # Not a failed try: it works as soon as the base game is in the library.
+                answer = "unknown" if e.free is None else "free" if e.free else "paid"
+                self.store.put(f"claim:{d.key}", {"done": False, "tries": mark.get("tries", 0),
+                                                  "ts": mark.get("ts") or now, "ends_at": d.ends_at,
+                                                  "wait_base": e.appid,
+                                                  "told": "legacy_unknown" if legacy and answer == "unknown" else answer})
+                report.errors[f"claim:{d.title}"] = str(e)
+                # Say so once, then wait quietly. If Steam couldn't be asked the first time,
+                # the real answer (free or paid) follows as soon as Steam answers.
+                if not wait or (told == "unknown" and answer != "unknown") or (legacy and answer == "free"):
+                    self.log_claim(d, "skipped", str(e))
+                    failed.append({**self.values(d), "rule": "自動領取失敗", "claim_error": str(e)})
+                continue
             except SteamError as e:
                 ok, err = False, str(e)
             except Exception as e:  # e.g. a dropped connection: count it as a failed try, go on
                 log.warning("claim %s: %s", d.key, e)
-                ok, err = False, friendly_error(e)
+                ok, err = False, self.claim_error(e)
             if ok:
                 got.append(d)
                 self.store.put(f"claim:{d.key}", {"done": True, "tries": mark.get("tries", 0) + 1,
                                                   "ts": now, "ends_at": d.ends_at})
+                self.log_claim(d, "claimed")
             else:
                 self.store.put(f"claim:{d.key}", {"done": False, "tries": mark.get("tries", 0) + 1,
                                                   "ts": mark.get("ts") or now, "ends_at": d.ends_at})
                 report.errors[f"claim:{d.title}"] = err
-                self.store.log_event("error", "claim", f"自動領取「{d.title}」失敗：{err}")
+                self.log_claim(d, "failed", err or "Steam 沒有說明原因")
                 if not mark.get("tries"):  # tell the user once per giveaway, not on every retry
                     failed.append({**self.values(d), "rule": "自動領取失敗", "claim_error": err})
         if got:
             items = [{**self.values(d), "rule": "自動領取"} for d in got]
             report.claimed = [d.title for d in got]
-            self.store.log_event("info", "claim", f"已自動領取 {len(got)} 款到 Steam 收藏庫",
-                                 [{"key": v["key"], "title": v["title"], "url": v["url"],
-                                   "discount_pct": v["discount_pct"], "price_text": v["price_text"]} for v in items])
             self._announce("自動領取", items, "已加入你的 Steam 收藏庫", held)
         if failed:
             self._announce("自動領取失敗", failed, "{title}：沒有領到。{claim_error}", held)
         return {d.key for d in got}
+
+    # ------------------------------------------------------------ Steam sign-in health
+    LOGIN_CHECK_EVERY = 6 * 3600
+    LOGIN_NOTICE = ("Steam 登入已失效，請打開 NekoRadar →「設定」→「Steam 帳號與自動領取」按「重新登入」，"
+                    "用手機 Steam App 重新掃 QR Code。在那之前不會自動領取限時免費遊戲。（{reason}）")
+
+    def check_steam_login(self, report: ScanReport | None = None, held: bool = False,
+                          now: float | None = None) -> str:
+        """Every few hours, ask Steam whether the saved sign-in still works; when it stopped
+        (expired, password changed, signed out everywhere, other Windows account), say so once,
+        right away, instead of when a giveaway fails to be claimed. Returns the reason, or ""."""
+        now = time.time() if now is None else now
+        if self.steam.logged_in and now - (self.store.get("steam:login_checked") or 0) >= self.LOGIN_CHECK_EVERY:
+            self.store.put("steam:login_checked", now)
+            self.steam.check_login()
+        lost = self.steam.lost()
+        if not lost or lost.get("told"):
+            return ""
+        reason = str(lost.get("reason") or "Steam 沒有說明原因")       # follows 「Steam 登入失效：」
+        who = lost.get("account_name") or ""
+        self.store.put("steam:lost", {**lost, "told": int(now)})
+        self.store.log_event("error", "steam", f"Steam 登入失效{f'（{who}）' if who else ''}：{reason}，請重新掃 QR Code 登入")
+        # Notifications can leave this PC (Discord, webhooks): no account name in them.
+        # The name stays in the local activity log and the app's Settings page.
+        item = {"key": "steam:login", "rule": "Steam 登入失效", "store": "steam", "title": "Steam 登入已失效",
+                "url": "https://store.steampowered.com/", "reason": reason,
+                "off_text": "", "price_text": "", "original_text": "", "ends_hint": ""}
+        self._announce("Steam 登入失效", [item], self.LOGIN_NOTICE, held)
+        if report is not None:
+            report.steam_lost = reason
+            report.errors["steam"] = f"Steam 登入失效：{reason}"
+        return reason
 
     HELD_KEY = "held_notices"
 
@@ -240,15 +439,31 @@ class App:
         report = ScanReport()
         progress = progress or (lambda stage, info: None)
         fresh: list[Deal] = list(self.store.active_deals(self.sources)) if stored_only else []
+        todo = []
         for name, src in ({} if stored_only else self.sources).items():
             if only and name not in only:
                 continue
             if only_due and not self.due(name, now):
                 report.skipped.append(name)
                 continue
-            progress("source", {"name": name})
+            todo.append((name, src))
+        # How long these took last time: lets the UI guess the time left before any progress.
+        took = [self.store.get(f"took:{n}") for n, _ in todo]
+        estimate = sum(took) if todo and all(isinstance(t, (int, float)) for t in took) else None
+        for index, (name, src) in enumerate(todo):
+            where = {"name": name, "index": index, "count": len(todo), "estimate": estimate,
+                     "store": next(iter(getattr(type(src), "hosts", {}).values()), "")}
+            progress("source", {**where, "text": "", "fraction": 0.0})
+            hooks = (PROGRESS.set(lambda text, frac, where=where: progress(
+                         "step", {**where, "text": text, "fraction": frac})),
+                     net.ON_WAIT.set(lambda host, secs, attempt, tries, err, where=where: progress(
+                         "wait", {**where, "reason": _wait_reason(host, err), "detail": http_detail(err),
+                                  "advice": http_advice(err), "secs": secs,
+                                  "attempt": attempt, "tries": tries})))
+            started = time.monotonic()
             try:
                 deals = src.fetch()
+                self.store.put(f"took:{name}", round(time.monotonic() - started, 1))
                 for d in deals:
                     d.source, d.sources = name, [name]
                 self.store.save_deals(name, deals, int(now))
@@ -261,10 +476,14 @@ class App:
             except Exception as e:
                 fail = self.store.get(f"fail:{name}") or {}
                 self.store.put(f"fail:{name}", {"ts": now, "count": int(fail.get("count", 0)) + 1})
-                report.errors[name] = friendly_error(e)
+                why = report.fail(name, e)
                 log.warning("來源 %s 失敗：%s", name, e)
-                self.store.log_event("error", "source", f"檢查「{name}」失敗：{friendly_error(e)}")
+                self.store.log_event("error", "source", f"檢查「{name}」失敗：{why}", _detail(e))
                 log.debug("trace", exc_info=True)
+            finally:
+                PROGRESS.reset(hooks[0])
+                net.ON_WAIT.reset(hooks[1])
+        progress("finish", {"text": "正在比對提醒規則、送出通知"})
 
         merged: dict[str, Deal] = {}
         for d in fresh:  # the same game from two sources is one deal (and one notification)
@@ -281,11 +500,15 @@ class App:
         deferred: list[tuple[Any, list, list, list[str]]] = []
         if not dry_run:
             try:
+                self.check_steam_login(report, held, now)
+            except Exception as e:  # never let Steam stop the notifications
+                log.warning("Steam sign-in check: %s", e)
+            try:
                 auto = self.auto_claim(report, held, now)
             except Exception as e:  # never let Steam stop the notifications
                 log.exception("auto claim")
-                report.errors["steam"] = friendly_error(e)
-                self.store.log_event("error", "claim", f"自動領取：{friendly_error(e)}")
+                why = report.fail("steam", e)
+                self.store.log_event("error", "claim", f"自動領取：{why}", _detail(e))
         claimed: set[str] = set()
         cache = {d.key: self.values(d) for d in fresh}
         for rule in self.config.rules:
@@ -334,12 +557,12 @@ class App:
                     ok += 1
                 except PartialSend as e:
                     partial = max(partial, e.sent)
-                    report.errors[f"notify:{n}"] = friendly_error(e.cause)
-                    self.store.log_event("error", "notify", f"用「{n}」通知時中斷：{friendly_error(e.cause)}")
+                    why = report.fail(f"notify:{n}", e.cause, notify=True)
+                    self.store.log_event("error", "notify", f"用「{n}」通知時中斷：{why}", _detail(e.cause))
                 except Exception as e:
-                    report.errors[f"notify:{n}"] = friendly_error(e)
+                    why = report.fail(f"notify:{n}", e, notify=True)
                     log.warning("通知 %s 失敗：%s", n, e)
-                    self.store.log_event("error", "notify", f"用「{n}」通知失敗：{friendly_error(e)}")
+                    self.store.log_event("error", "notify", f"用「{n}」通知失敗：{why}", _detail(e))
             if not ok and waiting:  # decided after the batched notifiers have sent
                 deferred.append((rule, items, new, waiting))
                 continue
@@ -363,9 +586,9 @@ class App:
                 self.notifiers[n].send_batch(groups)
                 delivered.add(n)
             except Exception as e:
-                report.errors[f"notify:{n}"] = friendly_error(e)
+                why = report.fail(f"notify:{n}", e, notify=True)
                 log.warning("通知 %s 失敗：%s", n, e)
-                self.store.log_event("error", "notify", f"用「{n}」通知失敗：{friendly_error(e)}")
+                self.store.log_event("error", "notify", f"用「{n}」通知失敗：{why}", _detail(e))
         self._batch = None
         for rule, items, new, waiting in deferred:
             if not delivered.intersection(waiting):

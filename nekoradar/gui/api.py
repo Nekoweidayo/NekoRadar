@@ -17,12 +17,12 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-from .. import AUTHOR, HOMEPAGE, __version__, autostart, qr, registry, tomlw
+from .. import AUTHOR, HOMEPAGE, __version__, autostart, local_steam, qr, registry, tomlw
 from ..config import DEFAULT_SETTINGS, ConfigError, builtin_about, builtin_sources, load
 from ..engine import App
 from ..models import Deal
 from ..rules import OPS, Rule, RuleError, sort_values
-from ..steam_account import SteamError
+from ..steam_account import NeedsBaseGame, SteamError
 
 log = logging.getLogger("nekoradar.gui")
 
@@ -115,7 +115,8 @@ class Api:
                             "terms": cfg.get("terms"),
                             "last_run": last, "failing": bool(fail and fail.get("ts", 0) > (last or 0)),
                             "count": app.store.count_active(name) if app else 0,
-                            "next_run": app.due_at(name) if src else None})
+                            "next_run": app.due_at(name) if src else None,
+                            "account": _wishlist_account(cfg, c.store) if cfg.get("type") == "steam_wishlist" else None})
         return {"scanning": c.scanning, "progress": c.progress, "last_scan": c.last_scan,
                 "config_error": c.config_error, "sources": sources, "now": now,
                 "next_scan": (now + app.next_due_in(now)) if app and app.sources else None}
@@ -164,12 +165,22 @@ class Api:
 
     @safe
     def check_update(self, force: bool = False) -> dict[str, Any]:
-        from .. import updates
+        from .. import changelog, updates
         try:
-            return updates.check(force=bool(force))
+            r = updates.check(force=bool(force))
         except Exception as e:
             log.info("update check failed: %s", e)
             raise ValueError("連不上 GitHub，稍後再試") from None
+        r["notes_blocks"] = changelog.blocks(r.get("notes") or "")
+        return r
+
+    @safe
+    def whats_new(self) -> dict[str, Any]:
+        """This version's notes from README.md, and whether to open them by themselves now."""
+        from .. import changelog
+        blocks = changelog.notes(__version__)
+        return {"version": __version__, "blocks": blocks,
+                "auto": bool(blocks) and changelog.should_show(self._c.ui, __version__)}
 
     @safe
     def open_url(self, url: str) -> bool:
@@ -193,6 +204,12 @@ class Api:
         st = self._c.steam().status()
         st["auto_claim"] = bool((self._c.raw.get("settings") or {}).get("auto_claim_steam", False))
         return st
+
+    @safe
+    def local_steam_account(self) -> dict[str, Any]:
+        """The account name the Steam client on this computer uses, to prefill the sign-in form."""
+        found = local_steam.detect() or {}
+        return {"account_name": found["account_name"]} if found.get("account_name") else {}
 
     @safe
     def steam_login_qr(self) -> dict[str, Any]:
@@ -235,6 +252,11 @@ class Api:
         return True
 
     @safe
+    def steam_dismiss_lost(self) -> bool:
+        self._c.steam().dismiss_lost()
+        return True
+
+    @safe
     def steam_refresh_owned(self) -> dict[str, Any]:
         return {"apps": len(self._c.steam().owned(refresh=True)["apps"])}
 
@@ -244,13 +266,53 @@ class Api:
         deal = next((d for d in app.store.active_deals() if d.key == key), None)
         if deal is None:
             raise ValueError("找不到這款遊戲，請重新檢查特價")
+        def done() -> None:  # as if auto-claim had done it: it won't log it again as 「已經擁有」
+            app.store.put(f"claim:{deal.key}", {"done": True, "ts": time.time(), "ends_at": deal.ends_at})
+
         try:
+            # Steam's claim answers "yes" for something already in the library: tell that apart first.
+            own = app.steam.owned(refresh=True)
+            appid, pkg = deal.extra.get("steam_appid"), deal.extra.get("steam_packageid")
+            if (appid and int(appid) in own["apps"]) or (pkg and int(pkg) in own["packages"]):
+                done()
+                app.log_claim(deal, "owned", manual=True)
+                return {"ok": True, "owned": True}
             app.claim_one(deal)
-        except SteamError as e:
-            app.store.log_event("error", "claim", f"領取「{deal.title}」失敗：{e}")
+        except NeedsBaseGame as e:
+            app.log_claim(deal, "skipped", str(e), manual=True)
             raise
-        app.store.log_event("info", "claim", f"領取「{deal.title}」成功，已加入 Steam 收藏庫")
+        except SteamError as e:
+            app.log_claim(deal, "failed", str(e) or "Steam 沒有說明原因", manual=True)
+            raise
+        except Exception as e:
+            log.warning("claim %s: %s", key, e)
+            app.log_claim(deal, "failed", app.claim_error(e), manual=True)
+            raise ValueError(app.claim_error(e)) from None
+        done()
+        app.log_claim(deal, "claimed", manual=True)
         return {"ok": True}
+
+    @safe
+    def steam_base_game(self, key: str) -> dict[str, Any] | None:
+        """The base game a DLC giveaway needs: {appid, name, free, url}."""
+        app = self._c.require_app()
+        deal = next((d for d in app.store.active_deals() if d.key == key), None)
+        return app.base_game(deal) if deal else None
+
+    @safe
+    def steam_open_base_game(self, key: str) -> bool:
+        """Ask the Steam client to add the free base game of a DLC giveaway (its own "Play Game"
+        button does the same). The page only names the giveaway; which app Steam opens comes from
+        the saved deal, so a page can't make this start any other game."""
+        app = self._c.require_app()
+        deal = next((d for d in app.store.active_deals() if d.key == key), None)
+        giveaway = deal is not None and deal.store == "steam" and deal.free_to_keep and deal.price_final == 0
+        parent = deal.extra.get("steam_parent_appid") if giveaway else None
+        if not str(parent or "").isdigit() or int(parent) <= 0:
+            raise ValueError("這不是需要主程式的 Steam DLC")
+        import os
+        os.startfile(f"steam://run/{int(parent)}")  # type: ignore[attr-defined]
+        return True
 
     @safe
     def rename_rule(self, old: str, new: str) -> bool:
@@ -353,6 +415,19 @@ class Api:
     def window_action(self, action: str) -> bool:
         self._c.window_action(action)
         return True
+
+
+def _wishlist_account(cfg: dict[str, Any], store) -> dict[str, str] | None:
+    """Whose public wishlist this source reads, as the scan will: {via, name}; None = nobody."""
+    from ..sources.steam import wishlist_account
+    if store is None:
+        return None
+    try:
+        who = wishlist_account(cfg.get("steamid", ""), store)
+    except Exception:  # never let detection break the source list
+        log.debug("wishlist account", exc_info=True)
+        return None
+    return {"via": who["via"], "name": who["name"]} if who else None
 
 
 def _system_accent() -> dict[str, str] | None:

@@ -21,6 +21,10 @@ class RuleError(ValueError):
     pass
 
 
+# Deal.extra flag: this deal only reaches rules that ask about "kind" (unless it is a giveaway).
+KIND_RULES_ONLY = "kind_rules_only"
+
+
 # ---------------------------------------------------------------- conditions
 
 def _num(v: Any) -> bool:
@@ -243,6 +247,7 @@ class Rule:
     sort: str = ""              # field to sort by, "-field" for descending
     limit: int = 0              # at most this many deals per run (0 = all)
     _tree: ast.Expression | None = field(default=None, repr=False)
+    _mentions_kind: bool = field(default=False, repr=False)
 
     @classmethod
     def from_config(cls, d: dict[str, Any]) -> "Rule":
@@ -277,6 +282,8 @@ class Rule:
         )
         if rule.expr:
             rule._tree = compile_expr(rule.expr)
+        rule._mentions_kind = any(c.field == "kind" for c in conds) or (
+            rule._tree is not None and any(isinstance(n, ast.Name) and n.id == "kind" for n in ast.walk(rule._tree)))
         return rule
 
     def applies_to(self, deal: Deal) -> bool:
@@ -286,8 +293,18 @@ class Rule:
             return False
         return True
 
+    @property
+    def mentions_kind(self) -> bool:
+        """The rule asks about the deal's type ("kind") in a condition or as a name in its expression
+        (a "kind" inside a string doesn't count). Worked out once, when the rule is loaded."""
+        return self._mentions_kind
+
     def matches(self, deal: Deal, values: dict[str, Any] | None = None) -> bool:
         if not self.enabled or not self.applies_to(deal):
+            return False
+        # A source can mark deals that should only reach rules asking for their type
+        # (e.g. Steam bundles: their review counts add up every game inside).
+        if deal.extra.get(KIND_RULES_ONLY) and not self._mentions_kind:
             return False
         values = deal.fields() if values is None else values
         if self.conditions:

@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import json
 import logging
+import contextvars
 import random
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, Callable
 
 log = logging.getLogger("nekoradar.net")
 
@@ -30,11 +31,36 @@ def _short(url: str) -> str:
     return f"{u.scheme}://{host}/…"
 
 
+# Told before each retry wait, so the UI can say why nothing moves: (host, seconds, attempt, tries, error).
+# A context variable, not an Http attribute: the one Http is shared by the whole program, and only
+# the scan thread's own requests belong to the scan's progress (not a retry the UI started meanwhile).
+ON_WAIT: contextvars.ContextVar[Callable[[str, float, int, int, Exception], None] | None] = \
+    contextvars.ContextVar("nekoradar_on_wait", default=None)
+
+
 class HttpError(Exception):
-    def __init__(self, url: str, status: int | None, message: str):
+    """status is the HTTP status, or None when no answer came back. Then kind says why:
+    "timeout" (connected, but no answer within `after` seconds), "connect_timeout" (the connection
+    itself timed out, e.g. WinError 10060: mostly this computer's network or firewall) or
+    "connect" (could not reach the host)."""
+
+    def __init__(self, url: str, status: int | None, message: str, kind: str = "",
+                 after: float | None = None):
         super().__init__(f"{status or 'ERR'} {message} ({_short(url)})")
         self.url = url
         self.status = status
+        self.kind = kind or ("" if status is not None else "connect")
+        self.after = after
+
+
+def _failure_kind(e: BaseException) -> str:
+    """urllib wraps what fails while connecting and sending in URLError; a timeout while waiting
+    for the answer comes through bare."""
+    reason = getattr(e, "reason", e)
+    timed_out = isinstance(reason, TimeoutError) or "timed out" in str(reason)
+    if isinstance(e, urllib.error.URLError):
+        return "connect_timeout" if timed_out else "connect"
+    return "timeout" if timed_out else "connect"
 
 
 class Http:
@@ -61,7 +87,9 @@ class Http:
         parts = urllib.parse.urlsplit(url)
         if parts.scheme not in ("http", "https"):
             raise HttpError(url, None, "只支援 http:// 或 https:// 網址")
-        host = parts.netloc
+        # hostname, not netloc: a webhook address may carry user:password@, and host goes to the log,
+        # the retry callback and the per-host spacing (the same server is one turn, whoever signs in)
+        host = parts.hostname or ""
         hdrs = {"User-Agent": self.user_agent, "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8"}
         hdrs.update(headers or {})
         last_err: HttpError | None = None
@@ -78,11 +106,18 @@ class Http:
                 retry_after = e.headers.get("Retry-After") if e.headers else None
                 delay = min(60.0, float(retry_after)) if retry_after and retry_after.isdigit() else 0
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-                last_err = HttpError(url, None, str(getattr(e, "reason", e)))
+                last_err = HttpError(url, None, str(getattr(e, "reason", e)),
+                                     kind=_failure_kind(e), after=self.timeout)
                 delay = 0
             if attempt < self.retries:
                 delay = max(delay, 2 ** (attempt + 1) + random.random())
                 log.warning("retry %s in %.1fs: %s", host, delay, last_err)
+                on_wait = ON_WAIT.get()
+                if on_wait:
+                    try:
+                        on_wait(host, delay, attempt + 1, self.retries, last_err)
+                    except Exception:
+                        pass  # progress display must never break a request
                 time.sleep(delay)
         assert last_err is not None
         raise last_err

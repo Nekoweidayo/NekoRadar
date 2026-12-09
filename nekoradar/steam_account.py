@@ -16,8 +16,6 @@ from __future__ import annotations
 
 import base64
 import gzip
-import html
-import re
 import json
 import logging
 import secrets
@@ -37,6 +35,13 @@ AUTH = "https://api.steampowered.com/IAuthenticationService/"
 STORE = "https://store.steampowered.com"
 KV_KEY = "steam:account"
 OWNED_KEY = "steam:owned"
+LOST_KEY = "steam:lost"   # the sign-in Steam stopped accepting: {account_name, steamid, reason, ts}
+
+# EResults that mean the sign-in itself is gone: k_EResultRevoked (26) and k_EResultExpired (27)
+# in Steam's EResult enum. Anything else Steam refuses with (AccessDenied 15, InvalidParam 8,
+# RateLimitExceeded 84, ...) can also come from a hiccup or a busy server, so it is treated as
+# "try again at the next scan" and the sign-in is kept.
+LOGIN_REFUSED = {26, 27}
 
 # EAuthSessionGuardType
 GUARD_NONE, GUARD_EMAIL, GUARD_DEVICE_CODE, GUARD_DEVICE_CONFIRM, GUARD_EMAIL_CONFIRM = 1, 2, 3, 4, 5
@@ -51,6 +56,30 @@ ERESULT = {
 
 class SteamError(Exception):
     pass
+
+
+class SteamRefused(SteamError):
+    """Steam answered, with an EResult that isn't a temporary problem."""
+
+    def __init__(self, message: str, eresult: int):
+        super().__init__(message)
+        self.eresult = eresult
+
+
+class SteamLoginLost(SteamError):
+    """The saved sign-in no longer works (expired, revoked by a password change or
+    "sign out everywhere", or unreadable under another Windows account). Only a new
+    sign-in fixes it; NekoRadar has forgotten the old one."""
+
+
+class NeedsBaseGame(SteamError):
+    """A DLC whose base game is not in the library; Steam refuses the DLC until it is.
+    A free-to-play base game can't be added from the web either (Steam answers
+    purchaseresultdetail 5, tested 2026-12-09), only by the Steam client."""
+
+    def __init__(self, message: str, appid: int, name: str, free: bool):
+        super().__init__(message)
+        self.appid, self.name, self.free = int(appid), name, free
 
 
 # ---------------------------------------------------------------- protobuf (just what we need)
@@ -206,14 +235,56 @@ class SteamAccount:
     def status(self) -> dict[str, Any]:
         st = self._state()
         owned = self.store.get(OWNED_KEY) or {}
+        lost = None if st.get("refresh") else self.lost()
         return {"logged_in": bool(st.get("refresh")), "account_name": st.get("account_name"),
                 "steamid": st.get("steamid"), "owned_apps": len(owned.get("apps", [])),
-                "owned_checked": owned.get("ts")}
+                "owned_checked": owned.get("ts"),
+                "lost": {k: lost.get(k) for k in ("account_name", "reason", "ts")} if lost else None}
 
     def logout(self) -> None:
         self.store.put(KV_KEY, {})
         self.store.put(OWNED_KEY, {})
+        self.store.put(LOST_KEY, None)
         self.pending = None
+
+    def lost(self) -> dict[str, Any] | None:
+        """The sign-in that stopped working, until the user signs in again or logs out."""
+        return self.store.get(LOST_KEY) or None
+
+    def dismiss_lost(self) -> None:
+        """The user has seen that the sign-in stopped working and doesn't want the reminder."""
+        self.store.put(LOST_KEY, None)
+
+    def _lose(self, reason: str, token: str) -> SteamError:
+        """Forget a sign-in Steam no longer accepts, remember whose it was and why.
+        token: the saved (encrypted) refresh token that was found dead. If a new sign-in replaced
+        it meanwhile, nothing is forgotten and a plain SteamError comes back instead."""
+        with self.store.lock:
+            st = self._state()
+            if not st.get("refresh") or st["refresh"] != token:
+                log.info("Steam sign-in changed while it was being checked; keeping the new one")
+                return SteamError("Steam 登入剛剛更新了，稍後再試")
+            self.store.put(LOST_KEY, {"account_name": st.get("account_name") or "",
+                                      "steamid": st.get("steamid") or "", "reason": reason,
+                                      "ts": int(time.time())})
+            self.store.put(KV_KEY, {})
+            self.store.put(OWNED_KEY, {})
+        log.warning("Steam sign-in lost: %s", reason)
+        return SteamLoginLost(f"{reason}，請重新登入 Steam")
+
+    def check_login(self) -> str | None:
+        """Ask Steam whether the saved sign-in still works, by turning it into fresh store
+        cookies. Returns why it stopped working, or None (fine, signed out, or Steam couldn't
+        be asked right now: that is not a reason to bother the user)."""
+        if not self.logged_in:
+            return None
+        try:
+            self._cookie(force=True)
+        except SteamLoginLost as e:
+            return str(e)
+        except SteamError as e:
+            log.info("Steam sign-in check skipped: %s", e)
+        return None
 
     # ------------------------------------------------ web API
     def _api(self, name: str, fields: list[tuple[int, str, Any]], get: bool = False) -> dict[str, Any]:
@@ -229,7 +300,7 @@ class SteamAccount:
             msg = r.header("x-error_message") or ""
             if r.status >= 500 and eresult == 2:
                 raise SteamError("Steam 暫時無法服務（可能在維護），請稍後再試")
-            raise SteamError(ERESULT.get(eresult, f"Steam 錯誤代碼 {eresult}") + (f"（{msg}）" if msg else ""))
+            raise SteamRefused(ERESULT.get(eresult, f"Steam 錯誤代碼 {eresult}") + (f"（{msg}）" if msg else ""), eresult)
         if r.status != 200:
             raise SteamError(f"Steam 回應 HTTP {r.status}")
         try:
@@ -296,6 +367,7 @@ class SteamAccount:
         refresh = res["refresh_token"]
         steamid = str(jwt_claims(refresh).get("sub") or p.get("steamid") or "")
         self.pending = None
+        self.store.put(LOST_KEY, None)
         self.store.put(KV_KEY, {"refresh": secret.protect(refresh), "steamid": steamid,
                                 "account_name": res.get("account_name") or "",
                                 "sessionid": secrets.token_hex(12), "since": int(time.time())})
@@ -323,10 +395,10 @@ class SteamAccount:
                 return secret.unprotect(st["cookie"])
             refresh = secret.unprotect(st["refresh"])
         except (OSError, ValueError):
-            raise SteamError("讀不到 Steam 登入資料（可能換了電腦或 Windows 帳號），請重新登入") from None
+            # Encrypted for another Windows account (or PC): this token can never be used here again.
+            raise self._lose("讀不到 Steam 登入資料（可能換了電腦或 Windows 帳號）", st["refresh"]) from None
         if jwt_claims(refresh).get("exp", time.time() + 1) < time.time():
-            self.logout()
-            raise SteamError("Steam 登入已過期，請重新登入")
+            raise self._lose("儲存的登入資料已過期", st["refresh"])   # shown after 「Steam 登入已失效：」, so no "Steam 登入" here
         value = self._finalize_login(refresh, st) or self._access_token_cookie(refresh, st)
         self._remember_cookie(value)
         return value
@@ -357,9 +429,17 @@ class SteamAccount:
         return None
 
     def _access_token_cookie(self, refresh: str, st: dict[str, Any]) -> str:
-        res = self._api("GenerateAccessTokenForApp", [(1, "str", refresh), (2, "fixed64", int(st["steamid"]))])
+        try:
+            res = self._api("GenerateAccessTokenForApp", [(1, "str", refresh), (2, "fixed64", int(st["steamid"]))])
+        except SteamRefused as e:
+            if e.eresult in LOGIN_REFUSED:
+                raise self._lose("Steam 不再接受這次登入（可能改了密碼、在 Steam 登出了所有裝置，或登入已到期）",
+                                 st["refresh"]) from None
+            log.info("Steam refused a new access token (EResult %s); keeping the sign-in, retry later", e.eresult)
+            raise
         if not res.get("access_token"):
-            raise SteamError("無法更新 Steam 登入，請重新登入")
+            log.info("Steam answered without an access token; keeping the sign-in, retry later")
+            raise SteamError("Steam 暫時沒有給新的登入資料，稍後再試")
         return f"{st['steamid']}||{res['access_token']}"
 
     def _store_request(self, method: str, path: str, form: dict[str, str] | None = None) -> Response:
@@ -375,6 +455,8 @@ class SteamAccount:
             if r.status in (401, 403) or (r.status == 302 and "login" in (r.header("location") or "")):
                 continue  # cookie expired early: refresh once
             return r
+        # A fresh cookie refused too. Could still be a hiccup on Steam's side, so this doesn't forget
+        # the sign-in; check_login() (which asks for a new token) decides that.
         raise SteamError("Steam 登入失效，請重新登入")
 
     # ------------------------------------------------ library
@@ -404,13 +486,12 @@ class SteamAccount:
 
     @staticmethod
     def _refusal(r: Response, body: Any) -> str:
-        """Why Steam turned a free license down, in words, with what Steam itself said."""
+        """Why Steam turned a free license down, in words: from Steam's result code or the HTTP status.
+        Never Steam's page itself: a signed-in page can carry the account's nickname, and this goes
+        into the 紀錄 page and notifications."""
         if isinstance(body, dict) and "purchaseresultdetail" in body:
             code = int(body.get("purchaseresultdetail") or 0)
             return PURCHASE_RESULT.get(code) or f"Steam 拒絕了這次領取（錯誤代碼 {code}）"
-        text = re.sub(r"<(script|style)\b.*?</\1>", " ", r.body.decode("utf-8", "replace"), flags=re.S | re.I)
-        text = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text))).strip()
-        said = f"Steam 的回應：{text[:160]}" if text and not isinstance(body, list) else ""
         if r.status == 429:
             why = "Steam 暫時限制領取次數（HTTP 429），過一陣子再試"
         elif r.status in (401, 403) or r.status == 302:
@@ -422,7 +503,7 @@ class SteamAccount:
                    "這個地區不能領、活動已經結束，或帳號受限（例如還沒消費過的受限帳號）")
         else:
             why = f"Steam 拒絕了這次領取（HTTP {r.status}）"
-        return f"{why}。{said}" if said else why
+        return why
 
     def claim(self, packageid: int, appid: int | None = None) -> bool:
         """Add a free license. True = it is in the library now."""

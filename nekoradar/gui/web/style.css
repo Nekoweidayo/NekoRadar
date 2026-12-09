@@ -27,7 +27,7 @@
   --side: #eceef3; --panel: #ffffff; --panel-2: #f7f8fa; --panel-3: #eef0f4; --raise: #ffffff;
   --line: #e3e6ec; --line-strong: #d2d6de; --edge: rgba(255,255,255,.6);
   --text: #171a21; --muted: #5b6372; --faint: #8b93a3;
-  --good: #11934a; --warn: #a76b00; --bad: #d63b3b;
+  --good: #11934a; --warn: #8a5800; --bad: #d63b3b;  /* warn is only used for text: #8a5800 keeps 5:1 on the page background (WCAG AA) */
   --sale: #16a34a; --on-sale: #fff; --gold: #d99a00;
   --hover: rgba(0,0,0,.035); --press: rgba(0,0,0,.06);
   --shadow: 0 16px 40px rgba(20,25,40,.16); --shadow-s: 0 1px 3px rgba(20,25,40,.08);
@@ -71,6 +71,19 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0;
 #top { display: flex; align-items: center; gap: 14px; padding: 18px 44px 6px 32px; max-width: calc(var(--content-max) + 76px) !important; }
 #top h1 { margin: 0; font: 700 22px/1.25 var(--display); letter-spacing: -.2px; }
 #scan-status { font-size: 12.5px; }
+#scan-progress { width: 100%; max-width: calc(var(--content-max) + 76px); margin: 4px auto 10px; padding: 0 44px 0 32px;
+  box-sizing: border-box; font-size: 12.5px; color: var(--muted); }
+#scan-progress[hidden] { display: none; }
+#scan-progress .bar { height: 4px; border-radius: 2px; overflow: hidden;
+  background: color-mix(in srgb, var(--accent) 16%, transparent); }
+#scan-progress .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .4s ease; }
+#scan-progress .line { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 6px; min-width: 0; }
+#scan-progress .what { min-width: 0; overflow-wrap: anywhere; }  /* "why it waits" wraps at every width, never cut off */
+#scan-progress .what.waiting { color: var(--warn); }
+/* Always at the right end, also after wrapping under a long reason; numbers keep their width as they count. */
+#scan-progress .time { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#scan-progress .time .n { display: inline-block; min-width: 2ch; text-align: right; }
+#scan-progress .live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #view { flex: 1; overflow: auto; padding: 8px 32px 48px; scroll-behavior: smooth; min-width: 0; }
 #top, #view > div { width: 100%; max-width: var(--content-max); margin-left: auto; margin-right: auto; }
 #top { box-sizing: border-box; }
@@ -423,6 +436,7 @@ h3.sub { margin: 6px 0 0; font: 700 15px/1.3 var(--display); }
 .ev:first-child { border-top: 0; }
 .ev .when { color: var(--faint); font-size: 12.5px; font-variant-numeric: tabular-nums; padding-top: 1px; }
 .ev.error .msg { color: var(--bad); }
+.ev.warn .msg { color: var(--warn); }
 .ev .items { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 4px; font-size: 12.5px; }
 .ev .items .linkish { font-weight: 500; }
 
@@ -437,7 +451,7 @@ h3.sub { margin: 6px 0 0; font: 700 15px/1.3 var(--display); }
 /* Narrower windows (or Windows display scaling at 125-150%): step down gradually. */
 @media (max-width: 1180px) {
   #side { width: 184px; }
-  #top { padding-left: 24px; padding-right: 36px; }
+  #top, #scan-progress { padding-left: 24px; padding-right: 36px; }
   #view { padding-left: 24px; padding-right: 24px; }
   .hero-grid { grid-template-columns: 1.4fr 1fr; }
 }
@@ -446,7 +460,7 @@ h3.sub { margin: 6px 0 0; font: 700 15px/1.3 var(--display); }
   #side .brand span, #side .nav span, .nav .count { display: none; }
   .brand { justify-content: center; padding-left: 0; padding-right: 0; }
   .nav { justify-content: center; padding: 0; }
-  #top { padding-left: 20px; padding-right: 32px; }
+  #top, #scan-progress { padding-left: 20px; padding-right: 32px; }
   #view { padding-left: 20px; padding-right: 20px; }
   #scan-status { display: none; }
   .hero-grid { grid-template-columns: 1fr; }
@@ -469,12 +483,23 @@ h3.sub { margin: 6px 0 0; font: 700 15px/1.3 var(--display); }
 [data-theme="light"] .chipline.accent, [data-theme="light"] .tagline.accent, [data-theme="light"] .flag,
 [data-theme="light"] .linkish:not(.muted) { color: color-mix(in srgb, var(--accent) 68%, #000); }
 .tile .desc .terms { color: var(--text); margin-top: 2px; }
+.tile .who { color: var(--text); font-size: 12.5px; line-height: 1.5; margin-top: -4px; overflow-wrap: anywhere; }
 .tile .foot select { height: 28px; font-size: 12.5px; padding: 0 6px; }
 .update-pill { display: flex; align-items: center; gap: 8px; margin: 0 10px 6px; padding: 8px 12px; border-radius: var(--r-m);
   background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
   font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; text-align: left; }
 .update-pill:hover { background: color-mix(in srgb, var(--accent) 28%, transparent); }
 .update-pill svg { width: 16px; height: 16px; flex: none; }
-.release-notes { white-space: pre-wrap; max-height: 260px; overflow: auto; background: var(--raise); border-radius: var(--r-m);
-  padding: 12px 14px; font-family: inherit; font-size: 13px; line-height: 1.6; margin: 12px 0 0; }
+.release-notes { max-height: min(56vh, 460px); overflow: auto; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-m);
+  padding: 4px 16px 12px; font-size: 13px; line-height: 1.65; margin: 12px 0 0; overflow-wrap: anywhere; }
+.modal-body > .release-notes:first-child, .modal-body > .help + .release-notes.plain { margin-top: 0; }
+.release-notes h4 { font-size: 15px; font-weight: 700; margin: 16px 0 4px; }
+/* The 更新內容 window holds only the notes: no box inside the box, the dialog itself scrolls. */
+.release-notes.plain { max-height: none; overflow: visible; background: none; border: 0; border-radius: 0; padding: 0; }
+.release-notes.plain > h4:first-child { margin-top: 4px; }
+.release-notes ul { margin: 0; padding-left: 20px; }
+.release-notes li { margin: 3px 0; }
+.release-notes li::marker { color: var(--muted); }
+.release-notes p { margin: 8px 0; white-space: pre-wrap; }
+.release-notes:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 900px) { .update-pill span { display: none; } .update-pill { justify-content: center; align-self: center; width: 40px; height: 36px; margin: 0 auto 6px; padding: 0; } }

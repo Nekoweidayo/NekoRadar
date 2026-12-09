@@ -54,9 +54,10 @@ function icon(name) {
   return s;
 }
 
-function toast(msg, kind = "ok", ms = 3500) {
+function toast(msg, kind = "ok", ms = 3500, tip = "") {  // tip: technical details, as a tooltip
   const box = $("#toasts");
-  const el = h("div", { class: `toast ${kind}`, role: kind === "error" ? "alert" : "status", title: "點一下關閉" }, msg);
+  const el = h("div", { class: `toast ${kind}`, role: kind === "error" ? "alert" : "status",
+    title: tip ? `${tip}\n點一下關閉` : "點一下關閉" }, msg);
   const bye = () => { el.classList.add("out"); setTimeout(() => el.remove(), 180); };
   el.onclick = bye;
   box.append(el);
@@ -163,7 +164,7 @@ function filteredDeals() {
   const f = S.f, q = f.q.trim().toLowerCase();
   return S.deals.filter((d) => !d.free_to_keep
     && (f.store === "all" || d.store === f.store)
-    && (f.kind === "all" || (f.kind === "game" ? d.kind === "game" : d.kind !== "game"))
+    && (f.kind === "all" || (f.kind === "other" ? !["game", "dlc", "bundle"].includes(d.kind) : d.kind === f.kind))
     && d.discount_pct >= f.min
     && (!f.matched || d.matched_rules.length)
     && (!f.hideOwned || !d.owned)
@@ -213,6 +214,7 @@ function heroCard(d, main) {
     : d.upcoming ? `${fmtTime(d.starts_at)} 開始`
     : d.ends_at ? `免費到 ${fmtTime(d.ends_at)}（${left(d.ends_at)}）` : "現在免費";
   const act = d.owned || d.upcoming || over ? null
+    : canClaim(d) && S.steam?.logged_in && d.needs_base ? ["先加入主程式", () => openDeal(d)]
     : canClaim(d) && S.steam?.logged_in ? ["一鍵領取", (b) => claimNow(d, b)]
     : [d.store === "epic" ? "去 Epic 領取" : "去商店領取", () => call("open_url", d.url)];
   return h("div", { class: `hero-card ${main ? "main" : ""}`, tabindex: 0, "data-click": "", onclick: () => openDeal(d),
@@ -278,7 +280,8 @@ VIEWS.deals = () => {
     heroSection(frees),
     h("div", { class: "section-title" }, "特價中", h("small", { id: "deal-count" }), h("span", { class: "grow" }),
       h("span", { class: "title-tools" },
-        select(f.kind, [["game", "只看遊戲"], ["other", "DLC 和其他"], ["all", "全部類型"]], (v) => { f.kind = v; fillGrid(); }),
+        select(f.kind, [["game", "只看遊戲"], ["dlc", "只看 DLC"], ["bundle", "只看組合包"], ["other", "只看其他類型"], ["all", "全部類型"]],
+          (v) => { f.kind = v; fillGrid(); }),
         select(f.sort, SORTS, (v) => { f.sort = v; S.deals = sortDeals(S.deals, v); fillGrid(); }))),
     h("div", { class: "filters" },
       h("div", { class: "search" }, icon("search"), search),
@@ -376,6 +379,8 @@ async function openDeal(d) {
         } }, "不再顯示這款")),
       kvGrid([
         ["商店", `${STORE[d.store] || d.store} · ${KIND[d.kind] || d.kind}`],
+        d.included_count ? ["內容", `${d.included_count} 款` + (d.owned_count != null ? `，你已經有 ${d.owned_count} 款` : "")] : null,
+        d.extra?.bundle_discount_pct ? ["組合包折扣", `另外再折 ${d.extra.bundle_discount_pct}%（已算進價格）`] : null,
         d.upcoming ? ["開始", `${d.starts_text}（${later(d.starts_at)}）`] : null,
         d.ends_at ? ["結束", `${d.ends_text}（${left(d.ends_at)}）`] : null,
         d.review_pct != null ? ["評價", `${d.review_label || ""} ${d.review_pct}%，${d.review_count.toLocaleString()} 則評論`] : null,
@@ -387,6 +392,9 @@ async function openDeal(d) {
         d.notified_rules.length ? ["已通知過", d.notified_rules.join("、")] : null,
         d.first_seen ? ["第一次看到", fmtTime(d.first_seen)] : null,
       ]),
+      // Only a real bundle (not a package) is priced down by what the account already owns.
+      d.owned_count && d.extra?.steam_bundleid ? h("div", { class: "help", style: { marginTop: "8px" } },
+        "Steam 結帳時會扣掉你已經有的，實際價格可能更低。") : null,
       d.tags.length ? h("div", { class: "tags" }, d.tags.map((t) => h("span", {}, t))) : null,
       h("h3", { class: "sub" }, "價格變化"),
       chart));
@@ -661,6 +669,8 @@ const SIMPLE = [
   { id: "title", text: "名稱包含", field: "title", op: "contains", text_value: true, ph: "例如：Hollow Knight", hint: "會直接到 Steam 搜尋這個名稱" },
   { id: "low", text: "現在是這台電腦記錄到的最低價", cond: { field: "at_history_low", op: "==", value: true } },
   { id: "owned", text: "不要通知我已經擁有的（需登入 Steam）", cond: { field: "owned", op: "!=", value: true } },
+  { id: "bundle", text: "只看組合包", cond: { field: "kind", op: "==", value: "bundle" },
+    hint: "沒勾的規則不會通知 Steam 組合包" },
 ];
 const isTrue = (c) => (c.op === "==" && c.value === true) || (c.op === "!=" && c.value === false);
 
@@ -674,7 +684,8 @@ function parseSimple(conds, match, expr) {
     const s = SIMPLE.find((x) => x.cond ? x.cond.field === c.field : x.field === c.field && x.op === c.op);
     if (!s || out[s.id] !== undefined) return null;
     if (s.cond) {
-      if (s.id === "owned" ? !(c.op === "!=" && c.value === true) : !isTrue(c)) return null;
+      const same = s.cond.value === true ? isTrue(c) : c.op === s.cond.op && c.value === s.cond.value;
+      if (s.id === "owned" ? !(c.op === "!=" && c.value === true) : !same) return null;
       out[s.id] = true;
     } else {
       out[s.id] = s.tags ? [].concat(c.value) : c.value;
@@ -804,6 +815,8 @@ const TEMPLATES = [
     rule: { conditions: [C.price(100), C.rev(80)] } },
   { icon: "down", name: "史低提醒", about: "價格是這台電腦記錄到的最低時通知",
     rule: { conditions: [{ field: "at_history_low", op: "==", value: true }, C.disc(1)] } },
+  { icon: "gift", name: "組合包特價", about: "正在特價、你還沒全部擁有的 Steam 組合包",
+    rule: { conditions: [{ field: "kind", op: "==", value: "bundle" }, C.disc(50), C.notOwned] } },
   { icon: "search", name: "指定遊戲", about: "等某款遊戲打折：直接到 Steam 搜尋它",
     rule: { conditions: [{ field: "title", op: "contains", value: "" }] } },
   { icon: "plus", name: "從空白開始", about: "自己勾選要哪些條件", rule: { conditions: [] } },
@@ -1133,11 +1146,16 @@ VIEWS.sources = () => {
     : null;
   const card = (s) => {
     const on = s.enabled !== false;
-    const needLogin = s.type === "steam_wishlist" && !S.steam?.logged_in;
+    // The wishlist reads whichever account the scan will use (see wishlist_account): only when
+    // there is none at all does it need a Steam sign-in.
+    const wish = s.type === "steam_wishlist" ? s.account : null;
+    const needLogin = s.type === "steam_wishlist" && !wish;
+    const badId = wish?.via === "invalid";  // a SteamID in the config file that isn't one
     const noTerms = s.type === "steam_terms" && !(s.terms || []).length;
-    const dot = !on || needLogin || noTerms ? "off" : s.failing ? "bad" : "";
+    const dot = !on || needLogin || noTerms ? "off" : badId || s.failing ? "bad" : "";
     const status = !on ? "已關閉"
       : needLogin ? "登入 Steam 後才會使用"
+      : badId ? "需要設定：設定檔裡的 SteamID 要填 17 位數字，或填 auto"
       : noTerms ? "還沒有「名稱包含」的規則，目前不會搜尋"
       : s.failing ? "上次失敗，稍後自動再試"
       : s.last_run ? `${fmtTime(s.last_run)} 檢查過` + (s.next_run && s.next_run > now() + 60 ? `，${later(s.next_run)}再查` : "")
@@ -1149,6 +1167,11 @@ VIEWS.sources = () => {
         switchEl(on, (v) => toggle(s, v), `開啟／關閉「${s.name}」`)),
       h("div", { class: "desc" }, s.about || typeLabel("sources", s.type),
         on && !noTerms && s.terms?.length ? h("div", { class: "terms" }, `搜尋：${s.terms.join("、")}`) : null),
+      // Outside the 2-line description, so the account is never cut off.
+      on && wish ? h("div", { class: "who" }, wish.via === "local"
+        ? `讀這台電腦 Steam 用戶端帳號${wish.name ? `「${wish.name}」` : ""}的公開願望清單`
+        : wish.via === "signed_in" ? `讀登入的 Steam 帳號${wish.name ? `「${wish.name}」` : ""}的公開願望清單`
+        : wish.via === "config" ? "讀設定檔裡指定的 SteamID 的公開願望清單" : null) : null,
       h("div", { class: "foot" },
         h("span", { class: `dot ${dot}` }), h("span", {}, status),
         on && !needLogin && s.last_run ? h("span", { class: "chipline" }, `${s.count} 款`) : null,
@@ -1200,24 +1223,36 @@ VIEWS.notifiers = () => {
 };
 
 // ------------------------------------------------------------------ activity
+// One claim, one line (App.log_claim, 0.1.1): the line names the game, every data item has a result.
+// 0.1.0's 「已自動領取 N 款」 lists its games in data without one: those still show their names.
+function isClaimLine(e) {
+  return e?.kind === "claim" && Array.isArray(e.data) && e.data.length > 0 && e.data.every((d) => d && d.result);
+}
+// What goes under a 紀錄 line: a claim line already names the game, so just the way to its store page;
+// any other line (and 0.1.0's 「已自動領取 N 款」) lists its games by name.
+function eventItems(e) {
+  const open = (d) => () => call("open_url", d.url).catch(() => {});
+  if (isClaimLine(e)) return e.data.filter((d) => d.url).map((d) => h("button", { type: "button", class: "linkish",
+    "aria-label": `打開《${d.title}》的商店頁面`, title: `打開《${d.title}》的商店頁面`, onclick: open(d) }, "打開商店頁面"));
+  return e.data.map((d) => {
+    const text = `${d.title}${d.discount_pct ? ` -${d.discount_pct}%` : ""}`;
+    return d.url ? h("button", { type: "button", class: "linkish", onclick: open(d) }, text) : h("span", {}, text);
+  });
+}
+
 VIEWS.activity = () => {
   const box = h("div", { class: "log" }, h("div", { class: "muted" }, "讀取中…"));
-  const item = (d) => {
-    const text = `${d.title}${d.discount_pct ? ` -${d.discount_pct}%` : ""}`;
-    return d.url ? h("button", { type: "button", class: "linkish", onclick: () => call("open_url", d.url).catch(() => {}) }, text)
-      : h("span", {}, text);
-  };
   (async () => {
     let evs;
     try { evs = await call("events", 300); } catch { box.replaceChildren(h("div", { class: "muted" }, "讀不到紀錄")); return; }
-    box.replaceChildren(...(evs.length ? evs.map((e) => h("div", { class: `ev ${e.level === "error" ? "error" : ""}` },
+    box.replaceChildren(...(evs.length ? evs.map((e) => h("div", { class: `ev ${["error", "warn"].includes(e.level) ? e.level : ""}` },
       h("div", { class: "when", title: new Date(e.ts * 1000).toLocaleString() }, fmtTime(e.ts)),
-      h("div", {}, h("div", { class: "msg" }, e.message),
-        Array.isArray(e.data) && e.data.length ? h("div", { class: "items" }, e.data.map(item)) : null)))
+      h("div", {}, h("div", { class: "msg", title: e.data?.detail ? `技術資訊：${e.data.detail}` : null }, e.message),
+        Array.isArray(e.data) && e.data.length ? h("div", { class: "items" }, eventItems(e)) : null)))
       : [h("div", { class: "empty" }, h("b", {}, "還沒有紀錄"), "按右上角的「立即檢查」試試看。")]));
   })();
   return h("div", {},
-    intro("每次檢查、送出的通知和錯誤都記在這裡，保留 60 天。點遊戲名稱可以打開商店頁面。", null),
+    intro("每次檢查、送出的通知、自動和手動領取的結果，以及錯誤都記在這裡，保留 60 天。點遊戲名稱或「打開商店頁面」可以到 Steam、Epic 的商店頁面。", null),
     box);
 };
 
@@ -1305,6 +1340,7 @@ VIEWS.settings = () => {
       h("span", { class: "faint" }, "·"), h("span", {}, `由 ${S.info.author} 製作`),
       h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => call("open_url", S.info.homepage) }, "專案網頁"),
       h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => showGuide("start") }, "快速上手"),
+      h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => showWhatsNew() }, "查看更新內容"),
       h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => call("open_folder") }, "打開資料夾")));
 };
 
@@ -1336,7 +1372,7 @@ const GUIDES = {
       "NekoRadar 會定時到 Steam 和 Epic 查詢特價，這些查詢方式都已經內建好了。",
       "Epic 免費遊戲：每週的免費遊戲和下週預告。Steam 限時免費：原本要錢、現在可以免費領的遊戲。",
       "Steam 特價：評價最高的特價遊戲，預設 1,000 款，可以在卡片上改成 200～2,000 款。越多越完整，但每次檢查越久（1,000 款約 1 分鐘，在背景進行）。",
-      "Steam 願望清單：登入 Steam 後，你願望清單裡的特價。Steam 指定遊戲：提醒規則裡用「名稱包含」指定的遊戲，會直接到 Steam 搜尋，不受上面的數量限制。",
+      "Steam 願望清單：你願望清單裡的特價（願望清單要設成公開）。登入 NekoRadar 的 Steam 帳號優先，沒登入就用這台電腦 Steam 用戶端登入的帳號。Steam 指定遊戲：提醒規則裡用「名稱包含」指定的遊戲，會直接到 Steam 搜尋，不受上面的數量限制。",
       "不需要的關掉即可。「商店地區」決定價格和遊戲名稱用哪個地區的。",
     ],
   },
@@ -1425,7 +1461,7 @@ async function claimNow(d, btn) {
   btn.disabled = true; btn.textContent = "領取中…";
   try {
     const r = await call("steam_claim", d.key);
-    toast(`已加入你的 Steam 收藏庫：${d.title}`, "ok", 6000);
+    toast(r.owned ? `你已經擁有《${d.title}》，不用領取` : `已加入你的 Steam 收藏庫：${d.title}`, "ok", 6000);
     closeDrawer(); await refreshSteam(); await reloadDeals();
   } catch { btn.disabled = false; btn.textContent = label; }
 }
@@ -1436,7 +1472,40 @@ function claimBox(d) {
     return h("div", { class: "preview" }, "登入 Steam 後可以一鍵領取，或開啟自動領取。",
       h("button", { class: "btn small", style: { marginLeft: "10px" }, onclick: () => { closeDrawer(); steamLogin(); } }, "登入 Steam"));
   }
+  if (d.needs_base) return baseGameBox(d);
   return h("div", { class: "btns" }, h("button", { class: "btn primary", onclick: (e) => claimNow(d, e.currentTarget) }, "領取到 Steam 收藏庫"));
+}
+
+// A DLC whose base game isn't in the library. Steam won't let the web add even a free
+// base game, so the user adds it in the Steam client and comes back (or auto-claim does).
+// The explanation always comes from the backend (steam_dlc.message, the same words the
+// notifications use); this only picks the buttons. Lookup failures end with an explanation
+// and a retry, never a spinner, and show an error toast once per DLC, not on every retry.
+const baseGameErrorShown = new Set();
+function baseGameBox(d) {
+  const box = h("div", { class: "preview", "aria-live": "polite" }, "這是 DLC，你的收藏庫裡還沒有主程式。正在查主程式…");
+  const claim = () => h("button", { class: "btn", onclick: (e) => claimNow(d, e.currentTarget) }, "領取到 Steam 收藏庫");
+  const row = (...btns) => h("div", { class: "btns", style: { marginTop: "10px" } }, ...btns);
+  const addBtn = (b, primary) => h("button", { class: `btn ${primary ? "primary" : ""}`, onclick: () => call("steam_open_base_game", d.key)
+    .then(() => toast(`已請 Steam 打開《${b.name}》`, "ok", 6000)).catch(() => {}) }, "先加入主程式");
+  const viewBtn = (b) => h("button", { class: "btn", onclick: () => call("open_url", b.url) }, icon("ext"), "查看主程式");
+  const failed = (why) => {
+    if (why && !baseGameErrorShown.has(d.key)) { baseGameErrorShown.add(d.key); toast(why, "error", 8000); }
+    box.replaceChildren(
+      h("div", {}, "這是 DLC，要先有主程式才能領，但現在查不到主程式的資料（Steam 可能暫時連不上）。"
+        + "可以用下面的「打開商店頁面」從這款 DLC 的頁面找到主程式，或稍後再查一次。"),
+      row(h("button", { class: "btn plain", onclick: () => box.replaceWith(baseGameBox(d)) }, icon("refresh"), "再查一次"),
+        claim()));
+  };
+  Promise.resolve().then(() => window.pywebview.api.steam_base_game(d.key)).then((b) => {
+    if (b && b.error) return failed(b.error);
+    if (!b || !b.appid || !b.message) return failed();
+    box.replaceChildren(h("div", {}, b.message),
+      b.free === true ? row(addBtn(b, true), claim())
+      : b.free === false ? row(viewBtn(b), claim())
+      : row(viewBtn(b), addBtn(b, false), claim()));   // unknown: no button is "the" answer
+  }).catch(() => failed());   // the app itself failed to answer: the box explains, no technical toast
+  return box;
 }
 
 function steamGroup(group, row, raw, saveSetting) {
@@ -1452,6 +1521,13 @@ function steamGroup(group, row, raw, saveSetting) {
           if (!(await confirmBox("登出 Steam？", "登出後不會再自動領取，也不會標出已擁有的遊戲。", "登出"))) return;
           await call("steam_logout"); await refreshSteam(); await reloadDeals(); rerender(); toast("已登出");
         } }, "登出")))
+    : st.lost ? row(`Steam 登入已失效${st.lost.account_name ? `：${st.lost.account_name}` : ""}`,
+      `${st.lost.reason}。用手機 Steam App 重新掃 QR Code 登入；在那之前不會自動領取，也不會標出已擁有的遊戲。`,
+      h("div", { class: "btns" },
+        h("button", { class: "btn primary", onclick: steamLogin }, "重新登入"),
+        h("button", { class: "btn plain", title: "不再顯示這個提醒（不會登入）", onclick: async () => {
+          try { await call("steam_dismiss_lost"); await refreshSteam(); rerender(); } catch {}
+        } }, "知道了")))
     : row("Steam 帳號", "登入後可以自動領取限時免費遊戲，也會標出你已經擁有的遊戲。", h("button", { class: "btn primary", onclick: steamLogin }, "登入 Steam"));
   return group("Steam 帳號與自動領取",
     account,
@@ -1512,6 +1588,7 @@ function steamLogin() {
     mode = "password"; pwFresh = true; setTabs(); gen++;
     window.pywebview.api.steam_login_cancel();
     const user = h("input", { type: "text", placeholder: "Steam 帳號名稱（不是暱稱）", autocomplete: "username" });
+    if (S.steam?.lost?.account_name) user.value = S.steam.lost.account_name;  // signing in again after it stopped working
     const pass = h("input", { type: "password", placeholder: "密碼", autocomplete: "current-password" });
     const go = h("button", { class: "btn primary", onclick: async () => {
       go.disabled = true; pwFresh = false; say("登入中…");
@@ -1528,6 +1605,10 @@ function steamLogin() {
       h("div", { class: "help" }, "密碼只用來向 Steam 登入，NekoRadar 不會保存。")));
     say("");
     setTimeout(() => user.focus(), 0);
+    // prefill the account name the Steam client on this computer uses
+    window.pywebview.api.local_steam_account().then((r) => {
+      if (r?.account_name && !user.value && mode === "password") { user.value = r.account_name; pass.focus(); }
+    }).catch(() => {});
   }
   function askCode(r) {
     const code = h("input", { type: "text", placeholder: "例如 ABC12", style: { textTransform: "uppercase", width: "160px" } });
@@ -1561,20 +1642,96 @@ function steamLogin() {
 async function startScan(sources) {
   try {
     const r = await call("scan_now", sources || null);
-    if (!r.started) toast("正在檢查中，請稍候");
-    else setBusy(true, "準備中…");
+    if (!r.started) toast("已經在檢查了，進度在上方");
+    else showProgress({ started: now(), updated: now(), text: "" });
   } catch {}
 }
 function setBusy(on, text) {
   const b = $("#scan-btn");
   b.classList.toggle("busy", on); b.disabled = on;
   $(".label", b).textContent = on ? "檢查中…" : "立即檢查";
+  if (!on) hideProgress();
   if (text !== undefined) $("#scan-status").textContent = text;
 }
+
+// Scan progress: which source, what step, how far, how long, and why it waits (Steam not answering).
+let progTimer = null;
+const dur = (s) => { s = Math.max(0, Math.round(s)); const m = Math.floor(s / 60); return m ? `${m} 分 ${pad(s % 60)} 秒` : `${s} 秒`; };
+function showProgress(p) {
+  S.progress = p;
+  setBusy(true);
+  $("#scan-progress").hidden = false;
+  drawProgress();
+  if (!progTimer) progTimer = setInterval(drawProgress, 1000);  // keeps the clock moving between events
+}
+function hideProgress() {
+  clearInterval(progTimer); progTimer = null; S.progress = null;
+  $("#scan-progress").hidden = true;
+}
+// The progress line in words: who is slow or refusing, why, what NekoRadar does about it, and whether
+// the user needs to do anything. Reasons (p.note) and advice come from engine.http_reason/http_advice;
+// status codes only in the tooltip.
+function progressMessage(p, t) {
+  const store = p.store ? `${p.store} ` : "商店";  // 「Steam 回應」, 「商店回應」
+  // A retry wait counts down to p.until and then goes away; the retried request starts then,
+  // so "no news for a while" counts from there too.
+  const wait = p.note && p.until ? p.until - t : 0;
+  const quiet = t - Math.max(p.updated || t, p.until || 0);
+  const slow = !p.finishing && wait <= 0 && quiet > 20;
+  const nth = p.tries ? `（第 ${p.attempt}/${p.tries} 次）` : "";
+  const advice = p.advice || "不用做任何事";
+  const source = p.name ? `正在檢查「${p.name}」${p.count > 1 ? `（第 ${p.index + 1}/${p.count} 個來源）` : ""}` : "";
+  if (wait > 0) {
+    return { wait, slow, waiting: true, detail: p.detail,
+      what: `${p.note}。NekoRadar 會在 ${Math.max(1, Math.ceil(wait))} 秒後自動重試${nth}，${advice}`,
+      say: `${p.note}。NekoRadar 稍後會自動重試${nth}` };
+  }
+  if (slow) {
+    const tried = p.attempt ? `，已自動重試 ${p.attempt} 次` : "";
+    return { wait, slow, waiting: true, detail: p.attempt ? p.detail : "",
+      what: `${store}回應很慢（已等 ${dur(quiet)}）${tried}。NekoRadar 會繼續檢查，${advice}`,
+      say: `${store}回應很慢${tried}。NekoRadar 會繼續檢查` };
+  }
+  const what = p.finishing ? (p.text || "正在比對提醒規則、送出通知")
+    : source ? source + (p.text ? `：${p.text}` : "") : "正在準備檢查";
+  return { wait, slow, waiting: false, detail: "", what, say: "" };
+}
+function drawProgress() {
+  const p = S.progress;
+  if (!p) return;
+  const t = now(), elapsed = t - (p.started || t);
+  const pct = p.percent ?? null;  // computed once, in Python (progress.ScanProgress)
+  const box = $("#scan-progress");
+  const bar = $(".bar", box);
+  $(".bar i", box).style.width = `${pct ?? 2}%`;
+  if (pct == null) bar.removeAttribute("aria-valuenow");  // indeterminate until the sources are counted
+  else bar.setAttribute("aria-valuenow", String(pct));
+  const m = progressMessage(p, t);
+  const w = $(".what", box);
+  w.textContent = m.what; w.title = m.detail ? `${m.what}\n（技術資訊：${m.detail}）` : m.what;
+  w.classList.toggle("waiting", m.waiting);
+  // Screen readers hear why it waits once per wait (not every countdown tick), and when it stalls.
+  const live = $(".live", box);
+  if (live.textContent !== m.say) live.textContent = m.say;
+  const wait = m.wait, slow = m.slow;
+  // Time left: from how far along it is, or early on from how long the same sources took last time.
+  // Not while stuck waiting: the guess would only keep growing.
+  let left = null;
+  if (wait > 0 || slow) left = null;
+  else if (pct != null && pct >= 15 && pct < 100) left = elapsed * (100 - pct) / pct;
+  else if (p.estimate && elapsed < p.estimate) left = p.estimate - elapsed;
+  const time = [pct != null ? `${pct}%` : null, `已花 ${dur(elapsed)}`,
+    left != null && left >= 5 ? `大約還要 ${dur(left)}` : null].filter(Boolean).join(" · ");
+  const tbox = $(".time", box);
+  if (tbox.textContent !== time)  // numbers in fixed-width boxes, so the line doesn't jitter every second
+    tbox.replaceChildren(...time.split(/(\d+)/).map((x, i) => i % 2 ? h("span", { class: "n" }, x) : x));
+  $("#scan-status").textContent = "";  // the percentage is on the progress line; the button says 檢查中…
+}
+
 function statusText() {
   const st = S.state;
   if (!st) return "";
-  if (st.scanning) return (st.progress || "檢查中…").replace("正在掃描", "正在檢查");
+  if (st.scanning) return "檢查中…";
   const last = Math.max(0, ...st.sources.map((s) => s.last_run || 0));
   const parts = [];
   if (last) parts.push(`上次檢查 ${fmtTime(last, now() - last > 86400)}`);
@@ -1584,7 +1741,8 @@ function statusText() {
 async function refreshState() {
   try {
     S.state = await call("state");
-    setBusy(S.state.scanning, statusText());
+    if (S.state.scanning && S.state.progress?.started) showProgress(S.state.progress);  // window reopened mid-scan
+    else if (!(S.state.scanning && S.progress)) setBusy(S.state.scanning, statusText());
     const ban = $("#banner");
     ban.hidden = !S.state.config_error;
     if (S.state.config_error) {
@@ -1611,18 +1769,28 @@ function updateBadge() {
 
 window.nd = {
   onEvent(kind, data) {
-    if (kind === "scan_start") setBusy(true, "檢查中…");
-    else if (kind === "scan_progress") setBusy(true, (data.text || "檢查中…").replace("正在掃描", "正在檢查"));
+    if (kind === "scan_start" || kind === "scan_progress") showProgress(data);
     else if (kind === "scan_done") {
       setBusy(false);
       const sent = Object.values(data.sent || {}).reduce((a, b) => a + b, 0);
       const fetched = Object.values(data.fetched || {}).reduce((a, b) => a + b, 0);
-      const errs = Object.entries(data.errors || {});
+      const errs = Object.entries(data.errors || {}).filter(([k]) => !(data.steam_lost && k === "steam"));
+      const summary = Object.keys(data.fetched || {}).length
+        ? `檢查完成：找到 ${fetched} 款${sent ? `，送出 ${sent} 則通知` : ""}${data.held ? "。現在是勿擾時段，通知會在結束後送出" : ""}` : "";
+      const what = (k) => k.startsWith("claim:") ? `領取《${k.slice(6)}》` : k.startsWith("notify:") ? `通知管道「${k.slice(7)}」`
+        : k.startsWith("rule:") ? `規則「${k.slice(5)}」` : k === "steam" ? "Steam 帳號" : k === "scan" ? "檢查" : `「${k}」`;
+      // Status codes stay out of the words: hovering the toast shows them.
+      const tip = errs.filter(([k]) => data.details?.[k]).map(([k]) => `技術資訊（${what(k)}）：${data.details[k]}`).join("\n");
       if (data.claimed?.length) toast(`已自動領取到 Steam 收藏庫：\n${data.claimed.join("\n")}`, "ok", 9000);
-      if (errs.length) toast(`有些項目失敗：\n${errs.map(([k, v]) => `${k.replace(/^claim:/, "領取 ")}：${v}`).join("\n")}`, "error", 9000);
-      else if (Object.keys(data.fetched || {}).length) {
-        toast(`檢查完成，找到 ${fetched} 款${sent ? `，送出 ${sent} 則通知` : ""}${data.held ? "。現在是勿擾時段，結束後再通知" : ""}`);
-      }
+      if (data.steam_lost) {
+        // One toast: the sign-in problem, with the scan summary under it instead of a second toast.
+        toast(`Steam 登入已失效：${data.steam_lost}。\n到「設定」→「Steam 帳號與自動領取」按「重新登入」，重新掃 QR Code。`
+          + (summary ? `\n${summary}` : "")
+          + (errs.length ? `\n其他沒有完成的：${errs.map(([k, v]) => `${what(k)}：${v}`).join("；")}` : ""),
+          "error", 15000, tip);
+        refreshSteam().then(() => { if (S.view === "settings") rerender(); }).catch(() => {});
+      } else if (errs.length) toast(`${summary ? `${summary}。\n` : ""}有些項目沒有完成：\n${errs.map(([k, v]) => `${what(k)}：${v}`).join("\n")}`, "error", 12000, tip);
+      else if (summary) toast(summary);
       (async () => {
         await refreshState(); await reloadDeals();
         if (S.view === "activity" || S.view === "sources") rerender();
@@ -1657,15 +1825,52 @@ function showUpdatePill() {
   $("#side .spacer").after(pill);
 }
 
+// Release notes and README's 更新紀錄 arrive as plain blocks (nekoradar/changelog.py), drawn as text.
+function notesEl(blocks, plain = false) {  // plain: the notes are all the window shows, no frame of their own
+  return h("div", { class: plain ? "release-notes plain" : "release-notes", tabindex: plain ? null : "0" }, (blocks || []).map((b) =>
+    b.type === "heading" ? h("h4", {}, b.text)
+      : b.type === "list" ? h("ul", {}, b.items.map((t) => h("li", {}, t)))
+        : h("p", {}, b.text)));
+}
+
+// auto: opened by itself after an update (not from 設定), so say it won't again and where to find it.
+function whatsNewIntro(version) {
+  return `NekoRadar 已更新到 ${version}。這個說明只會自動顯示一次，之後可以在「設定」最下面的「查看更新內容」再打開。`;
+}
+async function showWhatsNew(wn = null, auto = false) {
+  try { wn = wn || await call("whats_new"); } catch { return; }
+  const close = openModal(`NekoRadar ${wn.version} 更新內容`, [
+    auto ? h("div", { class: "help" }, whatsNewIntro(wn.version)) : null,
+    wn.blocks?.length ? notesEl(wn.blocks, true) : h("div", { class: "help" }, "這個版本沒有更新說明。")],
+    [h("button", { class: "btn primary", onclick: () => close() }, "知道了")], { wide: true });
+}
+
 function showUpdate() {
   const u = S.update;
   const close = openModal(`NekoRadar ${u.latest} 可以下載了`, [
-    h("div", { class: "help" }, `你現在用的是 ${u.current}。下載新版的 zip，解壓縮後覆蓋原本的程式資料夾就好，設定和資料都會保留。`),
-    u.notes ? h("pre", { class: "release-notes" }, u.notes) : null,
+    h("div", { class: "help" }, `你現在用的是 ${u.current}。下載新版的安裝檔執行就好，設定和資料都會保留；用 zip 版的話，解壓縮後覆蓋原本的程式資料夾。`),
+    u.notes_blocks?.length ? notesEl(u.notes_blocks) : null,
   ], [
     h("button", { class: "btn", onclick: () => close() }, "之後再說"),
     h("button", { class: "btn primary", onclick: () => { call("open_url", u.url); close(); } }, "前往下載"),
   ]);
+}
+
+// What the first window after starting shows: the 快速上手 guide on a fresh install (and this version
+// counts as seen, so its notes never pop up later), this version's notes once after an update
+// (api.whats_new decides with changelog.should_show), or nothing. save: the ui.json patch to store.
+function whatsNewAction(ui, wn, version) {
+  if (!ui?.seen_intro) return { show: "guide", save: { seen_intro: true, seen_changelog: version } };
+  if (wn && !wn.error && wn.auto && wn.version) return { show: "notes", save: { seen_changelog: wn.version } };
+  return { show: "none", save: null };
+}
+
+// Carries out whatsNewAction: opens what it says and stores the patch. The window functions come in
+// as arguments only so tests can count the calls.
+function openFirstWindow(first, wn, ui = { showGuide, showWhatsNew, saveUi }) {
+  if (first.show === "guide") ui.showGuide("start");
+  else if (first.show === "notes") ui.showWhatsNew(wn, true);
+  if (first.save) Promise.resolve(ui.saveUi(first.save)).catch(() => {});
 }
 
 // ------------------------------------------------------------------ start
@@ -1686,7 +1891,10 @@ async function boot() {
   setView("deals");
   setInterval(() => { if (!document.hidden) refreshState(); }, 30000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshState(); });
-  if (!S.ui.seen_intro) { showGuide("start"); saveUi({ seen_intro: true }).catch(() => {}); }
+  // First run: the guide. After an update: this version's notes, once (changelog.should_show).
+  let wn = null;
+  try { wn = await window.pywebview.api.whats_new(); } catch {}
+  openFirstWindow(whatsNewAction(S.ui, wn, S.info.version), wn);
   setTimeout(() => checkUpdate(), 4000);
 }
 window.addEventListener("pywebviewready", boot);

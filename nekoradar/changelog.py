@@ -112,13 +112,27 @@ def blocks(markdown: str) -> list[dict[str, Any]]:
     return out
 
 
+FILES_HEADING = "檔案 SHA-256"   # tools/release_notes.py adds it to the Release notes; for GitHub only
+
+
+def for_app(bl: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The blocks the windows show: without the 「檔案 SHA-256」 section (hashes mean nothing there)."""
+    out, skip = [], False
+    for b in bl:
+        if b["type"] == "heading":
+            skip = b["text"].strip() == FILES_HEADING
+        if not skip:
+            out.append(b)
+    return out
+
+
 def _list_title(para: list[str]) -> bool:
     """「新功能」 is a title; 「這次修好了下面幾件事。」 or a longer paragraph is just text."""
     return len(para) == 1 and len(para[0]) <= 20 and not para[0].endswith(("。", ".", "：", ":", "！", "!", "？", "?"))
 
 
 def notes(version: str = __version__, text: str | None = None) -> list[dict[str, Any]]:
-    return blocks(section(readme_text() if text is None else text, version))
+    return for_app(blocks(section(readme_text() if text is None else text, version)))
 
 
 def should_show(ui: dict[str, Any], version: str = __version__) -> bool:

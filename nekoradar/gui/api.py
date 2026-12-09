@@ -173,7 +173,7 @@ class Api:
         except Exception as e:
             log.info("update check failed: %s", e)
             raise ValueError("連不上 GitHub，稍後再試") from None
-        r["notes_blocks"] = changelog.blocks(r.get("notes") or "")
+        r["notes_blocks"] = changelog.for_app(changelog.blocks(r.get("notes") or ""))
         r["can_install"] = selfupdate.can_install()
         return r
 

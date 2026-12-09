@@ -22,7 +22,7 @@ def body(version: str, readme: str, sums: str) -> str:
     notes = changelog.section(readme, version)
     # the hash on its own line: 0.1.0's box is too narrow for a name and 64 hex digits side by side
     files = "\n\n".join(f"- {name}\n  {digest}" for name, digest in selfupdate.parse_sums(sums).items())
-    return f"{notes}\n\n檔案 SHA-256\n{files}\n" if files else f"{notes}\n"
+    return f"{notes}\n\n{changelog.FILES_HEADING}\n{files}\n" if files else f"{notes}\n"
 
 
 def main(argv: list[str]) -> int:

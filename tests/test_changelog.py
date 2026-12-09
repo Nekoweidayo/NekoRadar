@@ -1,3 +1,4 @@
+import json
 import re
 import sys
 import unittest
@@ -286,6 +287,18 @@ class ReleaseNotesFor010Test(unittest.TestCase):
         self.assertIn("@($setup, $zip)", ps)
         self.assertIn('"{0}  {1}"', ps)          # sha256sum format: hash, two spaces, file name
         self.assertIn(".Hash.ToLower()", ps)
+
+    def test_the_app_leaves_the_hashes_out(self):
+        """「檔案 SHA-256」 stays on the GitHub page; the windows show only 新功能 and 修正."""
+        shown = changelog.for_app(changelog.blocks(self.body))
+        self.assertEqual([b["text"] for b in shown if b["type"] == "heading"], ["新功能", "修正"])
+        self.assertNotIn("833181d5", json.dumps(shown, ensure_ascii=False))
+        shown = changelog.notes(__version__, text=f"### {__version__}\n\n{self.body}")   # 更新內容 window
+        self.assertEqual([b["text"] for b in shown if b["type"] == "heading"], ["新功能", "修正"])
+        api = Api(mock.Mock())
+        with mock.patch("nekoradar.updates.check", return_value={"notes": self.body}):
+            r = api.check_update(True)
+        self.assertEqual([b["text"] for b in r["notes_blocks"] if b["type"] == "heading"], ["新功能", "修正"])
 
     def test_body_is_section_plus_hashes(self):
         self.assertTrue(self.body.startswith(self.section + "\n\n檔案 SHA-256\n- "))

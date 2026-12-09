@@ -571,11 +571,88 @@ class WindowTest(unittest.TestCase):
         self.assertNotIn("安全提醒", f)
         self.assertNotIn("SHA-256", f)
 
-    def test_only_cancel_while_busy(self):
-        f = jsrun.function("showUpdate")
-        self.assertIn("later.hidden = page.hidden = busy", f)
-        self.assertIn('cancel.hidden = st.stage !== "downloading"', f)
-        self.assertIn("window.pywebview.api.cancel_update(); } }", f)   # closing the window cancels
+    HARNESS = r"""
+class Node { constructor(tag) { this.tag = tag; this.kids = []; this.attrs = {}; this.hidden = false; this.disabled = false;
+    this.style = {}; this.className = ""; this.textContent = ""; this.on = {}; this.parentElement = null; }
+  append(...k) { for (const x of k) { if (x instanceof Node) x.parentElement = this; this.kids.push(x); } }
+  setAttribute(k, v) { this.attrs[k] = v; } addEventListener(k, f) { this.on[k] = f; }
+  click() { if (!this.disabled && !this.hidden) this.on.click?.(); } }
+const document = { createElement: (t) => new Node(t), createTextNode: (t) => { const n = new Node("#text"); n.textContent = t; return n; } };
+const label = (b) => b.kids.map((k) => k.textContent).join("");
+const realTimeout = setTimeout;
+setTimeout = (f, ms) => realTimeout(f, 0);                 // the window polls every 400 ms: make it instant
+const tick = (ms = 5) => new Promise((r) => realTimeout(r, ms));
+let modal = null;
+function openModal(title, body, buttons, opts) { modal = { buttons, opts, open: true };
+  return () => { if (modal.open) { modal.open = false; opts.onClose?.(); } }; }
+const notesEl = () => new Node("div"); const call = async () => {}; const toast = () => {};
+const counts = { start: 0, status: 0, cancel: 0 };
+let startAnswer, statusAnswers = [];
+const window = { pywebview: { api: {
+  start_update: () => { counts.start++; return new Promise((r) => { startAnswer = r; }); },
+  update_status: async () => { counts.status++; return statusAnswers.length > 1 ? statusAnswers.shift() : statusAnswers[0]; },
+  cancel_update: async () => { counts.cancel++; return { stage: "cancelled" }; } } } };
+const S = { update: { latest: "0.1.2", current: "0.1.1", url: "https://x", can_install: true, notes_blocks: [] } };
+const look = () => { const [later, page, cancel, go] = modal.buttons;
+  return { later: !later.hidden, page: !page.hidden, cancel: !cancel.hidden, go: !go.hidden, goDisabled: go.disabled,
+           cancelLabel: label(cancel) }; };
+const dl = (done) => ({ stage: "downloading", done, total: 100 });
+async function main() {
+  const out = {};
+  // A: closed while start_update is still asking GitHub
+  showUpdate(); modal.buttons[3].click(); await tick();
+  out.preparing = look();
+  modal.opts.onClose && (modal.open = false, modal.opts.onClose());     // Esc / × / 之後再說
+  const cancelsAtClose = counts.cancel;
+  startAnswer(dl(10)); await tick(30);
+  out.a = { cancelsAtClose, cancels: counts.cancel, status: counts.status };
+  // B: a normal run, then closing while it downloads stops the polling
+  for (const k in counts) counts[k] = 0;
+  showUpdate(); modal.buttons[3].click(); await tick();
+  statusAnswers = [dl(30), dl(60)];
+  startAnswer(dl(10)); await tick(30);
+  out.downloading = look();
+  modal.open = false; modal.opts.onClose();
+  const polled = counts.status; await tick(30);
+  out.b = { polledMore: counts.status - polled, cancels: counts.cancel };
+  // C: download finished: installing hides everything but the text
+  for (const k in counts) counts[k] = 0;
+  showUpdate(); modal.buttons[3].click(); await tick();
+  statusAnswers = [{ stage: "installing", done: 100, total: 100 }];
+  startAnswer(dl(10)); await tick(30);
+  out.installing = look(); out.c = { ...counts };
+  process.stdout.write(JSON.stringify(out));
+}
+"""
+
+    @unittest.skipUnless(jsrun.NODE, "Node.js is not installed")
+    def test_window_behaviour(self):
+        import json
+        import subprocess
+        src = jsrun.source()
+        code = "\n".join([self.HARNESS, jsrun.function("h", src), jsrun.function("updateStatusText", src),
+                          jsrun.function("updatePercent", src), jsrun.const("UPDATE_BUSY", src),
+                          jsrun.function("showUpdate", src), "main();"])
+        run = subprocess.run([jsrun.NODE, "-e", code], capture_output=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stderr.decode("utf-8", "replace")[-800:])
+        out = json.loads(run.stdout)
+        only_cancel = {"later": False, "page": False, "cancel": True, "go": False}
+        # 準備中: the button press shows it at once, and only 取消下載 is left
+        self.assertEqual({k: out["preparing"][k] for k in only_cancel}, only_cancel)
+        self.assertEqual(out["preparing"]["cancelLabel"], "取消下載")
+        self.assertTrue(out["preparing"]["goDisabled"])
+        # closed before start_update came back: cancelled when closing and again after it, never polled
+        self.assertGreaterEqual(out["a"]["cancelsAtClose"], 1)
+        self.assertGreater(out["a"]["cancels"], out["a"]["cancelsAtClose"])
+        self.assertEqual(out["a"]["status"], 0)
+        # downloading: only 取消下載; closing cancels and the polling stops
+        self.assertEqual({k: out["downloading"][k] for k in only_cancel}, only_cancel)
+        self.assertGreaterEqual(out["b"]["cancels"], 1)
+        self.assertEqual(out["b"]["polledMore"], 0)
+        # installing: no buttons to press, the polling ends by itself
+        self.assertEqual({k: out["installing"][k] for k in only_cancel},
+                         {"later": False, "page": False, "cancel": False, "go": False})
+        self.assertEqual(out["c"]["status"], 1)
 
     @unittest.skipUnless(jsrun.NODE, "Node.js is not installed")
     def test_status_lines(self):
@@ -601,6 +678,28 @@ class ApiTest(unittest.TestCase):
         api = Api(mock.Mock())
         with mock.patch.object(selfupdate, "can_install", return_value=False):
             self.assertIn("前往下載", api.start_update()["error"])
+
+    def test_closed_while_github_is_asked(self):
+        """The window closes (cancel_update) while start_update still reads the release: nothing downloads."""
+        from nekoradar import updates
+        from nekoradar.gui.api import Api
+        api = Api(mock.Mock())
+        with mock.patch.object(selfupdate, "can_install", return_value=True), \
+                mock.patch.object(updates, "check", side_effect=lambda force: api.cancel_update()), \
+                mock.patch.object(updates, "latest_release", return_value=release()), \
+                mock.patch.object(selfupdate, "download") as dl:
+            self.assertEqual(api.start_update()["stage"], "cancelled")
+        dl.assert_not_called()
+        self.assertEqual(api.update_status()["stage"], "cancelled")
+
+    def test_github_unreachable_frees_the_job(self):
+        from nekoradar import updates
+        from nekoradar.gui.api import Api
+        api = Api(mock.Mock())
+        with mock.patch.object(selfupdate, "can_install", return_value=True), \
+                mock.patch.object(updates, "check", side_effect=OSError("[WinError 10051] unreachable")):
+            self.assertEqual(api.start_update()["error"], "連不上 GitHub，稍後再試")
+        self.assertEqual(api.update_status()["stage"], "idle")
 
     def test_api_refuses_an_older_release(self):
         from nekoradar import updates

@@ -180,20 +180,28 @@ class Api:
     # ------------------------------------------------------------ 下載並安裝 (selfupdate)
     @safe
     def start_update(self) -> dict[str, Any]:
-        """Read the latest release again, then download, check and install it in the background."""
+        """Read the latest release again, then download, check and install it in the background.
+
+        The job is taken (stage "preparing") before GitHub is asked, so a cancel from the window
+        while that runs is not lost."""
         if not selfupdate.can_install():
             raise ValueError("這份 NekoRadar 不是用安裝檔裝的，請按「前往下載」自己更新")
         from .. import updates
+        busy = self._update.prepare()
+        if busy:
+            return busy
         try:
-            updates.check(force=True)
+            updates.check(force=True)   # never an old answer: the release may have been replaced
         except Exception as e:
+            self._update.abandon()
             log.info("update check failed: %s", e)
             raise ValueError("連不上 GitHub，稍後再試") from None
         try:
-            return self._update.start(updates.latest_release())
+            return self._update.start(updates.latest_release(), prepared=True)
         except selfupdate.UpdateError as e:
             raise ValueError(str(e)) from None
         except Exception:
+            self._update.abandon()
             log.exception("start_update")   # no English exception text in the window
             raise ValueError("沒辦法開始下載，詳細情形記在 NekoRadar 的紀錄檔裡") from None
 

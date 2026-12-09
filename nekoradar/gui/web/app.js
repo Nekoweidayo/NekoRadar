@@ -1848,6 +1848,7 @@ async function showWhatsNew(wn = null, auto = false) {
 // What the 有新版 window says while 下載並安裝 runs (state from api.update_status, nekoradar/selfupdate.py).
 function updateStatusText(st) {
   const mb = (n) => (n / 1048576).toFixed(1);
+  if (st.stage === "preparing") return "準備中：正在向 GitHub 確認新版…關閉這個視窗會取消下載。";
   if (st.stage === "downloading") return `${st.total ? `正在下載 ${mb(st.done || 0)} / ${mb(st.total)} MB` : `正在下載 ${mb(st.done || 0)} MB`}。關閉這個視窗會取消下載。`;
   if (st.stage === "installing") return "安裝檔核對無誤。NekoRadar 會先關閉，再開始安裝；裝好後會自動重新開啟。";
   if (st.stage === "cancelled") return "已取消，下載到一半的檔案已刪除。";
@@ -1858,14 +1859,16 @@ function updatePercent(st) {
   return st.stage === "installing" ? 100 : st.total ? Math.min(100, Math.round(100 * (st.done || 0) / st.total)) : 0;
 }
 
+const UPDATE_BUSY = ["preparing", "downloading", "installing"];
 function showUpdate() {
   const u = S.update;
-  let polling = false;
+  const api = window.pywebview.api;
+  let alive = true;   // the window is open: once closed, nothing goes on (the Steam sign-in window does the same)
   const bar = h("i", {}), line = h("div", { class: "what", role: "status" }, "");
   const progress = h("div", { class: "update-progress", hidden: true }, h("div", { class: "bar" }, bar), line);
   const later = h("button", { class: "btn", onclick: () => close() }, "之後再說");
   const page = h("button", { class: u.can_install ? "btn" : "btn primary", onclick: () => { call("open_url", u.url); close(); } }, "前往下載");
-  const cancel = h("button", { class: "btn", hidden: true, onclick: () => window.pywebview.api.cancel_update() }, "取消下載");
+  const cancel = h("button", { class: "btn", hidden: true, onclick: () => api.cancel_update() }, "取消下載");
   const go = h("button", { class: "btn primary", onclick: () => install() }, "下載並安裝");
   const draw = (st) => {
     progress.hidden = false;
@@ -1873,27 +1876,29 @@ function showUpdate() {
     bar.parentElement.hidden = st.stage === "error" || st.stage === "cancelled";  // a full bar would look like it worked
     line.textContent = updateStatusText(st);
     line.className = st.stage === "error" ? "what bad" : "what";
-    const busy = st.stage === "downloading" || st.stage === "installing";
-    cancel.hidden = st.stage !== "downloading";
+    const busy = UPDATE_BUSY.includes(st.stage);
+    cancel.hidden = st.stage !== "preparing" && st.stage !== "downloading";
     go.hidden = busy;
     go.textContent = st.stage === "error" || st.stage === "cancelled" ? "再試一次" : "下載並安裝";
     later.hidden = page.hidden = busy;  // while it runs, the only way out is 取消下載 (closing the window cancels too)
   };
   async function install() {
     go.disabled = true;
+    draw({ stage: "preparing" });   // start_update first asks GitHub again: say so, and allow only 取消下載
     try {
-      const r = await window.pywebview.api.start_update();
+      const r = await api.start_update();
+      if (!alive) { api.cancel_update(); return; }   // closed while it was preparing
       if (r?.error) { draw({ stage: "error", error: r.error }); return; }
       draw(r);
-      polling = true;
-      while (polling) {
+      let st = r;
+      while (alive && (st.stage === "preparing" || st.stage === "downloading")) {
         await new Promise((res) => setTimeout(res, 400));
-        const st = await window.pywebview.api.update_status();
-        if (!polling || !st || st.error && !st.stage) break;
+        if (!alive) break;
+        st = await api.update_status();
+        if (!st?.stage) break;
         draw(st);
-        if (st.stage !== "downloading") polling = false;
       }
-    } catch { draw({ stage: "error", error: "NekoRadar 沒有回應" }); }  // plain words only, never the exception text
+    } catch { if (alive) draw({ stage: "error", error: "NekoRadar 沒有回應" }); }  // plain words only, never the exception text
     finally { go.disabled = false; }
   }
   const close = openModal(`NekoRadar ${u.latest} 可以下載了`, [
@@ -1903,7 +1908,7 @@ function showUpdate() {
     u.notes_blocks?.length ? notesEl(u.notes_blocks) : null,
     u.can_install ? progress : null,
   ], u.can_install ? [later, page, cancel, go] : [later, page],
-  { cls: "notes", onClose: () => { if (polling) { polling = false; window.pywebview.api.cancel_update(); } } });
+  { cls: "notes", onClose: () => { alive = false; api.cancel_update(); } });  // always: it may be preparing
 }
 
 // What the first window after starting shows: the 快速上手 guide on a fresh install (and this version

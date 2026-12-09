@@ -165,12 +165,22 @@ class Api:
 
     @safe
     def check_update(self, force: bool = False) -> dict[str, Any]:
-        from .. import updates
+        from .. import changelog, updates
         try:
-            return updates.check(force=bool(force))
+            r = updates.check(force=bool(force))
         except Exception as e:
             log.info("update check failed: %s", e)
             raise ValueError("連不上 GitHub，稍後再試") from None
+        r["notes_blocks"] = changelog.blocks(r.get("notes") or "")
+        return r
+
+    @safe
+    def whats_new(self) -> dict[str, Any]:
+        """This version's notes from README.md, and whether to open them by themselves now."""
+        from .. import changelog
+        blocks = changelog.notes(__version__)
+        return {"version": __version__, "blocks": blocks,
+                "auto": bool(blocks) and changelog.should_show(self._c.ui, __version__)}
 
     @safe
     def open_url(self, url: str) -> bool:

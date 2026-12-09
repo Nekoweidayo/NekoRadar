@@ -1327,6 +1327,7 @@ VIEWS.settings = () => {
       h("span", { class: "faint" }, "·"), h("span", {}, `由 ${S.info.author} 製作`),
       h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => call("open_url", S.info.homepage) }, "專案網頁"),
       h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => showGuide("start") }, "快速上手"),
+      h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => showWhatsNew() }, "查看更新內容"),
       h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => call("open_folder") }, "打開資料夾")));
 };
 
@@ -1784,11 +1785,26 @@ function showUpdatePill() {
   $("#side .spacer").after(pill);
 }
 
+// Release notes and README's 更新紀錄 arrive as plain blocks (nekoradar/changelog.py), drawn as text.
+function notesEl(blocks) {
+  return h("div", { class: "release-notes", tabindex: "0" }, (blocks || []).map((b) =>
+    b.type === "heading" ? h("h4", {}, b.text)
+      : b.type === "list" ? h("ul", {}, b.items.map((t) => h("li", {}, t)))
+        : h("p", {}, b.text)));
+}
+
+async function showWhatsNew(wn = null) {
+  try { wn = wn || await call("whats_new"); } catch { return; }
+  const close = openModal(`NekoRadar ${wn.version} 更新內容`,
+    wn.blocks?.length ? notesEl(wn.blocks) : h("div", { class: "help" }, "這個版本沒有更新說明。"),
+    [h("button", { class: "btn primary", onclick: () => close() }, "知道了")], { wide: true });
+}
+
 function showUpdate() {
   const u = S.update;
   const close = openModal(`NekoRadar ${u.latest} 可以下載了`, [
-    h("div", { class: "help" }, `你現在用的是 ${u.current}。下載新版的 zip，解壓縮後覆蓋原本的程式資料夾就好，設定和資料都會保留。`),
-    u.notes ? h("pre", { class: "release-notes" }, u.notes) : null,
+    h("div", { class: "help" }, `你現在用的是 ${u.current}。下載新版的安裝檔執行就好，設定和資料都會保留；用 zip 版的話，解壓縮後覆蓋原本的程式資料夾。`),
+    u.notes_blocks?.length ? notesEl(u.notes_blocks) : null,
   ], [
     h("button", { class: "btn", onclick: () => close() }, "之後再說"),
     h("button", { class: "btn primary", onclick: () => { call("open_url", u.url); close(); } }, "前往下載"),
@@ -1813,7 +1829,11 @@ async function boot() {
   setView("deals");
   setInterval(() => { if (!document.hidden) refreshState(); }, 30000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshState(); });
-  if (!S.ui.seen_intro) { showGuide("start"); saveUi({ seen_intro: true }).catch(() => {}); }
+  // First run: the guide. After an update: this version's notes, once (changelog.should_show).
+  let wn = null;
+  try { wn = await window.pywebview.api.whats_new(); } catch {}
+  if (!S.ui.seen_intro) { showGuide("start"); saveUi({ seen_intro: true, seen_changelog: S.info.version }).catch(() => {}); }
+  else if (wn && !wn.error && wn.auto) { showWhatsNew(wn); saveUi({ seen_changelog: wn.version }).catch(() => {}); }
   setTimeout(() => checkUpdate(), 4000);
 }
 window.addEventListener("pywebviewready", boot);

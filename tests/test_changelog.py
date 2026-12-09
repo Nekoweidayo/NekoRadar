@@ -1,0 +1,139 @@
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from nekoradar import __version__, changelog
+from nekoradar.gui.api import Api
+
+ROOT = Path(__file__).resolve().parents[1]
+
+README = """# NekoRadar
+
+## 更新紀錄
+
+### 0.2.0
+
+新功能
+- 新的東西
+- 另一個 `東西`，見 [說明](https://example.com)
+
+修正
+- 修好了
+
+### 0.1.1
+
+- 舊的
+
+## 授權
+
+GPL
+"""
+
+
+class SectionTest(unittest.TestCase):
+    def test_section_stops_at_next_version(self):
+        self.assertEqual(changelog.section(README, "0.1.1"), "- 舊的")
+
+    def test_section_stops_at_next_chapter_and_accepts_v(self):
+        self.assertIn("修好了", changelog.section(README, "v0.2.0"))
+        self.assertNotIn("舊的", changelog.section(README, "0.2.0"))
+        self.assertNotIn("GPL", changelog.section(README, "0.1.1"))
+
+    def test_missing_version(self):
+        self.assertEqual(changelog.section(README, "9.9.9"), "")
+        self.assertEqual(changelog.notes("9.9.9", text=README), [])
+
+    def test_blocks_titles_lists_and_inline_markup(self):
+        self.assertEqual(changelog.notes("0.2.0", text=README), [
+            {"type": "heading", "text": "新功能"},
+            {"type": "list", "items": ["新的東西", "另一個 東西，見 說明"]},
+            {"type": "heading", "text": "修正"},
+            {"type": "list", "items": ["修好了"]},
+        ])
+
+    def test_release_body_with_headings_and_paragraphs(self):
+        body = "第一個正式版。\r\n\r\n## 安裝\r\n下載下面的 `x.exe`。\r\n執行就好。\r\n\r\n## 檔案\r\n- `a`：`123`\r\n"
+        self.assertEqual(changelog.blocks(body), [
+            {"type": "text", "text": "第一個正式版。"},
+            {"type": "heading", "text": "安裝"},
+            {"type": "text", "text": "下載下面的 x.exe。\n執行就好。"},
+            {"type": "heading", "text": "檔案"},
+            {"type": "list", "items": ["a：123"]},
+        ])
+        self.assertEqual(changelog.blocks(""), [])
+
+    def test_html_stays_text(self):
+        self.assertEqual(changelog.blocks("- <img src=x onerror=alert(1)>"),
+                         [{"type": "list", "items": ["<img src=x onerror=alert(1)>"]}])
+
+
+class ShippedNotesTest(unittest.TestCase):
+    """The window reads README.md, so every version must have its notes there and in the build."""
+
+    def test_readme_has_notes_for_this_version(self):
+        blocks = changelog.notes(__version__, text=(ROOT / "README.md").read_text(encoding="utf-8"))
+        self.assertTrue(any(b["type"] == "list" and b["items"] for b in blocks), __version__)
+
+    def test_readme_found_from_source(self):
+        self.assertIn(f"### {__version__}", changelog.readme_text())
+
+    def test_build_bundles_readme(self):
+        self.assertIn('--add-data "README.md;."', (ROOT / "build.ps1").read_text(encoding="utf-8"))
+
+    def test_frozen_looks_inside_the_bundle_first(self):
+        with mock.patch.object(changelog.sys, "frozen", True, create=True), \
+                mock.patch.object(changelog.sys, "_MEIPASS", "C:/app/_internal", create=True):
+            first = changelog.readme_candidates()[0]
+        self.assertEqual(first, Path("C:/app/_internal") / "README.md")
+
+
+class ShowOnceTest(unittest.TestCase):
+    def test_fresh_install_gets_the_guide_not_the_notes(self):
+        self.assertFalse(changelog.should_show({}, "0.1.1"))
+
+    def test_updated_from_0_1_0(self):
+        # 0.1.0 saved seen_intro but knew nothing about seen_changelog
+        self.assertTrue(changelog.should_show({"seen_intro": True}, "0.1.1"))
+        self.assertTrue(changelog.should_show({"seen_intro": True, "seen_changelog": "0.1.0"}, "0.1.1"))
+
+    def test_once_per_version(self):
+        self.assertFalse(changelog.should_show({"seen_intro": True, "seen_changelog": "0.1.1"}, "0.1.1"))
+        self.assertTrue(changelog.should_show({"seen_intro": True, "seen_changelog": "0.1.1"}, "0.1.2"))
+        self.assertTrue(changelog.should_show({"seen_intro": True, "seen_changelog": "0.1.9"}, "0.1.10"))
+
+    def test_going_back_to_an_older_version_stays_quiet(self):
+        self.assertFalse(changelog.should_show({"seen_intro": True, "seen_changelog": "0.2.0"}, "0.1.1"))
+
+
+class ApiTest(unittest.TestCase):
+    def api(self, ui):
+        return Api(mock.Mock(ui=ui))
+
+    def test_whats_new_auto_after_update(self):
+        r = self.api({"seen_intro": True, "seen_changelog": "0.1.0"}).whats_new()
+        self.assertEqual(r["version"], __version__)
+        self.assertTrue(r["auto"])
+        self.assertTrue(r["blocks"])
+
+    def test_whats_new_quiet_once_seen(self):
+        r = self.api({"seen_intro": True, "seen_changelog": __version__}).whats_new()
+        self.assertFalse(r["auto"])
+        self.assertTrue(r["blocks"])  # 查看更新內容 still opens it
+
+    def test_whats_new_never_auto_without_notes(self):
+        with mock.patch.object(changelog, "readme_text", return_value=""):
+            r = self.api({"seen_intro": True}).whats_new()
+        self.assertEqual((r["blocks"], r["auto"]), ([], False))
+
+    def test_update_check_draws_release_notes_as_blocks(self):
+        from nekoradar import updates
+        found = {"current": __version__, "latest": "9.0.0", "newer": True, "url": "https://x",
+                 "notes": "## 新功能\n- 很棒", "checked": 1}
+        with mock.patch.object(updates, "check", return_value=dict(found)):
+            r = Api(mock.Mock()).check_update(True)
+        self.assertEqual(r["notes_blocks"], [{"type": "heading", "text": "新功能"},
+                                             {"type": "list", "items": ["很棒"]}])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -260,14 +260,17 @@ class Api:
         return app.base_game(deal) if deal else None
 
     @safe
-    def steam_open_game(self, appid: int) -> bool:
-        """Ask the Steam client to add a free game (its own "Play Game" button does the same).
-        Only a number goes into the URL, so a page can't make this open anything else."""
-        appid = int(appid)
-        if appid <= 0:
-            raise ValueError("appid")
+    def steam_open_base_game(self, key: str) -> bool:
+        """Ask the Steam client to add the free base game of a DLC giveaway (its own "Play Game"
+        button does the same). The page only names the giveaway; which app Steam opens comes from
+        the saved deal, so a page can't make this start any other game."""
+        app = self._c.require_app()
+        deal = next((d for d in app.store.active_deals() if d.key == key), None)
+        parent = deal.extra.get("steam_parent_appid") if deal and deal.store == "steam" else None
+        if not str(parent or "").isdigit() or int(parent) <= 0:
+            raise ValueError("這不是需要主程式的 Steam DLC")
         import os
-        os.startfile(f"steam://run/{appid}")  # type: ignore[attr-defined]
+        os.startfile(f"steam://run/{int(parent)}")  # type: ignore[attr-defined]
         return True
 
     @safe

@@ -1463,7 +1463,7 @@ function baseGameBox(d) {
           + "Steam 會打開這款遊戲，按「安裝」或「開始遊戲」就會加入收藏庫。加好之後回來按「領取到 Steam 收藏庫」"
           + (S.steam?.auto_claim ? "，或等 NekoRadar 下次檢查時自動領取。" : "。")),
         h("div", { class: "btns", style: { marginTop: "10px" } },
-          h("button", { class: "btn primary", onclick: () => call("steam_open_game", b.appid)
+          h("button", { class: "btn primary", onclick: () => call("steam_open_base_game", d.key)
             .then(() => toast(`已請 Steam 打開《${b.name}》`, "ok", 6000)).catch(() => {}) }, "先加入主程式"),
           claim));
     } else {

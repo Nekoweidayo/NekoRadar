@@ -241,6 +241,16 @@ class App:
     CLAIM_RESULTS = {"claimed": ("info", "成功，已加入 Steam 收藏庫"), "owned": ("info", "已經擁有，不用領取"),
                      "skipped": ("warn", "略過。"), "failed": ("error", "失敗。")}
 
+    @staticmethod
+    def claim_error(e: Exception) -> str:
+        """Why a claim failed on something other than Steam's own refusal, in plain words, also when
+        the exception says nothing (ConnectionError())."""
+        if str(e) or isinstance(e, HttpError):
+            return friendly_error(e)
+        if isinstance(e, (ConnectionError, TimeoutError, OSError)):
+            return "連不上 Steam（可能是網路問題），稍後會自動再試"
+        return "Steam 沒有說明原因"
+
     def log_claim(self, deal: Deal, result: str, reason: str = "", manual: bool = False) -> None:
         """One line on the 紀錄 page per claim: 「自動領取《名稱》（Steam）：成功，已加入 Steam 收藏庫」.
         result: claimed / owned / skipped / failed; reason says why for the last two, in plain words.
@@ -330,7 +340,7 @@ class App:
                 ok, err = False, str(e)
             except Exception as e:  # e.g. a dropped connection: count it as a failed try, go on
                 log.warning("claim %s: %s", d.key, e)
-                ok, err = False, friendly_error(e)
+                ok, err = False, self.claim_error(e)
             if ok:
                 got.append(d)
                 self.log_claim(d, "claimed")

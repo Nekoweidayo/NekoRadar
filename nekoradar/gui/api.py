@@ -19,7 +19,7 @@ from typing import Any
 
 from .. import AUTHOR, HOMEPAGE, __version__, autostart, local_steam, qr, registry, tomlw
 from ..config import DEFAULT_SETTINGS, ConfigError, builtin_about, builtin_sources, load
-from ..engine import App, friendly_error
+from ..engine import App
 from ..models import Deal
 from ..rules import OPS, Rule, RuleError, sort_values
 from ..steam_account import NeedsBaseGame, SteamError
@@ -272,12 +272,12 @@ class Api:
             app.log_claim(deal, "skipped", str(e), manual=True)
             raise
         except SteamError as e:
-            app.log_claim(deal, "failed", str(e), manual=True)
+            app.log_claim(deal, "failed", str(e) or "Steam 沒有說明原因", manual=True)
             raise
         except Exception as e:
             log.warning("claim %s: %s", key, e)
-            app.log_claim(deal, "failed", friendly_error(e), manual=True)
-            raise ValueError(friendly_error(e)) from None
+            app.log_claim(deal, "failed", app.claim_error(e), manual=True)
+            raise ValueError(app.claim_error(e)) from None
         # Done, as if auto-claim had done it: auto-claim won't log it again as 「已經擁有」.
         app.store.put(f"claim:{deal.key}", {"done": True, "ts": time.time(), "ends_at": deal.ends_at})
         app.log_claim(deal, "claimed", manual=True)

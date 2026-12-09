@@ -245,6 +245,28 @@ class AutoClaimTest(EngineTest):
         self.assertEqual(events[2][1], "手動領取《Free A》（Steam）：失敗。Steam 拒絕存取")
         self.assert_no_account(app)
 
+    def test_other_errors_are_logged_in_plain_words(self):
+        """Not Steam's refusal but e.g. a dropped connection, also one that says nothing: auto and manual."""
+        from unittest import mock
+        from nekoradar.engine import ScanReport
+        from nekoradar.gui.api import Api
+        cases = [(ConnectionError(), "連不上 Steam（可能是網路問題），稍後會自動再試"),
+                 (RuntimeError(), "Steam 沒有說明原因"),
+                 (RuntimeError("回應壞掉了"), "回應壞掉了")]
+        for n, (exc, why) in enumerate(cases):
+            app = self.claim_app()
+            app.steam.claim = lambda packageid, appid=None, exc=exc: (_ for _ in ()).throw(exc)
+            deal = self.free(str(10 + n), "Free A")
+            app.claimable = lambda: [deal]
+            app.auto_claim(ScanReport(), held=False, now=1000)
+            app.store.active_deals = lambda *a, **k: [deal]
+            self.assertEqual(Api(mock.Mock(require_app=lambda: app)).steam_claim(deal.key), {"error": why})
+            self.assertEqual(self.claim_events(app), [
+                ("error", f"自動領取《Free A》（Steam）：失敗。{why}", "failed", "自動"),
+                ("error", f"手動領取《Free A》（Steam）：失敗。{why}", "failed", "手動")])
+            for _, message, _, _ in self.claim_events(app):
+                self.assertNotIn("Error", message)
+
     def test_a_manual_claim_is_not_logged_again_by_auto_claim(self):
         from unittest import mock
         from nekoradar.engine import ScanReport

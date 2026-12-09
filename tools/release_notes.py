@@ -1,7 +1,7 @@
 """The GitHub Release notes for a version: README.md's 「### <version>」 section plus the files' SHA-256.
 
 usage: python tools/release_notes.py <version> [SHA256SUMS]  →  prints the notes to paste into the Release.
-SHA256SUMS defaults to dist\SHA256SUMS, which build.ps1 writes; it is read with the same parser the
+SHA256SUMS defaults to dist/SHA256SUMS, which build.ps1 writes; it is read with the same parser the
 app's 下載並安裝 uses (selfupdate.parse_sums), so a file the notes accept is one the app accepts.
 
 0.1.0 shows the notes as plain text in a 260px box and cuts them at 2000 characters, so the

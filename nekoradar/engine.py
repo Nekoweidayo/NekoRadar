@@ -254,7 +254,14 @@ class App:
     def log_claim(self, deal: Deal, result: str, reason: str = "", manual: bool = False) -> None:
         """One line on the 紀錄 page per claim: 「自動領取《名稱》（Steam）：成功，已加入 Steam 收藏庫」.
         result: claimed / owned / skipped / failed; reason says why for the last two, in plain words.
-        Names only the game and the store, never the Steam account."""
+        Names only the game and the store, never the Steam account. Never raises: a 紀錄 line that
+        can't be written must not stop the claims after it."""
+        try:
+            self._log_claim(deal, result, reason, manual)
+        except Exception:
+            log.exception("could not log the claim of %s", deal.key)
+
+    def _log_claim(self, deal: Deal, result: str, reason: str, manual: bool) -> None:
         level, said = self.CLAIM_RESULTS[result]
         store = {"steam": "Steam", "epic": "Epic"}.get(deal.store, deal.store)
         how = "手動" if manual else "自動"
@@ -343,9 +350,9 @@ class App:
                 ok, err = False, self.claim_error(e)
             if ok:
                 got.append(d)
-                self.log_claim(d, "claimed")
                 self.store.put(f"claim:{d.key}", {"done": True, "tries": mark.get("tries", 0) + 1,
                                                   "ts": now, "ends_at": d.ends_at})
+                self.log_claim(d, "claimed")
             else:
                 self.store.put(f"claim:{d.key}", {"done": False, "tries": mark.get("tries", 0) + 1,
                                                   "ts": mark.get("ts") or now, "ends_at": d.ends_at})

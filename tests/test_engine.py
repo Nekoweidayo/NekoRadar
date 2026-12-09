@@ -267,6 +267,16 @@ class AutoClaimTest(EngineTest):
             for _, message, _, _ in self.claim_events(app):
                 self.assertNotIn("Error", message)
 
+    def test_a_log_that_cannot_be_written_does_not_stop_the_claims(self):
+        from nekoradar.engine import ScanReport
+        app = self.claim_app()
+        app.claimable = lambda: [self.free("2", "Free A"), self.free("3", "Free B")]
+        app.store.log_event = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("disk full"))
+        with self.assertLogs("nekoradar", "ERROR"):
+            self.assertEqual(app.auto_claim(ScanReport(), held=False, now=1000), {"steam:2", "steam:3"})
+        self.assertEqual(app.steam.claimed, [102, 103])
+        self.assertTrue(app.store.get("claim:steam:2")["done"])      # marked even though the line failed
+
     def test_a_manual_claim_of_an_owned_game_says_owned(self):
         from unittest import mock
         from nekoradar.engine import ScanReport

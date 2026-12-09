@@ -134,6 +134,63 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(selfupdate.parse_sums(f"{d.upper()}  a.exe\r\n{d} *b.zip\nnot a line\n"), {"a.exe": d, "b.zip": d})
 
 
+class LimitsTest(unittest.TestCase):
+    """Review: each of these must turn red when its check is removed."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+
+    def test_user_password_and_port(self):
+        for bad in ("https://user:pw@github.com/Nekoweidayo/NekoRadar/releases/download/v9.0.0/x",
+                    "https://user@github.com/x", "https://github.com:8443/Nekoweidayo/NekoRadar/releases/download/v9.0.0/x"):
+            with self.assertRaises(UpdateError, msg=bad):
+                selfupdate.check_url(bad)
+        selfupdate.check_url("https://github.com:443/x")
+
+    def test_final_url_after_redirects_is_checked(self):
+        class Opener:
+            def open(self, req, timeout=30):
+                return FakeResp(b"x", "https://evil.example/setup.exe")
+        with mock.patch.object(selfupdate, "_opener", Opener()):
+            with self.assertRaises(UpdateError):
+                selfupdate._open(BASE + EXE_NAME)
+
+        class Good:
+            def open(self, req, timeout=30):
+                return FakeResp(b"x", "https://release-assets.githubusercontent.com/a")
+        with mock.patch.object(selfupdate, "_opener", Good()):
+            self.assertEqual(selfupdate._open(BASE + EXE_NAME).read(), b"x")
+
+    def fetch(self, resp, limit):
+        with mock.patch.object(selfupdate, "_open", mock.Mock(return_value=resp)):
+            return selfupdate._fetch(BASE + EXE_NAME, self.tmp / "f", limit, threading.Event())
+
+    def test_content_length_over_the_limit(self):
+        resp = FakeResp(b"x" * 100, BASE + EXE_NAME)
+        resp.read = mock.Mock(side_effect=AssertionError("must stop before reading"))
+        with self.assertRaisesRegex(UpdateError, "大小"):
+            self.fetch(resp, 99)
+
+    def test_more_bytes_than_the_limit(self):
+        resp = FakeResp(b"x" * (200 * 1024), BASE + EXE_NAME, length=False)   # no Content-Length
+        with self.assertRaisesRegex(UpdateError, "大小"):
+            self.fetch(resp, 100 * 1024)
+
+    def test_second_start_while_downloading(self):
+        gate = threading.Event()
+        job = selfupdate.Job(lambda exe, v: None)
+        with mock.patch.object(selfupdate, "download", side_effect=lambda *a, **k: gate.wait(5) and None), \
+                mock.patch.object(threading, "Thread", wraps=threading.Thread) as made:
+            first = job.start(release())
+            second = job.start(release())
+            gate.set()
+            job.wait(5)
+        self.assertEqual(made.call_count, 1)
+        self.assertEqual(first["stage"], second["stage"])
+        self.assertIn(second["stage"], ("preparing", "downloading"))
+
+
 class DownloadTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())

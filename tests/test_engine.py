@@ -141,6 +141,12 @@ class FakeAccount:
     def cached_owned_apps(self):
         return {1}
 
+    def check_login(self):
+        return None
+
+    def lost(self):
+        return None
+
 
 class AutoClaimTest(EngineTest):
     def test_claims_unowned_free_steam_games_once(self):
@@ -416,6 +422,39 @@ class AutoClaimTest(EngineTest):
         self.assertEqual(app.store.get("claim:steam:3")["tries"], 0)
         self.assertEqual(len(self.sent()), 1)
         self.assertIn("要付費", self.sent()[0]["claim_error"])
+
+    def test_scan_with_the_fake_account_raises_nothing(self):
+        """The fake must have everything a scan asks the account for, so a scan doesn't swallow
+        an AttributeError (scan() logs and goes on when the sign-in check fails)."""
+        app = self.make(CONFIG.replace('quiet_hours = ""', "auto_claim_steam = true"))
+        app.steam = FakeAccount()
+        app.store.put("steam:login_checked", 0)
+        with self.assertNoLogs("nekoradar", level="WARNING"):
+            app.check_steam_login(now=10 ** 9)
+        rep = app.scan()
+        self.assertNotIn("steam", rep.errors)
+
+    def test_a_lost_sign_in_stops_claiming(self):
+        from nekoradar.engine import ScanReport
+        from nekoradar.steam_account import SteamLoginLost
+        app = self.make(CONFIG.replace('quiet_hours = ""', "auto_claim_steam = true"))
+        acc = FakeAccount()
+        tried = []
+
+        def claim(packageid, appid=None):
+            tried.append(packageid)
+            raise SteamLoginLost("Steam 不再接受這次登入，請重新登入 Steam")
+        acc.claim = claim
+        app.steam = acc
+        first = Deal(store="steam", id="2", title="Free A", price_final=0, price_original=100, discount_pct=100,
+                     free_to_keep=True, extra={"steam_appid": 2, "steam_packageid": 5})
+        second = Deal(store="steam", id="4", title="Free B", price_final=0, price_original=100, discount_pct=100,
+                      free_to_keep=True, extra={"steam_appid": 4, "steam_packageid": 9})
+        app.claimable = lambda: [first, second]
+        self.assertEqual(app.auto_claim(ScanReport(), held=False, now=1000), set())
+        self.assertEqual(tried, [5])                                     # the second giveaway wasn't tried
+        self.assertIsNone(app.store.get("claim:steam:2"))                 # and no failed try was counted
+        self.assertFalse(any(x["rule"] == "自動領取失敗" for x in self.sent()))
 
     def test_off_by_default(self):
         app = self.make()

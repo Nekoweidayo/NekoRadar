@@ -1630,8 +1630,10 @@ function drawProgress() {
   const t = now(), elapsed = t - (p.started || t);
   const pct = p.percent ?? null;  // computed once, in Python (progress.ScanProgress)
   const box = $("#scan-progress");
+  const bar = $(".bar", box);
   $(".bar i", box).style.width = `${pct ?? 2}%`;
-  $(".bar", box).setAttribute("aria-valuenow", String(pct ?? 0));
+  if (pct == null) bar.removeAttribute("aria-valuenow");  // indeterminate until the sources are counted
+  else bar.setAttribute("aria-valuenow", String(pct));
   const where = p.name ? `「${p.name}」${p.count > 1 ? `（${p.index + 1}/${p.count}）` : ""}` : "";
   // A retry wait counts down to p.until and then goes away; the retried request starts then,
   // so "no news for a while" counts from there too.
@@ -1644,13 +1646,19 @@ function drawProgress() {
     : [where, p.text].filter(Boolean).join(" · ") + (slow ? `　${dur(quiet)}沒有新進度，${why}` : "");
   const w = $(".what", box);
   w.textContent = what || "檢查中…"; w.title = what; w.classList.toggle("waiting", wait > 0 || slow);
+  // Screen readers hear why it waits once per wait (not every countdown tick), and when it stalls.
+  const say = wait > 0 ? `${where} ${p.note}，稍後重試${retry}`.trim() : slow ? `沒有新進度，${why}` : "";
+  const live = $(".live", box);
+  if (live.textContent !== say) live.textContent = say;
   // Time left: from how far along it is, or early on from how long the same sources took last time.
+  // Not while stuck waiting: the guess would only keep growing.
   let left = null;
-  if (pct != null && pct >= 15 && pct < 100) left = elapsed * (100 - pct) / pct;
+  if (wait > 0 || slow) left = null;
+  else if (pct != null && pct >= 15 && pct < 100) left = elapsed * (100 - pct) / pct;
   else if (p.estimate && elapsed < p.estimate) left = p.estimate - elapsed;
   $(".time", box).textContent = [pct != null ? `${pct}%` : null, `已經 ${dur(elapsed)}`,
     left != null && left >= 5 ? `大約還要 ${dur(left)}` : null].filter(Boolean).join(" · ");
-  $("#scan-status").textContent = pct != null ? `檢查中 ${pct}%` : "檢查中…";
+  $("#scan-status").textContent = "";  // the percentage is on the progress line; the button says 檢查中…
 }
 
 function statusText() {

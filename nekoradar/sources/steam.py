@@ -345,11 +345,13 @@ class SteamTerms(SteamSource):
 def wishlist_account(steamid: Any, store: Any, detect: Any = None) -> dict[str, str] | None:
     """Whose wishlist a steam_wishlist source reads: {steamid, via, name}. via is "config" (a
     SteamID written in the settings), "signed_in" (the account signed in to NekoRadar) or "local"
-    (the Steam client on this computer, for steamid = "auto" without a NekoRadar sign-in).
+    (the Steam client on this computer, for steamid = "auto" without a NekoRadar sign-in), or
+    "invalid" (something in the settings that is neither "auto" nor a 17-digit SteamID64).
     None: "auto" and no account anywhere. The app shows the same answer the scan uses."""
     steamid = str(steamid or "").strip()
     if steamid != "auto":
-        return {"steamid": steamid, "via": "config", "name": ""}
+        ok = len(steamid) == 17 and steamid.isdigit()
+        return {"steamid": steamid, "via": "config" if ok else "invalid", "name": ""}
     st = store.get("steam:account") or {}
     if st.get("steamid"):
         return {"steamid": str(st["steamid"]), "via": "signed_in", "name": st.get("account_name") or ""}
@@ -372,7 +374,7 @@ class SteamWishlist(SteamSource):
         if who is None:
             return []  # no account anywhere: nothing to do, not an error
         steamid = who["steamid"]
-        if not steamid.isdigit():
+        if who["via"] == "invalid":
             raise ValueError("steam_wishlist 需要 17 位數的 steamid")
         data = self.ctx.http.get_json(WISHLIST, {"steamid": steamid})
         items = (data.get("response") or {}).get("items") or []

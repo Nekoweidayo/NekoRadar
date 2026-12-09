@@ -247,6 +247,17 @@ class WishlistAccountShown(unittest.TestCase):
                          {"steamid": A, "via": "signed_in", "name": "me"})
         self.assertEqual(wishlist_account(A, self.store({}), local)["via"], "config")
         self.assertIsNone(wishlist_account("auto", self.store({}), lambda: None))
+        for bad in ("me", "123", "7656119796026572", "765611979602657290", " ", "76561197960265729x"):
+            self.assertEqual(wishlist_account(bad, self.store({}), local)["via"], "invalid", bad)
+
+    def test_an_invalid_steamid_is_not_fetched(self):
+        from nekoradar.sources.steam import SteamWishlist
+        http = helpers.FakeHttp({})
+        src = SteamWishlist.__new__(SteamWishlist)
+        src.cfg, src.ctx, src.log = {"steamid": "12345"}, mock.Mock(store=self.store({}), http=http), mock.Mock()
+        with self.assertRaises(ValueError):
+            src.app_ids()
+        self.assertEqual(http.gets, [])
 
     def test_state_lists_it_for_the_wishlist_card(self):
         from nekoradar.gui.api import Api

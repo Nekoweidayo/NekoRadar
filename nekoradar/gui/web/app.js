@@ -1149,10 +1149,12 @@ VIEWS.sources = () => {
     // there is none at all does it need a Steam sign-in.
     const wish = s.type === "steam_wishlist" ? s.account : null;
     const needLogin = s.type === "steam_wishlist" && !wish;
+    const badId = wish?.via === "invalid";  // a SteamID in the config file that isn't one
     const noTerms = s.type === "steam_terms" && !(s.terms || []).length;
-    const dot = !on || needLogin || noTerms ? "off" : s.failing ? "bad" : "";
+    const dot = !on || needLogin || noTerms ? "off" : badId || s.failing ? "bad" : "";
     const status = !on ? "已關閉"
       : needLogin ? "登入 Steam 後才會使用"
+      : badId ? "需要設定：設定檔裡的 SteamID 要填 17 位數字，或填 auto"
       : noTerms ? "還沒有「名稱包含」的規則，目前不會搜尋"
       : s.failing ? "上次失敗，稍後自動再試"
       : s.last_run ? `${fmtTime(s.last_run)} 檢查過` + (s.next_run && s.next_run > now() + 60 ? `，${later(s.next_run)}再查` : "")
@@ -1168,7 +1170,7 @@ VIEWS.sources = () => {
       on && wish ? h("div", { class: "who" }, wish.via === "local"
         ? `讀這台電腦 Steam 用戶端帳號${wish.name ? `「${wish.name}」` : ""}的公開願望清單`
         : wish.via === "signed_in" ? `讀登入的 Steam 帳號${wish.name ? `「${wish.name}」` : ""}的願望清單`
-        : "讀設定檔裡指定的 SteamID 的願望清單") : null,
+        : wish.via === "config" ? "讀設定檔裡指定的 SteamID 的公開願望清單" : null) : null,
       h("div", { class: "foot" },
         h("span", { class: `dot ${dot}` }), h("span", {}, status),
         on && !needLogin && s.last_run ? h("span", { class: "chipline" }, `${s.count} 款`) : null,

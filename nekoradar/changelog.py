@@ -63,11 +63,13 @@ def _inline(s: str) -> str:
 def blocks(markdown: str) -> list[dict[str, Any]]:
     """Markdown → plain blocks the UI draws as text (never as HTML).
 
-    {"type": "heading", "text"} for # headings and for a line right above a list
-    (README's 「新功能」「修正」), {"type": "list", "items": [...]}, {"type": "text", "text"}.
+    {"type": "heading", "text"} for # headings and for a short line standing alone right above a
+    list (README's 「新功能」「修正」), {"type": "list", "items": [...]}, {"type": "text", "text"}.
+    A ``` code block stays as it is, up to the closing ```, as one text block.
     """
     out: list[dict[str, Any]] = []
     para: list[str] = []
+    code: list[str] | None = None   # inside a ``` block
 
     def flush() -> None:
         if para:
@@ -75,6 +77,17 @@ def blocks(markdown: str) -> list[dict[str, Any]]:
             para.clear()
 
     for raw in (markdown or "").replace("\r\n", "\n").split("\n"):
+        if code is not None:
+            if raw.strip().startswith("```"):
+                out.append({"type": "text", "text": "\n".join(code)})
+                code = None
+            else:
+                code.append(raw)
+            continue
+        if raw.strip().startswith("```"):
+            flush()
+            code = []
+            continue
         if not raw.strip():
             flush()
             continue
@@ -82,10 +95,10 @@ def blocks(markdown: str) -> list[dict[str, Any]]:
             flush()
             out.append({"type": "heading", "text": _inline(m.group(2))})
         elif m := _BULLET.match(raw):
-            if para:  # 「新功能」 right above its list is the list's title
+            if _list_title(para):  # 「新功能」 alone right above its list is the list's title
                 title = para.pop()
-                flush()
                 out.append({"type": "heading", "text": title})
+            flush()
             if not out or out[-1]["type"] != "list":
                 out.append({"type": "list", "items": []})
             out[-1]["items"].append(_inline(m.group(1)))
@@ -94,7 +107,14 @@ def blocks(markdown: str) -> list[dict[str, Any]]:
         else:
             para.append(_inline(raw))
     flush()
+    if code:  # a ``` block never closed: keep what it had
+        out.append({"type": "text", "text": "\n".join(code)})
     return out
+
+
+def _list_title(para: list[str]) -> bool:
+    """「新功能」 is a title; 「這次修好了下面幾件事。」 or a longer paragraph is just text."""
+    return len(para) == 1 and len(para[0]) <= 20 and not para[0].endswith(("。", ".", "：", ":", "！", "!", "？", "?"))
 
 
 def notes(version: str = __version__, text: str | None = None) -> list[dict[str, Any]]:

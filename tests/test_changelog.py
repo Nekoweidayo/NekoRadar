@@ -64,6 +64,23 @@ class SectionTest(unittest.TestCase):
         ])
         self.assertEqual(changelog.blocks(""), [])
 
+    def test_only_a_short_line_alone_above_a_list_is_its_title(self):
+        self.assertEqual(changelog.blocks("新功能\n- a"), [{"type": "heading", "text": "新功能"},
+                                                            {"type": "list", "items": ["a"]}])
+        for text in ("這次修好了下面幾件事：", "這次修好了下面幾件事。", "第一行\n第二行",
+                     "這是一個超過二十個字的長句子所以它不會被當成標題來顯示"):
+            out = changelog.blocks(text + "\n- a")
+            self.assertEqual(out[0], {"type": "text", "text": text}, text)
+            self.assertEqual(out[1], {"type": "list", "items": ["a"]})
+
+    def test_code_blocks_stay_as_they_are(self):
+        md = "安裝：\n\n```powershell\n# 不是標題\n- 也不是清單\n  .\\setup.exe `/S`\n```\n\n## 之後"
+        self.assertEqual(changelog.blocks(md), [
+            {"type": "text", "text": "安裝："},
+            {"type": "text", "text": "# 不是標題\n- 也不是清單\n  .\\setup.exe `/S`"},
+            {"type": "heading", "text": "之後"}])
+        self.assertEqual(changelog.blocks("```\n# x"), [{"type": "text", "text": "# x"}])   # never closed
+
     def test_html_stays_text(self):
         self.assertEqual(changelog.blocks("- <img src=x onerror=alert(1)>"),
                          [{"type": "list", "items": ["<img src=x onerror=alert(1)>"]}])

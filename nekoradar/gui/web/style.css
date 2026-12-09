@@ -508,5 +508,11 @@ h3.sub { margin: 6px 0 0; font: 700 15px/1.3 var(--display); }
 .release-notes li:last-child { margin-bottom: 0; }
 .release-notes li::marker { color: var(--accent); }
 .release-notes p { margin: 10px 0; white-space: pre-wrap; }
+/* 下載並安裝: a bar and one line under the notes */
+.update-progress { display: flex; flex-direction: column; gap: 8px; font-size: 13px; color: var(--muted); }
+.update-progress .bar { height: 6px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.update-progress .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s ease; }
+.update-progress .what { overflow-wrap: anywhere; line-height: 1.6; }
+.update-progress .what.bad { color: var(--bad); }
 .release-notes:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 900px) { .update-pill span { display: none; } .update-pill { justify-content: center; align-self: center; width: 40px; height: 36px; margin: 0 auto 6px; padding: 0; } }

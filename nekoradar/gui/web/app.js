@@ -1845,15 +1845,65 @@ async function showWhatsNew(wn = null, auto = false) {
     [h("button", { class: "btn primary", onclick: () => close() }, "知道了")], { cls: "notes" });
 }
 
+// What the 有新版 window says while 下載並安裝 runs (state from api.update_status, nekoradar/selfupdate.py).
+function updateStatusText(st) {
+  const mb = (n) => (n / 1048576).toFixed(1);
+  if (st.stage === "downloading") return st.total ? `正在下載 ${mb(st.done || 0)} / ${mb(st.total)} MB` : `正在下載 ${mb(st.done || 0)} MB`;
+  if (st.stage === "installing") return "安裝檔核對無誤。NekoRadar 會先關閉，再開始安裝；裝好後會自動重新開啟。";
+  if (st.stage === "cancelled") return "已取消，下載到一半的檔案已刪除。";
+  if (st.stage === "error") return `沒有安裝：${st.error || "發生錯誤"}。可以改按「前往下載」自己下載安裝檔。`;
+  return "";
+}
+function updatePercent(st) {
+  return st.stage === "installing" ? 100 : st.total ? Math.min(100, Math.round(100 * (st.done || 0) / st.total)) : 0;
+}
+
 function showUpdate() {
   const u = S.update;
+  let polling = false;
+  const bar = h("i", {}), line = h("div", { class: "what", role: "status" }, "");
+  const progress = h("div", { class: "update-progress", hidden: true }, h("div", { class: "bar" }, bar), line);
+  const later = h("button", { class: "btn", onclick: () => close() }, "之後再說");
+  const page = h("button", { class: u.can_install ? "btn" : "btn primary", onclick: () => { call("open_url", u.url); close(); } }, "前往下載");
+  const cancel = h("button", { class: "btn", hidden: true, onclick: () => window.pywebview.api.cancel_update() }, "取消下載");
+  const go = h("button", { class: "btn primary", onclick: () => install() }, "下載並安裝");
+  const draw = (st) => {
+    progress.hidden = false;
+    bar.style.width = `${updatePercent(st)}%`;
+    bar.parentElement.hidden = st.stage === "error" || st.stage === "cancelled";  // a full bar would look like it worked
+    line.textContent = updateStatusText(st);
+    line.className = st.stage === "error" ? "what bad" : "what";
+    const busy = st.stage === "downloading" || st.stage === "installing";
+    cancel.hidden = st.stage !== "downloading";
+    go.hidden = busy;
+    go.textContent = st.stage === "error" || st.stage === "cancelled" ? "再試一次" : "下載並安裝";
+    later.disabled = page.disabled = st.stage === "installing";
+  };
+  async function install() {
+    go.disabled = true;
+    try {
+      const r = await window.pywebview.api.start_update();
+      if (r?.error) { draw({ stage: "error", error: r.error }); return; }
+      draw(r);
+      polling = true;
+      while (polling) {
+        await new Promise((res) => setTimeout(res, 400));
+        const st = await window.pywebview.api.update_status();
+        if (!polling || !st || st.error && !st.stage) break;
+        draw(st);
+        if (st.stage !== "downloading") polling = false;
+      }
+    } catch (e) { draw({ stage: "error", error: String(e?.message || e) }); }
+    finally { go.disabled = false; }
+  }
   const close = openModal(`NekoRadar ${u.latest} 可以下載了`, [
-    h("div", { class: "help" }, `你現在用的是 ${u.current}。下載新版的安裝檔執行就好，設定和資料都會保留；用 zip 版的話，解壓縮後覆蓋原本的程式資料夾。`),
+    h("div", { class: "help" }, u.can_install
+      ? `你現在用的是 ${u.current}。按「下載並安裝」會從 GitHub 下載安裝檔，核對 SHA-256 無誤後關閉 NekoRadar 並安裝，設定和資料都會保留，裝好後自動重新開啟。安裝檔沒有數位簽章，Windows 可能會跳出安全提醒。`
+      : `你現在用的是 ${u.current}。下載新版的安裝檔執行就好，設定和資料都會保留；用 zip 版的話，解壓縮後覆蓋原本的程式資料夾。`),
     u.notes_blocks?.length ? notesEl(u.notes_blocks) : null,
-  ], [
-    h("button", { class: "btn", onclick: () => close() }, "之後再說"),
-    h("button", { class: "btn primary", onclick: () => { call("open_url", u.url); close(); } }, "前往下載"),
-  ], { cls: "notes" });
+    u.can_install ? progress : null,
+  ], u.can_install ? [later, page, cancel, go] : [later, page],
+  { cls: "notes", onClose: () => { if (polling) { polling = false; window.pywebview.api.cancel_update(); } } });
 }
 
 // What the first window after starting shows: the 快速上手 guide on a fresh install (and this version

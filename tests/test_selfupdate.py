@@ -13,6 +13,8 @@ from pathlib import Path
 from unittest import mock
 
 from nekoradar import selfupdate
+
+import jsrun
 from nekoradar.selfupdate import Cancelled, UpdateError
 
 EXE = b"MZ fake installer " * 1000
@@ -296,6 +298,33 @@ class JobTest(unittest.TestCase):
         job.wait(10)
         self.assertEqual(job.state()["stage"], "error")
         self.assertEqual(list(tmp.iterdir()), [])
+
+
+class WindowTest(unittest.TestCase):
+    """The 有新版 window: 下載並安裝 first, 前往下載 kept, and every stage says something."""
+
+    def test_buttons(self):
+        f = jsrun.function("showUpdate")
+        for s in ('"下載並安裝"', '"前往下載"', '"取消下載"', "start_update", "update_status", "cancel_update",
+                  "u.can_install", "數位簽章"):
+            self.assertIn(s, f)
+
+    @unittest.skipUnless(jsrun.NODE, "Node.js is not installed")
+    def test_status_lines(self):
+        cases = [[{"stage": "downloading", "done": 1048576, "total": 18 * 1048576}],
+                 [{"stage": "installing"}], [{"stage": "cancelled"}],
+                 [{"stage": "error", "error": "下載的安裝檔和 SHA256SUMS 對不上"}], [{"stage": "idle"}]]
+        out = jsrun.call([jsrun.function("updateStatusText")], "updateStatusText", cases)
+        self.assertEqual(out[0], "正在下載 1.0 / 18.0 MB")
+        self.assertIn("自動重新開啟", out[1])
+        self.assertIn("已刪除", out[2])
+        self.assertIn("對不上", out[3])
+        self.assertIn("前往下載", out[3])
+        self.assertEqual(out[4], "")
+        pct = jsrun.call([jsrun.function("updatePercent")], "updatePercent",
+                         [[{"stage": "downloading", "done": 5, "total": 10}], [{"stage": "installing"}],
+                          [{"stage": "downloading", "done": 0, "total": 0}]])
+        self.assertEqual(pct, [50, 100, 0])
 
 
 class ApiTest(unittest.TestCase):

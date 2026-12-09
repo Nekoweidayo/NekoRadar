@@ -289,7 +289,7 @@ class NotesWindowLayoutTest(unittest.TestCase):
 
     def test_both_windows_use_the_notes_size(self):
         for name in ("showUpdate", "showWhatsNew"):
-            self.assertIn('{ cls: "notes" }', jsrun.function(name), name)
+            self.assertIn('cls: "notes"', jsrun.function(name), name)
         self.assertIn('opts.cls', jsrun.function("openModal"))
 
     def test_size_follows_the_app_window(self):

@@ -69,7 +69,18 @@ class OpenBaseGameTest(unittest.TestCase):
                    discount_pct=100, free_to_keep=True, ends_at=4_000_000_000,
                    extra={"steam_appid": 3, "steam_packageid": 7, "steam_parent_appid": 99})
         game = Deal(store="steam", id="5", title="Game", ends_at=4_000_000_000, extra={"steam_appid": 5})
-        self.store.save_deals("s", [dlc, game], 1)
+        zero = Deal(store="steam", id="6", title="Zero", kind="dlc", price_final=0, price_original=100,
+                    discount_pct=100, free_to_keep=True, ends_at=4_000_000_000,
+                    extra={"steam_appid": 6, "steam_packageid": 8, "steam_parent_appid": 0})
+        negative = Deal(store="steam", id="7", title="Neg", kind="dlc", price_final=0, price_original=100,
+                        discount_pct=100, free_to_keep=True, ends_at=4_000_000_000,
+                        extra={"steam_appid": 7, "steam_packageid": 9, "steam_parent_appid": -5})
+        epic = Deal(store="epic", id="x", title="Epic DLC", kind="dlc", price_final=0, price_original=100,
+                    discount_pct=100, free_to_keep=True, ends_at=4_000_000_000, extra={"steam_parent_appid": 99})
+        paid = Deal(store="steam", id="9", title="Paid DLC", kind="dlc", price_final=50, price_original=100,
+                    discount_pct=50, ends_at=4_000_000_000, extra={"steam_appid": 9, "steam_parent_appid": 99})
+        self.store.save_deals("s", [dlc, game, zero, negative, paid], 1)
+        self.store.save_deals("e", [epic], 1)
         app = mock.Mock(store=self.store)
         self.api = Api(mock.Mock(require_app=lambda: app))
         self.opened = []
@@ -85,7 +96,8 @@ class OpenBaseGameTest(unittest.TestCase):
         self.assertEqual(self.opened, ["steam://run/99"])
 
     def test_anything_else_opens_nothing(self):
-        for key in ("steam:5", "steam:404", "steam://run/1", 99, None):
+        for key in ("steam:5", "steam:404", "steam://run/1", 99, None,
+                    "steam:6", "steam:7", "epic:x", "steam:9"):   # appid 0 / negative, other store, not a giveaway
             self.assertIn("error", self.api.steam_open_base_game(key))
         self.assertEqual(self.opened, [])
         self.assertFalse(hasattr(self.api, "steam_open_game"))       # no way to pass a raw app id

@@ -273,7 +273,8 @@ class Api:
         the saved deal, so a page can't make this start any other game."""
         app = self._c.require_app()
         deal = next((d for d in app.store.active_deals() if d.key == key), None)
-        parent = deal.extra.get("steam_parent_appid") if deal and deal.store == "steam" else None
+        giveaway = deal is not None and deal.store == "steam" and deal.free_to_keep and deal.price_final == 0
+        parent = deal.extra.get("steam_parent_appid") if giveaway else None
         if not str(parent or "").isdigit() or int(parent) <= 0:
             raise ValueError("這不是需要主程式的 Steam DLC")
         import os

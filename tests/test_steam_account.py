@@ -234,7 +234,8 @@ class RevokingSteam(FakeSteam):
 
     def __init__(self):
         super().__init__()
-        self.mode = "ok"   # ok | revoked | down | busy
+        self.mode = "ok"   # ok | revoked | expired | down | busy | refused:<eresult> | no_token
+        self.during = None  # called while Steam is being asked for a new token
 
     def __call__(self, method, url, form, headers):
         path = urllib.parse.urlsplit(url).path
@@ -246,7 +247,12 @@ class RevokingSteam(FakeSteam):
                 return Response(503, {"x-eresult": ["2"]}, b"")
             if path == "/jwt/finalizelogin":
                 return Response(200, {}, b'{"error": 1}')
-            return Response(200, {"x-eresult": ["26"]}, b"{}")       # Revoked
+            if self.during:
+                self.during()
+            if self.mode == "no_token":
+                return ok({"response": {}})
+            code = {"revoked": "26", "expired": "27"}.get(self.mode) or self.mode.split(":")[1]
+            return Response(200, {"x-eresult": [code]}, b"{}")
         if path.endswith("/GenerateAccessTokenForApp/v1"):
             return ok({"response": {"access_token": self.access}})
         return super().__call__(method, url, form, headers)
@@ -276,6 +282,35 @@ class LoginLostTest(unittest.TestCase):
         self.assertIn("不再接受", st["lost"]["reason"])
         self.assertEqual(self.acc.store.get(steam_account.KV_KEY), {})   # the dead token is gone
         self.assertIsNone(self.acc.store.get(steam_account.OWNED_KEY).get("apps"))
+
+    def test_only_revoked_or_expired_lose_it(self):
+        for mode in ("refused:84", "refused:5", "refused:8", "refused:15", "refused:21", "no_token"):
+            self.fake.mode = mode
+            self.assertIsNone(self.acc.check_login(), mode)
+            self.assertTrue(self.acc.store.get(steam_account.KV_KEY).get("refresh"), mode)  # kept
+            self.assertIsNone(self.acc.lost(), mode)
+            self.assertTrue(self.acc.logged_in, mode)
+        self.fake.mode = "expired"                                       # EResult 27
+        self.assertIn("不再接受", self.acc.check_login())
+        self.assertFalse(self.acc.logged_in)
+
+    def test_a_new_sign_in_during_the_check_is_kept(self):
+        self.fake.mode = "revoked"
+        newer = secret.protect(jwt({"sub": "76561190000000001", "exp": time.time() + 86400 * 300}))
+
+        def sign_in_again():                                             # the QR login finishes meanwhile
+            st = self.acc.store.get(steam_account.KV_KEY)
+            self.acc.store.put(steam_account.KV_KEY, {**st, "refresh": newer})
+        self.fake.during = sign_in_again
+        self.assertIsNone(self.acc.check_login())
+        self.assertEqual(self.acc.store.get(steam_account.KV_KEY)["refresh"], newer)
+        self.assertIsNone(self.acc.lost())
+
+    def test_status_while_signed_in_has_no_lost(self):
+        self.acc.store.put(steam_account.LOST_KEY, {"account_name": "old", "reason": "x", "ts": 1})
+        self.assertIsNone(self.acc.status()["lost"])
+        self.acc.store.put(steam_account.KV_KEY, {})
+        self.assertEqual(self.acc.status()["lost"]["account_name"], "old")
 
     def test_an_outage_is_not_a_lost_sign_in(self):
         for mode in ("down", "busy"):

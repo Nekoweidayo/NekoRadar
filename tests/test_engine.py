@@ -312,9 +312,22 @@ class AutoClaimTest(EngineTest):
         got = jsrun.call([jsrun.function("isClaimLine")], "isClaimLine",
                          [[new], [old], [other], [half], [{"kind": "claim", "data": None}]])
         self.assertEqual(got, [True, False, False, False, False])
-        self.assertIn("const items = (e) => isClaimLine(e) ?", jsrun.source())
-        # several such buttons on one page: each says which game it opens, to screen readers and on hover
-        self.assertIn('"aria-label": `打開《${d.title}》的商店頁面`, title: `打開《${d.title}》的商店頁面`', jsrun.source())
+        # What the 紀錄 page draws under each line, with a minimal fake document.
+        fake_dom = """
+class Node { constructor(tag) { this.tag = tag; this.kids = []; this.attrs = {}; }
+  append(...k) { this.kids.push(...k); } setAttribute(k, v) { this.attrs[k] = v; } addEventListener() {} }
+class Text extends Node { constructor(t) { super("#text"); this.text = t; } }
+const document = { createElement: (t) => new Node(t), createTextNode: (t) => new Text(t) };
+const call = () => Promise.resolve();
+const show = (n) => ({ tag: n.tag, text: n.kids.map((k) => k.text).join(""), label: n.attrs["aria-label"] || "" });
+const drawn = (e) => eventItems(e).map(show);
+"""
+        pieces = [fake_dom, jsrun.function("h"), jsrun.function("isClaimLine"), jsrun.function("eventItems")]
+        new_items, old_items = jsrun.call(pieces, "drawn", [[new], [old]])
+        self.assertEqual(new_items, [{"tag": "button", "text": "打開商店頁面", "label": "打開《Free A》的商店頁面"}])
+        self.assertEqual(old_items, [{"tag": "button", "text": "A -100%", "label": ""},       # 0.1.0: names, as before
+                                     {"tag": "button", "text": "B -100%", "label": ""}])
+        self.assertIn('h("div", { class: "items" }, eventItems(e))', jsrun.function("eventItems") + jsrun.source())
 
     def test_dlc_needs_the_base_game(self):
         app = self.make()

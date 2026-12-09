@@ -1228,25 +1228,27 @@ VIEWS.notifiers = () => {
 function isClaimLine(e) {
   return e?.kind === "claim" && Array.isArray(e.data) && e.data.length > 0 && e.data.every((d) => d && d.result);
 }
+// What goes under a 紀錄 line: a claim line already names the game, so just the way to its store page;
+// any other line (and 0.1.0's 「已自動領取 N 款」) lists its games by name.
+function eventItems(e) {
+  const open = (d) => () => call("open_url", d.url).catch(() => {});
+  if (isClaimLine(e)) return e.data.filter((d) => d.url).map((d) => h("button", { type: "button", class: "linkish",
+    "aria-label": `打開《${d.title}》的商店頁面`, title: `打開《${d.title}》的商店頁面`, onclick: open(d) }, "打開商店頁面"));
+  return e.data.map((d) => {
+    const text = `${d.title}${d.discount_pct ? ` -${d.discount_pct}%` : ""}`;
+    return d.url ? h("button", { type: "button", class: "linkish", onclick: open(d) }, text) : h("span", {}, text);
+  });
+}
+
 VIEWS.activity = () => {
   const box = h("div", { class: "log" }, h("div", { class: "muted" }, "讀取中…"));
-  const item = (d) => {
-    const text = `${d.title}${d.discount_pct ? ` -${d.discount_pct}%` : ""}`;
-    return d.url ? h("button", { type: "button", class: "linkish", onclick: () => call("open_url", d.url).catch(() => {}) }, text)
-      : h("span", {}, text);
-  };
   (async () => {
     let evs;
     try { evs = await call("events", 300); } catch { box.replaceChildren(h("div", { class: "muted" }, "讀不到紀錄")); return; }
-    // A claim line already names the game: its item is just the way to the store page.
-    const items = (e) => isClaimLine(e) ? e.data.filter((d) => d.url).map((d) =>
-      h("button", { type: "button", class: "linkish", "aria-label": `打開《${d.title}》的商店頁面`, title: `打開《${d.title}》的商店頁面`,
-        onclick: () => call("open_url", d.url).catch(() => {}) }, "打開商店頁面"))
-      : e.data.map(item);
     box.replaceChildren(...(evs.length ? evs.map((e) => h("div", { class: `ev ${["error", "warn"].includes(e.level) ? e.level : ""}` },
       h("div", { class: "when", title: new Date(e.ts * 1000).toLocaleString() }, fmtTime(e.ts)),
       h("div", {}, h("div", { class: "msg", title: e.data?.detail ? `技術資訊：${e.data.detail}` : null }, e.message),
-        Array.isArray(e.data) && e.data.length ? h("div", { class: "items" }, items(e)) : null)))
+        Array.isArray(e.data) && e.data.length ? h("div", { class: "items" }, eventItems(e)) : null)))
       : [h("div", { class: "empty" }, h("b", {}, "還沒有紀錄"), "按右上角的「立即檢查」試試看。")]));
   })();
   return h("div", {},

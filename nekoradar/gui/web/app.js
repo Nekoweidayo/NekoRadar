@@ -1598,20 +1598,60 @@ function steamLogin() {
 async function startScan(sources) {
   try {
     const r = await call("scan_now", sources || null);
-    if (!r.started) toast("正在檢查中，請稍候");
-    else setBusy(true, "準備中…");
+    if (!r.started) toast("已經在檢查了，進度在上方");
+    else showProgress({ started: now(), updated: now(), text: "準備中…" });
   } catch {}
 }
 function setBusy(on, text) {
   const b = $("#scan-btn");
   b.classList.toggle("busy", on); b.disabled = on;
   $(".label", b).textContent = on ? "檢查中…" : "立即檢查";
+  if (!on) hideProgress();
   if (text !== undefined) $("#scan-status").textContent = text;
 }
+
+// Scan progress: which source, what step, how far, how long, and why it waits (Steam not answering).
+let progTimer = null;
+const dur = (s) => { s = Math.max(0, Math.round(s)); const m = Math.floor(s / 60); return m ? `${m} 分 ${pad(s % 60)} 秒` : `${s} 秒`; };
+const overallPct = (p) => (p.count ? Math.min(100, Math.floor(100 * ((p.index || 0) + (p.fraction || 0)) / p.count)) : null);
+function showProgress(p) {
+  S.progress = p;
+  setBusy(true);
+  $("#scan-progress").hidden = false;
+  drawProgress();
+  if (!progTimer) progTimer = setInterval(drawProgress, 1000);  // keeps the clock moving between events
+}
+function hideProgress() {
+  clearInterval(progTimer); progTimer = null; S.progress = null;
+  $("#scan-progress").hidden = true;
+}
+function drawProgress() {
+  const p = S.progress;
+  if (!p) return;
+  const t = now(), elapsed = t - (p.started || t), quiet = t - (p.updated || t);
+  const pct = overallPct(p);
+  const box = $("#scan-progress");
+  $(".bar i", box).style.width = `${pct ?? 2}%`;
+  $(".bar", box).setAttribute("aria-valuenow", String(pct ?? 0));
+  const where = p.name ? `「${p.name}」${p.count > 1 ? `（${p.index + 1}/${p.count}）` : ""}` : "";
+  const slow = !p.note && quiet > 20;
+  const what = p.note ? `${where} ${p.note}`.trim()
+    : [where, p.text].filter(Boolean).join(" · ") + (slow ? `　${dur(quiet)}沒有新進度，商店回應比較慢，還在等` : "");
+  const w = $(".what", box);
+  w.textContent = what || "檢查中…"; w.title = what; w.classList.toggle("waiting", !!p.note || slow);
+  // Time left: from how far along it is, or early on from how long the same sources took last time.
+  let left = null;
+  if (pct != null && pct >= 15 && pct < 100) left = elapsed * (100 - pct) / pct;
+  else if (p.estimate && elapsed < p.estimate) left = p.estimate - elapsed;
+  $(".time", box).textContent = [pct != null ? `${pct}%` : null, `已經 ${dur(elapsed)}`,
+    left != null && left >= 5 ? `大約還要 ${dur(left)}` : null].filter(Boolean).join(" · ");
+  $("#scan-status").textContent = pct != null ? `檢查中 ${pct}%` : "檢查中…";
+}
+
 function statusText() {
   const st = S.state;
   if (!st) return "";
-  if (st.scanning) return (st.progress || "檢查中…").replace("正在掃描", "正在檢查");
+  if (st.scanning) return "檢查中…";
   const last = Math.max(0, ...st.sources.map((s) => s.last_run || 0));
   const parts = [];
   if (last) parts.push(`上次檢查 ${fmtTime(last, now() - last > 86400)}`);
@@ -1621,7 +1661,8 @@ function statusText() {
 async function refreshState() {
   try {
     S.state = await call("state");
-    setBusy(S.state.scanning, statusText());
+    if (S.state.scanning && S.state.progress?.started) showProgress(S.state.progress);  // window reopened mid-scan
+    else if (!(S.state.scanning && S.progress)) setBusy(S.state.scanning, statusText());
     const ban = $("#banner");
     ban.hidden = !S.state.config_error;
     if (S.state.config_error) {
@@ -1648,8 +1689,7 @@ function updateBadge() {
 
 window.nd = {
   onEvent(kind, data) {
-    if (kind === "scan_start") setBusy(true, "檢查中…");
-    else if (kind === "scan_progress") setBusy(true, (data.text || "檢查中…").replace("正在掃描", "正在檢查"));
+    if (kind === "scan_start" || kind === "scan_progress") showProgress(data);
     else if (kind === "scan_done") {
       setBusy(false);
       const sent = Object.values(data.sent || {}).reduce((a, b) => a + b, 0);

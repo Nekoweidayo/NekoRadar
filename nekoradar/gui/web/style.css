@@ -71,6 +71,17 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0;
 #top { display: flex; align-items: center; gap: 14px; padding: 18px 44px 6px 32px; max-width: calc(var(--content-max) + 76px) !important; }
 #top h1 { margin: 0; font: 700 22px/1.25 var(--display); letter-spacing: -.2px; }
 #scan-status { font-size: 12.5px; }
+#scan-progress { width: 100%; max-width: calc(var(--content-max) + 76px); margin: 4px auto 10px; padding: 0 44px 0 32px;
+  box-sizing: border-box; font-size: 12.5px; color: var(--muted); }
+#scan-progress[hidden] { display: none; }
+#scan-progress .bar { height: 4px; border-radius: 2px; overflow: hidden;
+  background: color-mix(in srgb, var(--accent) 16%, transparent); }
+#scan-progress .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .4s ease; }
+#scan-progress .line { display: flex; gap: 12px; margin-top: 6px; min-width: 0; }
+#scan-progress .what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#scan-progress .what.waiting { color: var(--warn); }
+#scan-progress .time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+#scan-progress .grow { flex: 1; }
 #view { flex: 1; overflow: auto; padding: 8px 32px 48px; scroll-behavior: smooth; min-width: 0; }
 #top, #view > div { width: 100%; max-width: var(--content-max); margin-left: auto; margin-right: auto; }
 #top { box-sizing: border-box; }
@@ -437,7 +448,7 @@ h3.sub { margin: 6px 0 0; font: 700 15px/1.3 var(--display); }
 /* Narrower windows (or Windows display scaling at 125-150%): step down gradually. */
 @media (max-width: 1180px) {
   #side { width: 184px; }
-  #top { padding-left: 24px; padding-right: 36px; }
+  #top, #scan-progress { padding-left: 24px; padding-right: 36px; }
   #view { padding-left: 24px; padding-right: 24px; }
   .hero-grid { grid-template-columns: 1.4fr 1fr; }
 }
@@ -446,7 +457,7 @@ h3.sub { margin: 6px 0 0; font: 700 15px/1.3 var(--display); }
   #side .brand span, #side .nav span, .nav .count { display: none; }
   .brand { justify-content: center; padding-left: 0; padding-right: 0; }
   .nav { justify-content: center; padding: 0; }
-  #top { padding-left: 20px; padding-right: 32px; }
+  #top, #scan-progress { padding-left: 20px; padding-right: 32px; }
   #view { padding-left: 20px; padding-right: 20px; }
   #scan-status { display: none; }
   .hero-grid { grid-template-columns: 1fr; }

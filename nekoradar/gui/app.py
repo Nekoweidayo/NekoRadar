@@ -28,6 +28,14 @@ TITLE = "NekoRadar"
 SHOW_EVENT = "Local\\NekoRadar.Show"   # a second launch sets this to bring the window back
 
 
+def overall_percent(p: dict[str, Any]) -> int | None:
+    """Whole-scan progress 0..100 from {index, count, fraction}; None before the first source."""
+    count = p.get("count")
+    if not count:
+        return None
+    return int(100 * (p.get("index", 0) + (p.get("fraction") or 0)) / count)
+
+
 class Controller:
     def __init__(self, start_hidden: bool = False):
         self.config_path = paths.ensure_config()
@@ -44,7 +52,7 @@ class Controller:
         self.tray = None
         self.quitting = False
         self.scanning = False
-        self.progress = ""
+        self.progress: dict[str, Any] = {}  # see run_scan
         self.last_scan: dict[str, Any] | None = None
         self._lock = threading.RLock()
         self._wake = threading.Event()
@@ -161,13 +169,30 @@ class Controller:
         if only_due and not stored_only and not any(app.due(n, time.time()) for n in app.sources):
             return
         self.scanning = True
-        self.push("scan_start", {})
+        # name / index / count: which source of how many; text: what it does now; fraction: of that
+        # source; note: why it is waiting (a retry); estimate: seconds the same sources took last time.
+        self.progress = {"started": time.time(), "updated": time.time(), "text": "準備中…"}
+        self.push("scan_start", self.progress)
 
         def progress(stage: str, info: dict) -> None:
-            self.progress = f"正在掃描 {info['name']}…" if stage == "source" else ""
-            self.push("scan_progress", {"text": self.progress})
+            p = dict(self.progress)
+            if stage in ("source", "step"):
+                frac = info.get("fraction")
+                p.update({k: v for k, v in info.items() if k != "fraction"}, note="")
+                if frac is not None:
+                    p["fraction"] = frac
+            elif stage == "wait":
+                p["note"] = info["text"]
+            elif stage == "finish":
+                p.update(text=info["text"], note="", fraction=1.0, index=max(0, p.get("count", 1) - 1))
+            else:
+                return
+            p["updated"] = time.time()
+            self.progress = p
+            self.push("scan_progress", p)
             if self.tray:
-                self.tray.title = "NekoRadar：正在檢查特價…"
+                pct = overall_percent(p)
+                self.tray.title = "NekoRadar：正在檢查特價…" + (f" {pct}%" if pct is not None else "")
 
         try:
             rep = app.scan(only=only, only_due=only_due, progress=progress, stored_only=stored_only)
@@ -180,7 +205,7 @@ class Controller:
                               "matched": {}, "sent": {}, "held": False}
         finally:
             self.scanning = False
-            self.progress = ""
+            self.progress = {}
         self.push("scan_done", self.last_scan)
         self.update_tray_title()
 

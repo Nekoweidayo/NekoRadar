@@ -173,6 +173,7 @@ class SteamBundles(unittest.TestCase):
         self.assertIsNone(d.extra["steam_appid"])
         self.assertIsNone(d.extra["steam_packageid"])                           # never auto-claimed
         self.assertFalse(item_to_deal(FIXED_BUNDLE, {}, "s").extra["on_sale"])
+        self.assertEqual(d.image, "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/10/header.jpg")
         s = item_to_deal(SUB, {}, "s")
         self.assertEqual((s.id, s.kind, s.discount_pct, s.extra["steam_packageid"]), ("sub1686532", "bundle", 20, 1686532))
         self.assertEqual(s.extra["steam_included_appids"], [10, 11])

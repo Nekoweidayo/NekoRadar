@@ -56,11 +56,13 @@ class SteamSource(Source):
     def fetch(self) -> list[Deal]:
         # Search pages also list packages ("sub", e.g. a game + its DLC); they are kept here.
         self.others: list[tuple[str, int]] = []
+        # Progress: the search pages are the first 30 % of the work, game details most of the rest.
+        self.step("搜尋中", 0.0)
         ids = self.app_ids()
         bundles = self.cfg.get("bundles", True)
-        deals = self.details(ids, find_bundles=bundles)
+        deals = self.details(ids, find_bundles=bundles, label="讀取遊戲資料", span=(0.3, 0.85 if bundles else 1.0))
         if bundles:
-            deals += self.details(others=self.others + self._found_bundles)
+            deals += self.details(others=self.others + self._found_bundles, label="讀取組合包", span=(0.85, 1.0))
         if self.cfg.get("only_discounted"):
             # A bundle's own fixed discount (always there) is not a sale; its games being on sale is.
             deals = [d for d in deals if d.discount_pct > 0 and d.extra.get("on_sale", True)]
@@ -82,7 +84,7 @@ class SteamSource(Source):
         return {int(k): v for k, v in cached.items()}
 
     def details(self, app_ids: Iterable[int] = (), others: Iterable[tuple[str, int]] = (),
-                find_bundles: bool = False) -> list[Deal]:
+                find_bundles: bool = False, label: str = "", span: tuple[float, float] = (0.0, 1.0)) -> list[Deal]:
         """Deals for app ids, and for ("packageid" | "bundleid", id) pairs. With find_bundles,
         bundles on sale that contain these apps (from their purchase options) are collected
         in self._found_bundles."""
@@ -94,8 +96,12 @@ class SteamSource(Source):
         tags = self.tag_names()
         deals: list[Deal] = []
         found: dict[int, int] = {}  # bundle id -> best combined discount seen
+        batches = (len(ids) + 49) // 50
         for i in range(0, len(ids), 50):
             chunk = ids[i:i + 50]
+            if label:
+                n = i // 50
+                self.step(f"{label} {n + 1}/{batches}（共 {len(ids)} 款）", span[0] + (span[1] - span[0]) * n / batches)
             payload = {
                 "ids": [{k: v} for k, v in chunk],
                 "context": {"language": self.cfg["language"], "country_code": self.cfg["cc"].upper()},
@@ -155,6 +161,9 @@ def item_to_deal(item: dict[str, Any], tag_names: dict[int, str], source_name: s
         if fmt and assets.get(k):
             image = ASSETS + fmt.replace("${FILENAME}", assets[k])
             break
+    if not image and group and item.get("included_appids"):
+        # Some bundles have no art of their own (the store shows their games): use the first game's.
+        image = f"{ASSETS}steam/apps/{int(item['included_appids'][0])}/header.jpg"
     basic = item.get("basic_info") or {}
     tag_ids = [t.get("tagid") for t in item.get("tags") or []] or item.get("tagids") or []
     currency = _currency(opt.get("formatted_final_price", ""))
@@ -266,7 +275,9 @@ class SteamSearch(SteamSource):
     def app_ids(self) -> list[int]:
         ids: list[int] = []
         size = int(self.cfg["page_size"])
-        for page in range(int(self.cfg["pages"])):
+        pages = int(self.cfg["pages"])
+        for page in range(pages):
+            self.step(f"搜尋特價 第 {page + 1}/{pages} 頁", 0.3 * page / pages)
             params = {**self.cfg["params"], "cc": self.cfg["cc"], "l": self.cfg["language"],
                       "infinite": 1, "json": 1, "start": page * size, "count": size}
             data = self.ctx.http.get_json(SEARCH, params)
@@ -275,6 +286,9 @@ class SteamSearch(SteamSource):
             self.others = getattr(self, "others", []) + parse_search_others(data.get("results_html", ""))
             if (page + 1) * size >= int(data.get("total_count") or 0) or not rows:
                 break
+            total = int(data.get("total_count") or 0)
+            if total:  # fewer specials than asked for: the page count shown shrinks to the real one
+                pages = min(pages, (total + size - 1) // size)
         return ids
 
 
@@ -289,7 +303,9 @@ class SteamTerms(SteamSource):
 
     def app_ids(self) -> list[int]:
         ids: list[int] = []
-        for term in self.cfg.get("terms") or []:
+        terms = self.cfg.get("terms") or []
+        for n, term in enumerate(terms):
+            self.step(f"搜尋「{term}」（{n + 1}/{len(terms)}）", 0.3 * n / len(terms))
             params = {"term": term, "specials": 1, "cc": self.cfg["cc"], "l": self.cfg["language"],
                       "infinite": 1, "json": 1, "start": 0, "count": int(self.cfg["per_term"])}
             data = self.ctx.http.get_json(SEARCH, params)

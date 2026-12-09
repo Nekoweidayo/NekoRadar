@@ -38,6 +38,18 @@ def friendly_error(e: Exception) -> str:
     return str(e) or type(e).__name__
 
 
+STORE_HOSTS = {"steampowered.com": "Steam", "epicgames.com": "Epic", "github": "GitHub"}
+
+
+def _wait_text(host: str, secs: float, attempt: int, tries: int, err: Exception) -> str:
+    """What a retry wait looks like to the user: "Steam 沒有回應，5 秒後重試（第 1/3 次）"."""
+    who = next((v for k, v in STORE_HOSTS.items() if k in host), host)
+    status = getattr(err, "status", None)
+    why = ("沒有回應" if status is None else "限制了連線次數" if status == 429
+           else f"暫時有問題（HTTP {status}）")
+    return f"{who} {why}，{max(1, round(secs))} 秒後重試（第 {attempt}/{tries} 次）"
+
+
 @dataclass
 class ScanReport:
     fetched: dict[str, int] = field(default_factory=dict)
@@ -288,15 +300,27 @@ class App:
         report = ScanReport()
         progress = progress or (lambda stage, info: None)
         fresh: list[Deal] = list(self.store.active_deals(self.sources)) if stored_only else []
+        todo = []
         for name, src in ({} if stored_only else self.sources).items():
             if only and name not in only:
                 continue
             if only_due and not self.due(name, now):
                 report.skipped.append(name)
                 continue
-            progress("source", {"name": name})
+            todo.append((name, src))
+        # How long these took last time: lets the UI guess the time left before any progress.
+        took = [self.store.get(f"took:{n}") for n, _ in todo]
+        estimate = sum(took) if todo and all(isinstance(t, (int, float)) for t in took) else None
+        for index, (name, src) in enumerate(todo):
+            where = {"name": name, "index": index, "count": len(todo), "estimate": estimate}
+            progress("source", {**where, "text": "", "fraction": 0.0})
+            self.ctx.progress = lambda text, frac, where=where: progress("step", {**where, "text": text, "fraction": frac})
+            self.http.on_wait = lambda host, secs, attempt, tries, err, where=where: progress(
+                "wait", {**where, "text": _wait_text(host, secs, attempt, tries, err)})
+            started = time.monotonic()
             try:
                 deals = src.fetch()
+                self.store.put(f"took:{name}", round(time.monotonic() - started, 1))
                 for d in deals:
                     d.source, d.sources = name, [name]
                 self.store.save_deals(name, deals, int(now))
@@ -313,6 +337,10 @@ class App:
                 log.warning("來源 %s 失敗：%s", name, e)
                 self.store.log_event("error", "source", f"檢查「{name}」失敗：{friendly_error(e)}")
                 log.debug("trace", exc_info=True)
+            finally:
+                self.ctx.progress = None
+                self.http.on_wait = None
+        progress("finish", {"text": "比對提醒規則、送出通知…"})
 
         merged: dict[str, Deal] = {}
         for d in fresh:  # the same game from two sources is one deal (and one notification)

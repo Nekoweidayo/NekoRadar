@@ -46,6 +46,8 @@ class Http:
         self.user_agent = user_agent
         self._last: dict[str, float] = {}
         self._lock = threading.Lock()
+        # Told before each retry wait, so the UI can say why nothing moves: (host, seconds, attempt, tries, error)
+        self.on_wait: Any = None
 
     def _wait_turn(self, host: str) -> None:
         with self._lock:
@@ -83,6 +85,11 @@ class Http:
             if attempt < self.retries:
                 delay = max(delay, 2 ** (attempt + 1) + random.random())
                 log.warning("retry %s in %.1fs: %s", host, delay, last_err)
+                if self.on_wait:
+                    try:
+                        self.on_wait(host, delay, attempt + 1, self.retries, last_err)
+                    except Exception:
+                        pass  # progress display must never break a request
                 time.sleep(delay)
         assert last_err is not None
         raise last_err

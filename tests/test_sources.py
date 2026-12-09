@@ -245,13 +245,15 @@ class SteamBundles(unittest.TestCase):
 
     def test_search_pages_shrink_to_what_steam_has(self):
         http = self.http()
+        http.routes["https://store.steampowered.com/search/results/"]["total_count"] = 120
         steps = []
         ctx = Context(http, Store(":memory:"), {})
         src = SteamSearch("s", {"pages": 5, "page_size": 50, "bundles": False}, ctx)
         src.step = lambda text, frac=None: steps.append(text)
         src.fetch()
-        self.assertEqual(sum("search" in u for u, _ in http.gets), 1)            # total_count 3: one page is all
-        self.assertTrue(any(t.startswith("搜尋特價 第 1/5 頁") for t in steps), steps)
+        searches = [t for t in steps if t.startswith("搜尋特價")]
+        self.assertEqual(searches, ["搜尋特價 第 1/5 頁", "搜尋特價 第 2/3 頁", "搜尋特價 第 3/3 頁"])  # 120 = 3 pages
+        self.assertEqual(sum("search" in u for u, _ in http.gets), 3)
 
     def test_name_search_finds_packages(self):
         from nekoradar.sources.steam import SteamTerms

@@ -17,7 +17,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-from .. import AUTHOR, HOMEPAGE, __version__, autostart, qr, registry, tomlw
+from .. import AUTHOR, HOMEPAGE, __version__, autostart, local_steam, qr, registry, tomlw
 from ..config import DEFAULT_SETTINGS, ConfigError, builtin_about, builtin_sources, load
 from ..engine import App
 from ..models import Deal
@@ -193,6 +193,12 @@ class Api:
         st = self._c.steam().status()
         st["auto_claim"] = bool((self._c.raw.get("settings") or {}).get("auto_claim_steam", False))
         return st
+
+    @safe
+    def local_steam_account(self) -> dict[str, Any]:
+        """The account name the Steam client on this computer uses, to prefill the sign-in form."""
+        found = local_steam.detect() or {}
+        return {"account_name": found["account_name"]} if found.get("account_name") else {}
 
     @safe
     def steam_login_qr(self) -> dict[str, Any]:

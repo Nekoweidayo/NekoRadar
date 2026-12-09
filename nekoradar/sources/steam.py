@@ -11,6 +11,7 @@ import json
 import re
 from typing import Any, Iterable
 
+from .. import local_steam
 from ..models import Deal
 from ..registry import source
 from ..rules import KIND_RULES_ONLY
@@ -346,15 +347,17 @@ class SteamWishlist(SteamSource):
     """A public wishlist (profile privacy: game details must be public)."""
     label = "Steam 願望清單"
     description = "公開的 Steam 願望清單（個人檔案的遊戲詳細資料需公開）"
-    schema = [{"key": "steamid", "label": "SteamID64", "type": "text", "help": "17 位數字，個人檔案網址可查"}] \
+    schema = [{"key": "steamid", "label": "SteamID64", "type": "text", "help": "17 位數字，個人檔案網址可查；填 auto 會用登入 NekoRadar 的帳號，沒登入就用這台電腦 Steam 用戶端的帳號"}] \
         + SteamSource.schema
 
     def app_ids(self) -> list[int]:
         steamid = str(self.cfg.get("steamid", "")).strip()
-        if steamid == "auto":  # the account signed in to NekoRadar
+        if steamid == "auto":  # the account signed in to NekoRadar, else the local Steam client's
             steamid = str((self.ctx.store.get("steam:account") or {}).get("steamid") or "")
             if not steamid:
-                return []  # not signed in: nothing to do, not an error
+                steamid = str((local_steam.detect() or {}).get("steamid") or "")
+            if not steamid:
+                return []  # no account anywhere: nothing to do, not an error
         if not steamid.isdigit():
             raise ValueError("steam_wishlist 需要 17 位數的 steamid")
         data = self.ctx.http.get_json(WISHLIST, {"steamid": steamid})

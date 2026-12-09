@@ -1945,6 +1945,8 @@ async function boot() {
   let wn = null;
   try { wn = await window.pywebview.api.whats_new(); } catch {}
   openFirstWindow(whatsNewAction(S.ui, wn, S.info.version), wn);
+  // 下載並安裝 did not finish last time (selfupdate.startup): say so once
+  window.pywebview.api.update_notice().then((n) => { if (typeof n === "string" && n) toast(n, "error", 20000); }).catch(() => {});
   setTimeout(() => checkUpdate(), 4000);
 }
 window.addEventListener("pywebviewready", boot);

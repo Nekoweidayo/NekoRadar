@@ -97,6 +97,47 @@ begin
   Result := '';
 end;
 
+{ 下載並安裝: if this silent update stops before the files are in place (cancelled, blocked, failed),
+  NekoRadar has already closed itself, so open the old version again and let it say so. }
+var
+  InstallDone: Boolean;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) or (CurStep = ssDone) then
+    InstallDone := True;
+end;
+
+function InstalledExe(): String;
+var
+  Dir: String;
+begin
+  Result := '';
+  try
+    Dir := ExpandConstant('{app}');
+  except
+    Dir := '';  { setup stopped before it knew where NekoRadar is: ask the previous install }
+  end;
+  if (Dir = '') and not RegQueryStringValue(HKEY_CURRENT_USER,
+      'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F3C2A51-8E4D-4B7A-9C1E-5D2B7A9F4E30}_is1', 'InstallLocation', Dir) then
+    Exit;
+  Dir := AddBackslash(Dir);
+  if FileExists(Dir + 'NekoRadar.exe') then
+    Result := Dir + 'NekoRadar.exe';
+end;
+
+procedure DeinitializeSetup();
+var
+  Exe: String;
+  Code: Integer;
+begin
+  if InstallDone or not RelaunchAfterUpdate() then
+    Exit;
+  Exe := InstalledExe();
+  if Exe <> '' then
+    Exec(Exe, '--update-failed', '', SW_SHOWNORMAL, ewNoWait, Code);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Data: String;

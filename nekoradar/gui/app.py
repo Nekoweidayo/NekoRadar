@@ -437,9 +437,9 @@ def main(argv: list[str] | None = None) -> int:
     import webview
 
     _setup_logging(paths.home())
-    try:  # 下載並安裝 left the checked installer in a temp folder of its own: gone once it is done
+    try:  # 下載並安裝: did the last one finish? (--update-failed: installer.iss opened this old version again)
         from .. import selfupdate
-        selfupdate.cleanup_leftovers()
+        selfupdate.NOTICE = selfupdate.startup(update_failed="--update-failed" in argv)
     except Exception:
         log.exception("update cleanup")
     try:  # the app was called NekoDeals: carry over its start-with-Windows entry

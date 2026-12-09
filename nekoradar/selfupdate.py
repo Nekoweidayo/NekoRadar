@@ -9,6 +9,7 @@ is run only after its SHA-256 matches the release's SHA256SUMS; otherwise the fo
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -37,8 +38,12 @@ MAX_INSTALLER = 300 * 1024 * 1024
 MAX_SUMS = 64 * 1024
 TEMP_PREFIX = "NekoRadar-update-"
 MARKER = ".nekoradar-update"   # only folders with this file are ours to clean up later
+PENDING = "pending.json"       # written just before the installer starts: {"from", "to", "time"}
+INSTALL_LOG = "install.log"    # Inno Setup's /LOG, next to the installer
+ALIVE_FOR = 3.0                # the installer must still run after this many seconds before NekoRadar closes
 # Inno Setup: progress window only, no questions, no reboot; /RELAUNCH=1 makes installer.iss
-# start NekoRadar again when it is done (its normal 「啟動 NekoRadar」 box is skipped when silent).
+# start NekoRadar again when it is done (its normal 「啟動 NekoRadar」 box is skipped when silent), or
+# the old version with --update-failed when it stops before the files are in place. /LOG= is added per run.
 INSTALLER_ARGS = ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/RELAUNCH=1"]
 APP_ID = "{6F3C2A51-8E4D-4B7A-9C1E-5D2B7A9F4E30}"   # installer.iss AppId
 _TAG = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
@@ -232,14 +237,76 @@ def can_install(exe: str | None = None, frozen: bool | None = None, where: Path 
 
 
 def install_command(installer: Path) -> list[str]:
-    return [str(installer), *INSTALLER_ARGS]
+    return [str(installer), *INSTALLER_ARGS, f"/LOG={installer.parent / INSTALL_LOG}"]
 
 
-def launch(installer: Path, popen: Callable[..., Any] = subprocess.Popen) -> None:
-    """Start the installer on its own (it waits for NekoRadar to close, see installer.iss)."""
+def launch(installer: Path, version: str, popen: Callable[..., Any] = subprocess.Popen,
+           alive_for: float = ALIVE_FOR, sleep: Callable[[float], None] = time.sleep) -> None:
+    """Start the installer on its own (it waits for NekoRadar to close, see installer.iss).
+
+    Returns only when it is still running after `alive_for` seconds, so NekoRadar does not close
+    for an installer that an antivirus blocked or that failed at once (UpdateError then)."""
+    pending = installer.parent / PENDING
+    pending.write_text(json.dumps({"from": __version__, "to": version, "time": time.time()}), encoding="utf-8")
     flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-    popen(install_command(installer), cwd=str(installer.parent), close_fds=True,
-          creationflags=flags if sys.platform == "win32" else 0)
+    try:
+        proc = popen(install_command(installer), cwd=str(installer.parent), close_fds=True,
+                     creationflags=flags if sys.platform == "win32" else 0)
+    except OSError:
+        log.exception("installer did not start")
+        pending.unlink(missing_ok=True)
+        raise UpdateError("安裝程式沒辦法啟動（可能被防毒軟體擋下）") from None
+    waited = 0.0
+    while waited < alive_for:
+        sleep(0.25)
+        waited += 0.25
+        code = proc.poll()
+        if code is not None:
+            log.warning("installer ended after %.2fs with exit code %s", waited, code)
+            pending.unlink(missing_ok=True)
+            raise UpdateError("安裝程式一啟動就結束了（可能被防毒軟體擋下）")
+
+
+# ------------------------------------------------------------------ after the installer
+NOTICE: str | None = None   # what the window says once after a failed automatic install (api.update_notice)
+
+
+def failed_notice(current: str = __version__, to: str = "") -> str:
+    v = f" {to}" if to else ""
+    return (f"上次自動安裝新版{v}沒有完成，已維持原本的 {current} 版。"
+            "可以再按一次「下載並安裝」，或改按「前往下載」自己安裝。")
+
+
+def startup(update_failed: bool = False, temp: Path | None = None, now: float | None = None,
+            current: str = __version__) -> str | None:
+    """At start: did the last 下載並安裝 finish? The notice to show once, or None. Then old folders go.
+
+    update_failed: installer.iss opened this (old) version again with --update-failed. Without it, an
+    attempt still pending after half an hour while this is not the new version also counts as failed
+    (the installer never got to the end); a younger one may still be running, so it is left alone."""
+    temp = temp or Path(tempfile.gettempdir())
+    now = time.time() if now is None else now
+    notice = None
+    for d in temp.glob(TEMP_PREFIX + "*"):
+        pending = d / PENDING
+        try:
+            if not (d / MARKER).is_file() or not pending.is_file():
+                continue
+            info = json.loads(pending.read_text(encoding="utf-8"))
+            to = str(info.get("to") or "")
+            if version_tuple(to) <= version_tuple(current):
+                pending.unlink()   # it worked: this is the new version
+                continue
+            if update_failed or now - float(info.get("time") or 0) > 1800:
+                log.warning("automatic install of %s did not finish; installer log: %s", to, d / INSTALL_LOG)
+                notice = failed_notice(current, to)
+                pending.unlink()
+        except (OSError, ValueError, TypeError):
+            continue
+    if update_failed and not notice:
+        notice = failed_notice(current)
+    cleanup_leftovers(temp, now=now)
+    return notice
 
 
 # ------------------------------------------------------------------ the job the window follows
@@ -248,8 +315,8 @@ class Job:
 
     stages: idle → downloading → installing (installer started, NekoRadar closes) | error | cancelled."""
 
-    def __init__(self, on_ready: Callable[[Path], None]):
-        self._on_ready = on_ready     # start the installer and close NekoRadar
+    def __init__(self, on_ready: Callable[[Path, str], None]):
+        self._on_ready = on_ready     # (installer, version): start the installer and close NekoRadar
         self._lock = threading.Lock()
         self._cancel = threading.Event()
         self._state: dict[str, Any] = {"stage": "idle"}
@@ -289,10 +356,14 @@ class Job:
             exe = download(p, cancel, lambda done, total: self._set(done=done, total=total))
             self._set(stage="installing")
             try:
-                self._on_ready(exe)
-            except Exception as e:
+                self._on_ready(exe, p["version"])
+            except UpdateError:
                 shutil.rmtree(exe.parent, ignore_errors=True)
-                raise UpdateError(f"沒辦法啟動安裝程式：{e}") from None
+                raise
+            except Exception:
+                log.exception("starting the installer")
+                shutil.rmtree(exe.parent, ignore_errors=True)
+                raise UpdateError("安裝程式沒辦法啟動") from None
         except Cancelled:
             self._set(stage="cancelled")
         except UpdateError as e:

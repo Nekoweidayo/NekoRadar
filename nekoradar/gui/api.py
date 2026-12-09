@@ -202,12 +202,18 @@ class Api:
     def cancel_update(self) -> dict[str, Any]:
         return self._update.cancel()
 
-    def _install_and_quit(self, installer: Path) -> None:
-        """The installer is checked: start it, then close NekoRadar so it can replace the files
-        (installer.iss waits for the single-instance mutex to go away)."""
+    @safe
+    def update_notice(self) -> str | None:
+        """Once: the last automatic install did not finish (selfupdate.startup)."""
+        notice, selfupdate.NOTICE = selfupdate.NOTICE, None
+        return notice
+
+    def _install_and_quit(self, installer: Path, version: str) -> None:
+        """The installer is checked: start it, and once it is still running a few seconds later,
+        close NekoRadar so it can replace the files (installer.iss waits for the mutex to go away)."""
         log.info("starting installer %s", installer.name)
-        selfupdate.launch(installer)
-        threading.Timer(1.5, self._c.quit).start()  # time for the window to say what happens
+        selfupdate.launch(installer, version)
+        threading.Timer(1.0, self._c.quit).start()  # time for the window to say what happens
 
     @safe
     def whats_new(self) -> dict[str, Any]:

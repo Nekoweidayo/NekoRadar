@@ -222,16 +222,63 @@ class DownloadTest(unittest.TestCase):
 
 
 class InstallTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.dir, ignore_errors=True))
+        self.exe = self.dir / EXE_NAME
+
+    def proc(self, exits_after=None):
+        """A fake installer process: still running, or ended after `exits_after` polls."""
+        p = mock.Mock()
+        polls = iter([None] * (exits_after or 0) + [1] * 100) if exits_after is not None else iter([None] * 100)
+        p.poll.side_effect = lambda: next(polls)
+        return p
+
     def test_installer_arguments(self):
-        exe = Path("C:/Temp/NekoRadar-update-x") / EXE_NAME
-        self.assertEqual(selfupdate.install_command(exe),
-                         [str(exe), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/RELAUNCH=1"])
-        popen = mock.Mock()
-        selfupdate.launch(exe, popen=popen)
+        self.assertEqual(selfupdate.install_command(self.exe),
+                         [str(self.exe), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/RELAUNCH=1",
+                          f"/LOG={self.dir / 'install.log'}"])
+        popen = mock.Mock(return_value=self.proc())
+        selfupdate.launch(self.exe, NEW, popen=popen, sleep=lambda s: None)
         args, kw = popen.call_args
-        self.assertEqual(args[0], selfupdate.install_command(exe))
+        self.assertEqual(args[0], selfupdate.install_command(self.exe))
         self.assertNotIn("shell", kw)
-        self.assertEqual(kw["cwd"], str(exe.parent))
+        self.assertEqual(kw["cwd"], str(self.dir))
+        pending = __import__("json").loads((self.dir / selfupdate.PENDING).read_text(encoding="utf-8"))
+        self.assertEqual(pending["to"], NEW)
+
+    def test_installer_that_ends_at_once_keeps_nekoradar_open(self):
+        popen = mock.Mock(return_value=self.proc(exits_after=2))
+        with self.assertRaisesRegex(UpdateError, "防毒"):
+            selfupdate.launch(self.exe, NEW, popen=popen, sleep=lambda s: None)
+        self.assertFalse((self.dir / selfupdate.PENDING).exists())
+
+    def test_installer_that_cannot_start(self):
+        with self.assertRaisesRegex(UpdateError, "沒辦法啟動") as cm:
+            selfupdate.launch(self.exe, NEW, popen=mock.Mock(side_effect=OSError("[WinError 225] virus")),
+                              sleep=lambda s: None)
+        self.assertNotIn("WinError", str(cm.exception))
+        self.assertFalse((self.dir / selfupdate.PENDING).exists())
+
+    def test_api_does_not_quit_when_the_installer_ended(self):
+        from nekoradar.gui.api import Api
+        ctl = mock.Mock()
+        api = Api(ctl)
+        with mock.patch.object(selfupdate, "launch", side_effect=UpdateError("x")), mock.patch("threading.Timer") as t:
+            with self.assertRaises(UpdateError):
+                api._install_and_quit(self.exe, NEW)
+        t.assert_not_called()
+        with mock.patch.object(selfupdate, "launch"), mock.patch("threading.Timer") as t:
+            api._install_and_quit(self.exe, NEW)
+        self.assertIs(t.call_args.args[1], ctl.quit)
+
+    def test_installer_iss_opens_the_old_version_when_it_stops_early(self):
+        iss = (Path(__file__).resolve().parents[1] / "installer.iss").read_text(encoding="utf-8-sig")
+        for s in ("procedure CurStepChanged(", "ssPostInstall", "procedure DeinitializeSetup(",
+                  "if InstallDone or not RelaunchAfterUpdate() then", "'--update-failed'"):
+            self.assertIn(s, iss)
+        app = (Path(__file__).resolve().parents[1] / "nekoradar" / "gui" / "app.py").read_text(encoding="utf-8")
+        self.assertIn('selfupdate.startup(update_failed="--update-failed" in argv)', app)
 
     def test_installer_iss_supports_those_arguments(self):
         iss = (Path(__file__).resolve().parents[1] / "installer.iss").read_text(encoding="utf-8-sig")
@@ -252,10 +299,59 @@ class InstallTest(unittest.TestCase):
             self.assertFalse(selfupdate.can_install(exe, frozen=True))
 
 
+class StartupTest(unittest.TestCase):
+    """The next start after 下載並安裝: say once when it did not finish."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+
+    def attempt(self, to, age):
+        d = self.tmp / (selfupdate.TEMP_PREFIX + to)
+        d.mkdir()
+        (d / selfupdate.MARKER).write_text("x")
+        (d / selfupdate.PENDING).write_text(__import__("json").dumps({"from": "0.1.1", "to": to, "time": 1000 - age}))
+        return d / selfupdate.PENDING
+
+    def test_relaunched_by_the_installer(self):
+        p = self.attempt("0.1.2", age=60)
+        n = selfupdate.startup(True, self.tmp, now=1000, current="0.1.1")
+        self.assertIn("沒有完成", n)
+        self.assertIn("0.1.2", n)
+        self.assertIn("前往下載", n)
+        self.assertFalse(p.exists())
+        self.assertIsNone(selfupdate.startup(False, self.tmp, now=1000, current="0.1.1"))  # only once
+
+    def test_flag_without_a_folder_still_says_it(self):
+        self.assertIn("沒有完成", selfupdate.startup(True, self.tmp, now=1000, current="0.1.1"))
+
+    def test_install_still_running_is_left_alone(self):
+        p = self.attempt("0.1.2", age=60)
+        self.assertIsNone(selfupdate.startup(False, self.tmp, now=1000, current="0.1.1"))
+        self.assertTrue(p.exists())
+
+    def test_never_finished(self):
+        p = self.attempt("0.1.2", age=3600)
+        self.assertIn("沒有完成", selfupdate.startup(False, self.tmp, now=1000, current="0.1.1"))
+        self.assertFalse(p.exists())
+
+    def test_it_worked(self):
+        p = self.attempt("0.1.2", age=60)
+        self.assertIsNone(selfupdate.startup(False, self.tmp, now=1000, current="0.1.2"))
+        self.assertFalse(p.exists())
+
+    def test_api_gives_the_notice_once(self):
+        from nekoradar.gui.api import Api
+        api = Api(mock.Mock())
+        with mock.patch.object(selfupdate, "NOTICE", "上次自動安裝沒有完成"):
+            self.assertEqual(api.update_notice(), "上次自動安裝沒有完成")
+            self.assertIsNone(api.update_notice())
+
+
 class JobTest(unittest.TestCase):
     def job(self, files):
         started = []
-        job = selfupdate.Job(started.append)
+        job = selfupdate.Job(lambda exe, version: started.append(exe))
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
         patches = [mock.patch.object(selfupdate, "_open", Files(files)),

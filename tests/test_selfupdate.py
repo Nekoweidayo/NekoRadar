@@ -402,6 +402,34 @@ class InstallTest(unittest.TestCase):
             api._install_and_quit(self.exe, NEW)
         self.assertIs(t.call_args.args[1], ctl.quit)
 
+    @staticmethod
+    def pascal(name):
+        """The text of one [Code] function or procedure in installer.iss, up to its closing 「end;」."""
+        import re
+        iss = (Path(__file__).resolve().parents[1] / "installer.iss").read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+        m = re.search(rf"^(?:function|procedure) {name}\(.*?^end;", iss, re.M | re.S)
+        assert m, name
+        return m.group(0)
+
+    def test_installer_iss_code_sections(self):
+        relaunch = self.pascal("RelaunchAfterUpdate")
+        self.assertIn("WizardSilent()", relaunch)                         # never for a normal, visible install
+        self.assertIn("ExpandConstant('{param:RELAUNCH|0}') = '1'", relaunch)
+        prep = self.pascal("PrepareToInstall")
+        self.assertRegex(prep, r"if RelaunchAfterUpdate\(\) then\s+WaitForApp\(\);")
+        self.assertLess(prep.index("WaitForApp();"), prep.index("StopApp();"))   # wait first, taskkill after
+        wait = self.pascal("WaitForApp")
+        self.assertIn("CheckForMutexes('Local\\NekoRadar.SingleInstance')", wait)
+        self.assertIn("Sleep(500)", wait)
+        step = self.pascal("CurStepChanged")
+        self.assertIn("InstallDone := True", step)
+        deinit = self.pascal("DeinitializeSetup")
+        self.assertIn("if InstallDone or not RelaunchAfterUpdate() then", deinit)
+        self.assertIn("Exec(Exe, '--update-failed'", deinit)
+        exe = self.pascal("InstalledExe")
+        self.assertIn("ExpandConstant('{app}')", exe)
+        self.assertIn("'InstallLocation'", exe)
+
     def test_installer_iss_opens_the_old_version_when_it_stops_early(self):
         iss = (Path(__file__).resolve().parents[1] / "installer.iss").read_text(encoding="utf-8-sig")
         for s in ("procedure CurStepChanged(", "ssPostInstall", "procedure DeinitializeSetup(",

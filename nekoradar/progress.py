@@ -19,9 +19,8 @@ class ScanProgress:
     note: str = ""                  # why it waits: "Steam 伺服器忙線中"
     detail: str = ""                # the same for a tooltip: "HTTP 503"
     advice: str = ""                # what the user should do: "不用做任何事"
-    retry: str = ""                 # which retry: "第 2/3 次"
     attempt: int = 0                # retries so far for the current step (kept after the countdown)
-    tries: int = 0
+    tries: int = 0                  # ... of how many: "第 attempt/tries 次"
     until: float | None = None      # when that retry starts; the UI counts down to it
     finishing: bool = False         # past the sources: rules and notifications
 
@@ -52,7 +51,6 @@ class ScanProgress:
             self.note, self.detail = info.get("reason", ""), info.get("detail", "")
             self.advice = info.get("advice", "")
             self.attempt, self.tries = int(info.get("attempt") or 0), int(info.get("tries") or 0)
-            self.retry = f"第 {self.attempt}/{self.tries} 次" if self.tries else ""
             self.until = now + float(info.get("secs") or 0)
         elif stage == "finish":
             self.name, self.text, self.finishing = "", info.get("text", ""), True
@@ -65,7 +63,7 @@ class ScanProgress:
         return True
 
     def _clear_wait(self) -> None:
-        self.note, self.detail, self.advice, self.retry, self.until = "", "", "", "", None
+        self.note, self.detail, self.advice, self.until = "", "", "", None
         self.attempt, self.tries = 0, 0
 
     def as_dict(self) -> dict[str, Any]:

@@ -217,9 +217,9 @@ class ProgressShape(unittest.TestCase):
         p.apply("source", {**where, "text": "", "fraction": 0.0}, 101)
         p.apply("step", {**where, "text": "讀取遊戲資料，第 3/20 批", "fraction": 0.4}, 102)
         p.apply("wait", {**where, "reason": "Steam 伺服器忙線中", "secs": 4.6, "attempt": 2, "tries": 3}, 103)
-        self.assertEqual((p.note, p.retry, p.until, p.text), ("Steam 伺服器忙線中", "第 2/3 次", 107.6, "讀取遊戲資料，第 3/20 批"))
+        self.assertEqual((p.note, p.attempt, p.tries, p.until, p.text), ("Steam 伺服器忙線中", 2, 3, 107.6, "讀取遊戲資料，第 3/20 批"))
         p.apply("step", {**where, "text": "讀取遊戲資料，第 4/20 批", "fraction": None}, 110)
-        self.assertEqual((p.note, p.retry, p.until), ("", "", None))
+        self.assertEqual((p.note, p.attempt, p.until), ("", 0, None))
         self.assertEqual(p.fraction, 0.4)                           # a step without a fraction keeps it
 
     def test_wait_keeps_who_why_and_how_many_retries(self):
@@ -277,7 +277,8 @@ class ControllerProgress(unittest.TestCase):
         start, source, wait, step, finish = (d for _, d in self.pushed[:5])
         self.assertIsNone(start["percent"])
         self.assertEqual((source["name"], source["percent"]), ("Steam 特價", 50))
-        self.assertEqual((wait["note"], wait["retry"], wait["until"]), ("Steam 伺服器忙線中", "第 1/3 次", 1005.0))
+        self.assertEqual((wait["note"], wait["attempt"], wait["tries"], wait["until"]), ("Steam 伺服器忙線中", 1, 3, 1005.0))
+        self.assertNotIn("retry", wait)                             # replaced by attempt/tries
         self.assertEqual(during[0]["until"], 1005.0)                # the state API sees the same data
         self.assertEqual((step["note"], step["until"], step["text"], step["percent"]), ("", None, "讀取遊戲資料，第 8/20 批", 75))
         self.assertEqual((finish["name"], finish["percent"], finish["finishing"]), ("", 100, True))

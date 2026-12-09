@@ -405,13 +405,19 @@ class WindowTest(unittest.TestCase):
                   "u.can_install", "數位簽章"):
             self.assertIn(s, f)
 
+    def test_only_cancel_while_busy(self):
+        f = jsrun.function("showUpdate")
+        self.assertIn("later.hidden = page.hidden = busy", f)
+        self.assertIn('cancel.hidden = st.stage !== "downloading"', f)
+        self.assertIn("window.pywebview.api.cancel_update(); } }", f)   # closing the window cancels
+
     @unittest.skipUnless(jsrun.NODE, "Node.js is not installed")
     def test_status_lines(self):
         cases = [[{"stage": "downloading", "done": 1048576, "total": 18 * 1048576}],
                  [{"stage": "installing"}], [{"stage": "cancelled"}],
                  [{"stage": "error", "error": "下載的安裝檔和 SHA256SUMS 對不上"}], [{"stage": "idle"}]]
         out = jsrun.call([jsrun.function("updateStatusText")], "updateStatusText", cases)
-        self.assertEqual(out[0], "正在下載 1.0 / 18.0 MB")
+        self.assertEqual(out[0], "正在下載 1.0 / 18.0 MB。關閉這個視窗會取消下載。")
         self.assertIn("自動重新開啟", out[1])
         self.assertIn("已刪除", out[2])
         self.assertIn("對不上", out[3])

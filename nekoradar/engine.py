@@ -13,10 +13,11 @@ from . import paths, registry
 from .config import Config, parse_quiet_hours
 from .history import History
 from .models import Deal
+from . import net
 from .net import Http, HttpError
 from .notifiers import PartialSend
 from .rules import RuleError, sort_values
-from .sources import Context, Source
+from .sources import PROGRESS, Context, Source
 from .steam_account import NeedsBaseGame, SteamAccount, SteamError
 from .store import Store
 
@@ -314,9 +315,10 @@ class App:
         for index, (name, src) in enumerate(todo):
             where = {"name": name, "index": index, "count": len(todo), "estimate": estimate}
             progress("source", {**where, "text": "", "fraction": 0.0})
-            self.ctx.progress = lambda text, frac, where=where: progress("step", {**where, "text": text, "fraction": frac})
-            self.http.on_wait = lambda host, secs, attempt, tries, err, where=where: progress(
-                "wait", {**where, "text": _wait_text(host, secs, attempt, tries, err)})
+            hooks = (PROGRESS.set(lambda text, frac, where=where: progress(
+                         "step", {**where, "text": text, "fraction": frac})),
+                     net.ON_WAIT.set(lambda host, secs, attempt, tries, err, where=where: progress(
+                         "wait", {**where, "text": _wait_text(host, secs, attempt, tries, err)})))
             started = time.monotonic()
             try:
                 deals = src.fetch()
@@ -338,8 +340,8 @@ class App:
                 self.store.log_event("error", "source", f"檢查「{name}」失敗：{friendly_error(e)}")
                 log.debug("trace", exc_info=True)
             finally:
-                self.ctx.progress = None
-                self.http.on_wait = None
+                PROGRESS.reset(hooks[0])
+                net.ON_WAIT.reset(hooks[1])
         progress("finish", {"text": "比對提醒規則、送出通知…"})
 
         merged: dict[str, Deal] = {}

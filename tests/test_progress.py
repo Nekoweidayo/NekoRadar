@@ -1,5 +1,6 @@
 """Scan progress: what the "立即檢查" bar is told while a scan runs."""
 import tempfile
+import threading
 import unittest
 import urllib.error
 from pathlib import Path
@@ -10,7 +11,9 @@ from helpers import FakeHttp
 from nekoradar.config import load
 from nekoradar.engine import App, _wait_text
 from nekoradar.gui.app import overall_percent
+from nekoradar import net
 from nekoradar.net import Http, HttpError
+from nekoradar.sources import PROGRESS
 from nekoradar.store import Store
 from test_engine import CONFIG
 
@@ -43,8 +46,8 @@ class ScanProgress(unittest.TestCase):
         self.assertEqual(fracs, sorted(fracs))                      # never goes backwards
         self.assertTrue(all(0 <= f <= 1 for f in fracs))
         self.assertEqual([s for s, _ in events if s in ("finish", "done")], ["finish", "done"])
-        self.assertIsNone(self.app.ctx.progress)                    # nothing left hooked after the scan
-        self.assertIsNone(self.app.http.on_wait)
+        self.assertIsNone(PROGRESS.get())                           # nothing left hooked after the scan
+        self.assertIsNone(net.ON_WAIT.get())
 
     def test_estimate_from_last_time(self):
         first = [i for s, i in self.scan() if s == "source"]
@@ -56,12 +59,56 @@ class ScanProgress(unittest.TestCase):
         events = []
 
         def fetch():
-            self.app.http.on_wait("store.steampowered.com", 4.6, 2, 3, HttpError("u", None, "timed out"))
+            net.ON_WAIT.get()("store.steampowered.com", 4.6, 2, 3, HttpError("u", None, "timed out"))
             return []
         self.app.sources["steam"].fetch = fetch
         self.app.scan(only=["steam"], progress=lambda stage, info: events.append((stage, info)))
         waits = [i["text"] for s, i in events if s == "wait"]
         self.assertEqual(waits, ["Steam 沒有回應，5 秒後重試（第 2/3 次）"])
+
+    def test_other_threads_retries_are_not_scan_progress(self):
+        """The UI thread shares the one Http: its retries during a scan must not show as scan progress."""
+        events, other = [], []
+        http = Http(min_interval=0, retries=1)
+        self.app.http = self.app.ctx.http = http
+
+        def ui_request():
+            with self.assertRaises(HttpError):
+                http.get_json("https://store.steampowered.com/ui")
+
+        def fetch():
+            t = threading.Thread(target=ui_request)
+            t.start()
+            t.join()
+            self.app.sources["steam"].step("讀取遊戲資料 1/1", 1.0)
+            seen = []
+            t = threading.Thread(target=lambda: seen.append(PROGRESS.get()))
+            t.start()
+            t.join()
+            other.extend(seen)
+            return []
+        self.app.sources["steam"].fetch = fetch
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("timed out")), \
+                mock.patch("time.sleep"):
+            self.app.scan(only=["steam"], progress=lambda stage, info: events.append((stage, info)))
+        self.assertEqual([s for s, _ in events if s == "wait"], [])
+        self.assertEqual([i["text"] for s, i in events if s == "step"], ["讀取遊戲資料 1/1"])
+        self.assertEqual(other, [None])                             # another thread has no progress hook
+
+    def test_scan_threads_own_retries_still_show(self):
+        events = []
+        http = Http(min_interval=0, retries=1)
+        self.app.http = self.app.ctx.http = http
+
+        def fetch():
+            with self.assertRaises(HttpError):
+                http.get_json("https://store.steampowered.com/x")
+            return []
+        self.app.sources["steam"].fetch = fetch
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("timed out")), \
+                mock.patch("time.sleep"):
+            self.app.scan(only=["steam"], progress=lambda stage, info: events.append((stage, info)))
+        self.assertEqual(len([s for s, _ in events if s == "wait"]), 1)
 
     def test_wait_text(self):
         self.assertEqual(_wait_text("api.steampowered.com", 2.2, 1, 3, HttpError("u", 429, "x")),
@@ -79,7 +126,8 @@ class HttpWaitHook(unittest.TestCase):
     def test_on_wait_is_called_before_each_retry(self):
         http = Http(min_interval=0, retries=2)
         seen = []
-        http.on_wait = lambda host, secs, attempt, tries, err: seen.append((host, attempt, tries, err.status))
+        token = net.ON_WAIT.set(lambda host, secs, attempt, tries, err: seen.append((host, attempt, tries, err.status)))
+        self.addCleanup(net.ON_WAIT.reset, token)
         with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("timed out")), \
                 mock.patch("time.sleep"):
             with self.assertRaises(HttpError):
@@ -88,7 +136,8 @@ class HttpWaitHook(unittest.TestCase):
 
     def test_a_broken_hook_does_not_break_requests(self):
         http = Http(min_interval=0, retries=1)
-        http.on_wait = lambda *a: 1 / 0
+        token = net.ON_WAIT.set(lambda *a: 1 / 0)
+        self.addCleanup(net.ON_WAIT.reset, token)
         ok = mock.MagicMock()
         ok.__enter__.return_value.read.return_value = b'{"a": 1}'
         with mock.patch("urllib.request.urlopen", side_effect=[urllib.error.URLError("x"), ok]), \

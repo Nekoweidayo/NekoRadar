@@ -37,7 +37,33 @@ class BackoffTest(EngineTest):
         self.assertEqual(friendly_error(HttpError("https://store.steampowered.com/x", 503, "x")),
                          "Steam 伺服器忙線中，稍後會自動再試")
         self.assertEqual(friendly_error(HttpError("https://store.steampowered.com/x", 403, "x")),
-                         "Steam 拒絕了這次要求（錯誤代碼 403）")
+                         "Steam 拒絕了這次查詢，稍後會再試；一直這樣的話請回報")
+
+    def test_notification_errors_name_the_service_not_a_store(self):
+        hook = "https://discord.com/api/webhooks/1/abc"
+        self.assertEqual(friendly_error(HttpError(hook, 404, "x"), notify=True),
+                         "Discord 拒絕了這則通知，請檢查這個通知管道的設定（例如 Webhook 網址是否正確）")
+        self.assertEqual(friendly_error(HttpError(hook, 503, "x"), notify=True),
+                         "Discord 伺服器忙線中，下次檢查時會再送一次")
+        self.assertEqual(friendly_error(HttpError("https://hooks.example.com/x", None, "x"), notify=True),
+                         "連不上 hooks.example.com（可能是網路問題），下次檢查時會再送一次")
+        self.assertEqual(friendly_error(HttpError("", 500, "x"), notify=True), "通知管道伺服器暫時出錯，下次檢查時會再送一次")
+        for status in (None, 404, 503):
+            self.assertNotIn("商店", friendly_error(HttpError(hook, status, "x"), notify=True))
+
+    def test_status_codes_go_to_the_details_not_the_words(self):
+        app = self.make()
+        app.sources["steam"].fetch = lambda: (_ for _ in ()).throw(HttpError("https://store.steampowered.com/x", 403, "x"))
+        rep = app.scan(only=["steam"], now=1000)
+        name = next(iter(rep.errors))
+        self.assertNotIn("403", rep.errors[name])
+        self.assertEqual(rep.details, {name: "HTTP 403"})
+        ev = next(e for e in app.store.events() if e["level"] == "error")
+        self.assertNotIn("403", ev["message"])
+        self.assertEqual(ev["data"], {"detail": "HTTP 403"})
+        rep = ScanReport()
+        rep.fail("x", ValueError("壞掉了"))
+        self.assertEqual((rep.errors, rep.details), ({"x": "壞掉了"}, {}))   # no detail: no tooltip
 
     def test_errors_never_show_a_password_in_the_address(self):
         """A webhook the user typed may carry user:password@; neither the message nor the reason shows it."""

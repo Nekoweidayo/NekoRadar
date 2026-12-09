@@ -25,29 +25,39 @@ from .store import Store
 log = logging.getLogger("nekoradar")
 
 
-def friendly_error(e: Exception) -> str:
-    """Plain words for the errors people actually see."""
+def friendly_error(e: Exception, notify: bool = False) -> str:
+    """Plain words for the errors people actually see. notify: it failed sending a notification
+    (a Discord webhook...), not asking a store. Status codes go to error_detail(), shown as a tooltip."""
     if isinstance(e, HttpError):
+        who = _store_of(e, "通知管道" if notify else "商店")
         if e.status is None or e.status == 429 or e.status >= 500:
-            return f"{http_reason(e)}，稍後會自動再試"
-        store = _store_of(e)
-        return f"{store}{' ' if store[-1:].isascii() else ''}拒絕了這次要求（錯誤代碼 {e.status}）"
+            return f"{http_reason(e, who)}，{'下次檢查時會再送一次' if notify else '稍後會自動再試'}"
+        sp = " " if who[-1:].isascii() else ""
+        if notify:
+            return f"{who}{sp}拒絕了這則通知，請檢查這個通知管道的設定（例如 Webhook 網址是否正確）"
+        return f"{who}{sp}拒絕了這次查詢，稍後會再試；一直這樣的話請回報"
     if isinstance(e, (KeyError, TypeError, AttributeError)):
         return f"商店回傳的資料格式和預期不同（{type(e).__name__}: {e}）"
     return str(e) or type(e).__name__
 
 
+def error_detail(e: Exception) -> str:
+    """The technical side of friendly_error, for a tooltip: "HTTP 403". Empty when there is none."""
+    return http_detail(e) if isinstance(e, HttpError) else ""
+
+
 def store_name(host: str) -> str:
-    """"Steam" for store.steampowered.com: from what each source type declares it talks to."""
-    hosts = {k: v for cls in registry.SOURCES.values() for k, v in getattr(cls, "hosts", {}).items()}
+    """"Steam" for store.steampowered.com: from what each source and notifier type declares it talks to."""
+    hosts = {k: v for cls in [*registry.SOURCES.values(), *registry.NOTIFIERS.values()]
+             for k, v in getattr(cls, "hosts", {}).items()}
     h = host.split(":")[0].lower()
     return next((v for k, v in hosts.items() if h == k or h.endswith("." + k)), host)
 
 
-def _store_of(err: Exception) -> str:
+def _store_of(err: Exception, unknown: str = "商店") -> str:
     # hostname, not netloc: a webhook address may carry user:password@ (like net._short)
     host = urllib.parse.urlsplit(getattr(err, "url", "") or "").hostname or ""
-    return (store_name(host) if host else "") or "商店"
+    return (store_name(host) if host else "") or unknown
 
 
 def http_reason(err: Exception, store: str = "") -> str:
@@ -94,6 +104,11 @@ def http_advice(err: Exception) -> str:
     return "不用做任何事"
 
 
+def _detail(e: Exception) -> dict[str, str] | None:
+    """An event's data for the 紀錄 page: the technical detail, shown as a tooltip."""
+    return {"detail": error_detail(e)} if error_detail(e) else None
+
+
 def _wait_reason(host: str, err: Exception) -> str:
     """Why a retry waits: "Steam 伺服器忙線中". The UI adds the countdown."""
     return http_reason(err, store_name(host))
@@ -109,6 +124,14 @@ class ScanReport:
     held: bool = False
     claimed: list[str] = field(default_factory=list)   # titles added to the Steam library
     steam_lost: str = ""   # set when this scan found the Steam sign-in no longer works
+    details: dict[str, str] = field(default_factory=dict)  # errors' technical side: "HTTP 403"
+
+    def fail(self, key: str, e: Exception, notify: bool = False) -> str:
+        """Record e under key (in plain words, and its technical detail); returns the plain words."""
+        self.errors[key] = friendly_error(e, notify)
+        if error_detail(e):
+            self.details[key] = error_detail(e)
+        return self.errors[key]
 
 
 class App:
@@ -421,9 +444,9 @@ class App:
             except Exception as e:
                 fail = self.store.get(f"fail:{name}") or {}
                 self.store.put(f"fail:{name}", {"ts": now, "count": int(fail.get("count", 0)) + 1})
-                report.errors[name] = friendly_error(e)
+                why = report.fail(name, e)
                 log.warning("來源 %s 失敗：%s", name, e)
-                self.store.log_event("error", "source", f"檢查「{name}」失敗：{friendly_error(e)}")
+                self.store.log_event("error", "source", f"檢查「{name}」失敗：{why}", _detail(e))
                 log.debug("trace", exc_info=True)
             finally:
                 PROGRESS.reset(hooks[0])
@@ -452,8 +475,8 @@ class App:
                 auto = self.auto_claim(report, held, now)
             except Exception as e:  # never let Steam stop the notifications
                 log.exception("auto claim")
-                report.errors["steam"] = friendly_error(e)
-                self.store.log_event("error", "claim", f"自動領取：{friendly_error(e)}")
+                why = report.fail("steam", e)
+                self.store.log_event("error", "claim", f"自動領取：{why}", _detail(e))
         claimed: set[str] = set()
         cache = {d.key: self.values(d) for d in fresh}
         for rule in self.config.rules:
@@ -502,12 +525,12 @@ class App:
                     ok += 1
                 except PartialSend as e:
                     partial = max(partial, e.sent)
-                    report.errors[f"notify:{n}"] = friendly_error(e.cause)
-                    self.store.log_event("error", "notify", f"用「{n}」通知時中斷：{friendly_error(e.cause)}")
+                    why = report.fail(f"notify:{n}", e.cause, notify=True)
+                    self.store.log_event("error", "notify", f"用「{n}」通知時中斷：{why}", _detail(e.cause))
                 except Exception as e:
-                    report.errors[f"notify:{n}"] = friendly_error(e)
+                    why = report.fail(f"notify:{n}", e, notify=True)
                     log.warning("通知 %s 失敗：%s", n, e)
-                    self.store.log_event("error", "notify", f"用「{n}」通知失敗：{friendly_error(e)}")
+                    self.store.log_event("error", "notify", f"用「{n}」通知失敗：{why}", _detail(e))
             if not ok and waiting:  # decided after the batched notifiers have sent
                 deferred.append((rule, items, new, waiting))
                 continue
@@ -531,9 +554,9 @@ class App:
                 self.notifiers[n].send_batch(groups)
                 delivered.add(n)
             except Exception as e:
-                report.errors[f"notify:{n}"] = friendly_error(e)
+                why = report.fail(f"notify:{n}", e, notify=True)
                 log.warning("通知 %s 失敗：%s", n, e)
-                self.store.log_event("error", "notify", f"用「{n}」通知失敗：{friendly_error(e)}")
+                self.store.log_event("error", "notify", f"用「{n}」通知失敗：{why}", _detail(e))
         self._batch = None
         for rule, items, new, waiting in deferred:
             if not delivered.intersection(waiting):

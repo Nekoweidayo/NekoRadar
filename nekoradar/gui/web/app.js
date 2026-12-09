@@ -54,9 +54,10 @@ function icon(name) {
   return s;
 }
 
-function toast(msg, kind = "ok", ms = 3500) {
+function toast(msg, kind = "ok", ms = 3500, tip = "") {  // tip: technical details, as a tooltip
   const box = $("#toasts");
-  const el = h("div", { class: `toast ${kind}`, role: kind === "error" ? "alert" : "status", title: "點一下關閉" }, msg);
+  const el = h("div", { class: `toast ${kind}`, role: kind === "error" ? "alert" : "status",
+    title: tip ? `${tip}\n點一下關閉` : "點一下關閉" }, msg);
   const bye = () => { el.classList.add("out"); setTimeout(() => el.remove(), 180); };
   el.onclick = bye;
   box.append(el);
@@ -1234,7 +1235,7 @@ VIEWS.activity = () => {
     try { evs = await call("events", 300); } catch { box.replaceChildren(h("div", { class: "muted" }, "讀不到紀錄")); return; }
     box.replaceChildren(...(evs.length ? evs.map((e) => h("div", { class: `ev ${e.level === "error" ? "error" : ""}` },
       h("div", { class: "when", title: new Date(e.ts * 1000).toLocaleString() }, fmtTime(e.ts)),
-      h("div", {}, h("div", { class: "msg" }, e.message),
+      h("div", {}, h("div", { class: "msg", title: e.data?.detail ? `技術資訊：${e.data.detail}` : null }, e.message),
         Array.isArray(e.data) && e.data.length ? h("div", { class: "items" }, e.data.map(item)) : null)))
       : [h("div", { class: "empty" }, h("b", {}, "還沒有紀錄"), "按右上角的「立即檢查」試試看。")]));
   })();
@@ -1763,15 +1764,17 @@ window.nd = {
         ? `檢查完成：找到 ${fetched} 款${sent ? `，送出 ${sent} 則通知` : ""}${data.held ? "。現在是勿擾時段，通知會在結束後送出" : ""}` : "";
       const what = (k) => k.startsWith("claim:") ? `領取《${k.slice(6)}》` : k.startsWith("notify:") ? `通知管道「${k.slice(7)}」`
         : k.startsWith("rule:") ? `規則「${k.slice(5)}」` : k === "steam" ? "Steam 帳號" : k === "scan" ? "檢查" : `「${k}」`;
+      // Status codes stay out of the words: hovering the toast shows them.
+      const tip = errs.filter(([k]) => data.details?.[k]).map(([k]) => `技術資訊（${what(k)}）：${data.details[k]}`).join("\n");
       if (data.claimed?.length) toast(`已自動領取到 Steam 收藏庫：\n${data.claimed.join("\n")}`, "ok", 9000);
       if (data.steam_lost) {
         // One toast: the sign-in problem, with the scan summary under it instead of a second toast.
         toast(`Steam 登入已失效：${data.steam_lost}。\n到「設定」→「Steam 帳號與自動領取」按「重新登入」，重新掃 QR Code。`
           + (summary ? `\n${summary}` : "")
           + (errs.length ? `\n其他沒有完成的：${errs.map(([k, v]) => `${what(k)}：${v}`).join("；")}` : ""),
-          "error", 15000);
+          "error", 15000, tip);
         refreshSteam().then(() => { if (S.view === "settings") rerender(); }).catch(() => {});
-      } else if (errs.length) toast(`${summary ? `${summary}。\n` : ""}有些項目沒有完成：\n${errs.map(([k, v]) => `${what(k)}：${v}`).join("\n")}`, "error", 12000);
+      } else if (errs.length) toast(`${summary ? `${summary}。\n` : ""}有些項目沒有完成：\n${errs.map(([k, v]) => `${what(k)}：${v}`).join("\n")}`, "error", 12000, tip);
       else if (summary) toast(summary);
       (async () => {
         await refreshState(); await reloadDeals();

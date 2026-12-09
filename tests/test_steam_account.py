@@ -345,6 +345,14 @@ class LoginLostTest(unittest.TestCase):
         self.acc.logout()
         self.assertIsNone(self.acc.status()["lost"])
 
+    def test_dismissing_the_reminder(self):
+        self.fake.mode = "revoked"
+        self.acc.check_login()
+        self.assertIsNotNone(self.acc.status()["lost"])
+        self.acc.dismiss_lost()
+        self.assertIsNone(self.acc.status()["lost"])
+        self.assertFalse(self.acc.logged_in)                             # still signed out
+
     def test_claiming_with_a_lost_sign_in_says_so(self):
         self.fake.mode = "revoked"
         self.acc.check_login()

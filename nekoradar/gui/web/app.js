@@ -1506,7 +1506,11 @@ function steamGroup(group, row, raw, saveSetting) {
         } }, "登出")))
     : st.lost ? row(`Steam 登入已失效${st.lost.account_name ? `：${st.lost.account_name}` : ""}`,
       `${st.lost.reason}。用手機 Steam App 重新掃 QR Code 登入；在那之前不會自動領取，也不會標出已擁有的遊戲。`,
-      h("button", { class: "btn primary", onclick: steamLogin }, "重新登入"))
+      h("div", { class: "btns" },
+        h("button", { class: "btn primary", onclick: steamLogin }, "重新登入"),
+        h("button", { class: "btn plain", title: "不再顯示這個提醒（不會登入）", onclick: async () => {
+          try { await call("steam_dismiss_lost"); await refreshSteam(); rerender(); } catch {}
+        } }, "知道了")))
     : row("Steam 帳號", "登入後可以自動領取限時免費遊戲，也會標出你已經擁有的遊戲。", h("button", { class: "btn primary", onclick: steamLogin }, "登入 Steam"));
   return group("Steam 帳號與自動領取",
     account,

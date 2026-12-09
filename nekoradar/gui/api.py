@@ -242,6 +242,11 @@ class Api:
         return True
 
     @safe
+    def steam_dismiss_lost(self) -> bool:
+        self._c.steam().dismiss_lost()
+        return True
+
+    @safe
     def steam_refresh_owned(self) -> dict[str, Any]:
         return {"apps": len(self._c.steam().owned(refresh=True)["apps"])}
 

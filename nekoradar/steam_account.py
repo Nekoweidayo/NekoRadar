@@ -253,6 +253,10 @@ class SteamAccount:
         """The sign-in that stopped working, until the user signs in again or logs out."""
         return self.store.get(LOST_KEY) or None
 
+    def dismiss_lost(self) -> None:
+        """The user has seen that the sign-in stopped working and doesn't want the reminder."""
+        self.store.put(LOST_KEY, None)
+
     def _lose(self, reason: str, token: str) -> SteamError:
         """Forget a sign-in Steam no longer accepts, remember whose it was and why.
         token: the saved (encrypted) refresh token that was found dead. If a new sign-in replaced

@@ -120,7 +120,7 @@ class ScanProgress(unittest.TestCase):
         self.assertEqual(store_name("store.steampowered.com"), "Steam")
         self.assertEqual(store_name("steamcommunity.com"), "Steam")
         self.assertEqual(store_name("store-site-backend-static.ak.epicgames.com"), "Epic")
-        self.assertEqual(store_name("raw.githubusercontent.com"), "GitHub")
+        self.assertEqual(store_name("raw.githubusercontent.com"), "raw.githubusercontent.com")  # not a source
         self.assertEqual(store_name("notsteampowered.com.example"), "notsteampowered.com.example")
 
 

@@ -39,14 +39,9 @@ def friendly_error(e: Exception) -> str:
     return str(e) or type(e).__name__
 
 
-# Hosts the engine itself asks during a scan (shared price history); stores come from Source.hosts.
-_ENGINE_HOSTS = {"githubusercontent.com": "GitHub", "github.com": "GitHub"}
-
-
 def store_name(host: str) -> str:
     """"Steam" for store.steampowered.com: from what each source type declares it talks to."""
     hosts = {k: v for cls in registry.SOURCES.values() for k, v in getattr(cls, "hosts", {}).items()}
-    hosts.update(_ENGINE_HOSTS)
     h = host.split(":")[0].lower()
     return next((v for k, v in hosts.items() if h == k or h.endswith("." + k)), host)
 

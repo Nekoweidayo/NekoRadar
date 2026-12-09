@@ -1145,7 +1145,10 @@ VIEWS.sources = () => {
     : null;
   const card = (s) => {
     const on = s.enabled !== false;
-    const needLogin = s.type === "steam_wishlist" && !S.steam?.logged_in;
+    // The wishlist reads whichever account the scan will use (see wishlist_account): only when
+    // there is none at all does it need a Steam sign-in.
+    const wish = s.type === "steam_wishlist" ? s.account : null;
+    const needLogin = s.type === "steam_wishlist" && !wish;
     const noTerms = s.type === "steam_terms" && !(s.terms || []).length;
     const dot = !on || needLogin || noTerms ? "off" : s.failing ? "bad" : "";
     const status = !on ? "已關閉"
@@ -1160,7 +1163,11 @@ VIEWS.sources = () => {
         h("div", { class: "name" }, s.name, s.builtin ? null : h("span", { class: "tagline", style: { marginLeft: "8px" } }, "設定檔")),
         switchEl(on, (v) => toggle(s, v), `開啟／關閉「${s.name}」`)),
       h("div", { class: "desc" }, s.about || typeLabel("sources", s.type),
-        on && !noTerms && s.terms?.length ? h("div", { class: "terms" }, `搜尋：${s.terms.join("、")}`) : null),
+        on && !noTerms && s.terms?.length ? h("div", { class: "terms" }, `搜尋：${s.terms.join("、")}`) : null,
+        on && wish ? h("div", { class: "terms" }, wish.via === "local"
+          ? `用這台電腦 Steam 用戶端的帳號${wish.name ? `「${wish.name}」` : ""}的公開願望清單`
+          : wish.via === "signed_in" ? `用登入的 Steam 帳號${wish.name ? `「${wish.name}」` : ""}的願望清單`
+          : "用設定檔裡指定的 SteamID 的願望清單") : null),
       h("div", { class: "foot" },
         h("span", { class: `dot ${dot}` }), h("span", {}, status),
         on && !needLogin && s.last_run ? h("span", { class: "chipline" }, `${s.count} 款`) : null,
@@ -1348,7 +1355,7 @@ const GUIDES = {
       "NekoRadar 會定時到 Steam 和 Epic 查詢特價，這些查詢方式都已經內建好了。",
       "Epic 免費遊戲：每週的免費遊戲和下週預告。Steam 限時免費：原本要錢、現在可以免費領的遊戲。",
       "Steam 特價：評價最高的特價遊戲，預設 1,000 款，可以在卡片上改成 200～2,000 款。越多越完整，但每次檢查越久（1,000 款約 1 分鐘，在背景進行）。",
-      "Steam 願望清單：登入 Steam 後，你願望清單裡的特價。Steam 指定遊戲：提醒規則裡用「名稱包含」指定的遊戲，會直接到 Steam 搜尋，不受上面的數量限制。",
+      "Steam 願望清單：你願望清單裡的特價（願望清單要設成公開）。登入 NekoRadar 的 Steam 帳號優先，沒登入就用這台電腦 Steam 用戶端登入的帳號。Steam 指定遊戲：提醒規則裡用「名稱包含」指定的遊戲，會直接到 Steam 搜尋，不受上面的數量限制。",
       "不需要的關掉即可。「商店地區」決定價格和遊戲名稱用哪個地區的。",
     ],
   },

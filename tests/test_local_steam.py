@@ -203,3 +203,35 @@ class LocalAccountApi(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WishlistAccountShown(unittest.TestCase):
+    """The source card shows the account the scan will actually use."""
+
+    def store(self, values):
+        s = mock.Mock()
+        s.get.side_effect = lambda k, d=None: values.get(k, d)
+        return s
+
+    def test_same_answer_as_the_scan(self):
+        from nekoradar.sources.steam import wishlist_account
+        local = lambda: {"steamid": B, "account_name": "neko_local"}  # noqa: E731
+        self.assertEqual(wishlist_account("auto", self.store({}), local), {"steamid": B, "via": "local", "name": "neko_local"})
+        self.assertEqual(wishlist_account("auto", self.store({"steam:account": {"steamid": A, "account_name": "me"}}), local),
+                         {"steamid": A, "via": "signed_in", "name": "me"})
+        self.assertEqual(wishlist_account(A, self.store({}), local)["via"], "config")
+        self.assertIsNone(wishlist_account("auto", self.store({}), lambda: None))
+
+    def test_state_lists_it_for_the_wishlist_card(self):
+        from nekoradar.gui.api import Api
+        from nekoradar.store import Store
+        store = Store(":memory:")
+        ctl = mock.Mock(app=None, store=store, raw={}, scanning=False, progress={}, last_scan=None, config_error=None)
+        with mock.patch.object(local_steam, "detect", return_value={"steamid": B, "account_name": "neko_local"}):
+            cards = {s["type"]: s for s in Api(ctl).state()["sources"]}
+        self.assertEqual(cards["steam_wishlist"]["account"], {"via": "local", "name": "neko_local"})
+        self.assertIsNone(cards["steam_search"]["account"])
+        with mock.patch.object(local_steam, "detect", return_value=None):
+            cards = {s["type"]: s for s in Api(ctl).state()["sources"]}
+        self.assertIsNone(cards["steam_wishlist"]["account"])            # nobody: the card asks to sign in
+        store.close()

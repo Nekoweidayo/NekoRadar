@@ -115,7 +115,8 @@ class Api:
                             "terms": cfg.get("terms"),
                             "last_run": last, "failing": bool(fail and fail.get("ts", 0) > (last or 0)),
                             "count": app.store.count_active(name) if app else 0,
-                            "next_run": app.due_at(name) if src else None})
+                            "next_run": app.due_at(name) if src else None,
+                            "account": _wishlist_account(cfg, c.store) if cfg.get("type") == "steam_wishlist" else None})
         return {"scanning": c.scanning, "progress": c.progress, "last_scan": c.last_scan,
                 "config_error": c.config_error, "sources": sources, "now": now,
                 "next_scan": (now + app.next_due_in(now)) if app and app.sources else None}
@@ -380,6 +381,19 @@ class Api:
     def window_action(self, action: str) -> bool:
         self._c.window_action(action)
         return True
+
+
+def _wishlist_account(cfg: dict[str, Any], store) -> dict[str, str] | None:
+    """Whose public wishlist this source reads, as the scan will: {via, name}; None = nobody."""
+    from ..sources.steam import wishlist_account
+    if store is None:
+        return None
+    try:
+        who = wishlist_account(cfg.get("steamid", ""), store)
+    except Exception:  # never let detection break the source list
+        log.debug("wishlist account", exc_info=True)
+        return None
+    return {"via": who["via"], "name": who["name"]} if who else None
 
 
 def _system_accent() -> dict[str, str] | None:

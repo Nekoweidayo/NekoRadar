@@ -342,6 +342,23 @@ class SteamTerms(SteamSource):
         return self.targets()[0]
 
 
+def wishlist_account(steamid: Any, store: Any, detect: Any = None) -> dict[str, str] | None:
+    """Whose wishlist a steam_wishlist source reads: {steamid, via, name}. via is "config" (a
+    SteamID written in the settings), "signed_in" (the account signed in to NekoRadar) or "local"
+    (the Steam client on this computer, for steamid = "auto" without a NekoRadar sign-in).
+    None: "auto" and no account anywhere. The app shows the same answer the scan uses."""
+    steamid = str(steamid or "").strip()
+    if steamid != "auto":
+        return {"steamid": steamid, "via": "config", "name": ""}
+    st = store.get("steam:account") or {}
+    if st.get("steamid"):
+        return {"steamid": str(st["steamid"]), "via": "signed_in", "name": st.get("account_name") or ""}
+    found = (detect or local_steam.detect)() or {}
+    if found.get("steamid"):
+        return {"steamid": str(found["steamid"]), "via": "local", "name": found.get("account_name") or ""}
+    return None
+
+
 @source("steam_wishlist")
 class SteamWishlist(SteamSource):
     """A public wishlist (profile privacy: game details must be public)."""
@@ -351,13 +368,10 @@ class SteamWishlist(SteamSource):
         + SteamSource.schema
 
     def app_ids(self) -> list[int]:
-        steamid = str(self.cfg.get("steamid", "")).strip()
-        if steamid == "auto":  # the account signed in to NekoRadar, else the local Steam client's
-            steamid = str((self.ctx.store.get("steam:account") or {}).get("steamid") or "")
-            if not steamid:
-                steamid = str((local_steam.detect() or {}).get("steamid") or "")
-            if not steamid:
-                return []  # no account anywhere: nothing to do, not an error
+        who = wishlist_account(self.cfg.get("steamid", ""), self.ctx.store)
+        if who is None:
+            return []  # no account anywhere: nothing to do, not an error
+        steamid = who["steamid"]
         if not steamid.isdigit():
             raise ValueError("steam_wishlist 需要 17 位數的 steamid")
         data = self.ctx.http.get_json(WISHLIST, {"steamid": steamid})

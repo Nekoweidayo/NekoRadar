@@ -220,13 +220,14 @@ class ProgressShape(unittest.TestCase):
         p = Progress(started=100)
         where = {"name": "Steam 特價", "index": 0, "count": 1, "estimate": None, "store": "Steam"}
         p.apply("source", {**where, "text": "", "fraction": 0.0}, 101)
-        p.apply("wait", {**where, "reason": "Steam 伺服器忙線中", "detail": "HTTP 503", "secs": 20,
-                         "attempt": 2, "tries": 3}, 102)
+        p.apply("wait", {**where, "reason": "連不上 Steam（可能是網路問題）", "detail": "連線失敗：x",
+                         "advice": "如果一直連不上，請檢查這台電腦的網路", "secs": 20, "attempt": 2, "tries": 3}, 102)
         d = p.as_dict()
-        self.assertEqual((d["store"], d["note"], d["detail"], d["attempt"], d["tries"], d["until"]),
-                         ("Steam", "Steam 伺服器忙線中", "HTTP 503", 2, 3, 122))
+        self.assertEqual((d["store"], d["note"], d["detail"], d["advice"], d["attempt"], d["tries"], d["until"]),
+                         ("Steam", "連不上 Steam（可能是網路問題）", "連線失敗：x", "如果一直連不上，請檢查這台電腦的網路",
+                          2, 3, 122))
         p.apply("step", {**where, "text": "讀取遊戲資料，第 1/2 批", "fraction": 0.5}, 130)
-        self.assertEqual((p.note, p.detail, p.attempt, p.tries, p.store), ("", "", 0, 0, "Steam"))
+        self.assertEqual((p.note, p.detail, p.advice, p.attempt, p.tries, p.store), ("", "", "", 0, 0, "Steam"))
 
     def test_unknown_stage_is_ignored(self):
         p = Progress(started=1)

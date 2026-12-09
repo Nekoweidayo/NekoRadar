@@ -56,6 +56,8 @@ Name: "{autodesktop}\NekoRadar"; Filename: "{app}\NekoRadar.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\NekoRadar.exe"; Description: "啟動 NekoRadar"; Flags: nowait postinstall skipifsilent
+; 下載並安裝 (nekoradar/selfupdate.py) runs this setup with /SILENT /RELAUNCH=1: open NekoRadar again afterwards
+Filename: "{app}\NekoRadar.exe"; Flags: nowait; Check: RelaunchAfterUpdate
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im NekoRadar.exe"; Flags: runhidden; RunOnceId: "StopApp"
@@ -68,10 +70,79 @@ begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im NekoRadar.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+function RelaunchAfterUpdate(): Boolean;
+begin
+  Result := WizardSilent() and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
+
+procedure WaitForApp();
+var
+  I: Integer;
+begin
+  { 下載並安裝: NekoRadar started this setup and is closing itself; give it up to 20 seconds
+    to save and let go of its single-instance mutex (nekoradar/gui/app.py) before taskkill }
+  for I := 1 to 40 do
+  begin
+    if not CheckForMutexes('Local\NekoRadar.SingleInstance') then
+      Exit;
+    Sleep(500);
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  if RelaunchAfterUpdate() then
+    WaitForApp();
   StopApp();  { NekoRadar keeps running in the tray: close it before replacing its files }
   Result := '';
+end;
+
+{ 下載並安裝: if this silent update stops before the files are in place (cancelled, blocked, failed),
+  NekoRadar has already closed itself, so open the old version again and let it say so. }
+var
+  InstallStarted: Boolean;  { from ssInstall on, [InstallDelete] has removed the old _internal folder }
+  InstallDone: Boolean;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    InstallStarted := True;
+  if (CurStep = ssPostInstall) or (CurStep = ssDone) then
+    InstallDone := True;
+end;
+
+function InstalledExe(): String;
+var
+  Dir: String;
+begin
+  Result := '';
+  try
+    Dir := ExpandConstant('{app}');
+  except
+    Dir := '';  { setup stopped before it knew where NekoRadar is: ask the previous install }
+  end;
+  if (Dir = '') and not RegQueryStringValue(HKEY_CURRENT_USER,
+      'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F3C2A51-8E4D-4B7A-9C1E-5D2B7A9F4E30}_is1', 'InstallLocation', Dir) then
+    Exit;
+  Dir := AddBackslash(Dir);
+  if FileExists(Dir + 'NekoRadar.exe') and DirExists(Dir + '_internal') then
+    Result := Dir + 'NekoRadar.exe';
+end;
+
+procedure DeinitializeSetup();
+var
+  Exe: String;
+  Code: Integer;
+begin
+  if InstallDone or not RelaunchAfterUpdate() then
+    Exit;
+  { stopped halfway through copying: the old files are partly gone, opening them would only show a
+    Python error. Leave it closed; running the installer again (or 前往下載) repairs it. }
+  if InstallStarted then
+    Exit;
+  Exe := InstalledExe();
+  if Exe <> '' then
+    Exec(Exe, '--update-failed', '', SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

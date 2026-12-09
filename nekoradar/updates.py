@@ -11,6 +11,7 @@ from .net import Http, HttpError
 LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES = f"https://github.com/{REPO}/releases"
 _cache: dict[str, Any] = {}
+_release: dict[str, Any] = {}   # the latest release's own JSON, for 下載並安裝 (selfupdate.plan)
 
 
 def version_tuple(v: str) -> tuple[int, ...]:
@@ -31,9 +32,16 @@ def check(http: Http | None = None, force: bool = False, now: float | None = Non
             raise
         data = {}
     tag = str(data.get("tag_name") or "")
+    _release.clear()
+    _release.update({k: data.get(k) for k in ("tag_name", "assets", "draft", "prerelease")})
     _cache.clear()
     _cache.update(current=__version__, latest=tag.lstrip("vV"),
                   newer=bool(tag) and version_tuple(tag) > version_tuple(__version__),
                   url=data.get("html_url") or RELEASES, notes=str(data.get("body") or "")[:8000],
                   checked=now)
     return dict(_cache)
+
+
+def latest_release() -> dict[str, Any]:
+    """What the last check() read from GitHub: tag_name, assets, draft, prerelease."""
+    return dict(_release)

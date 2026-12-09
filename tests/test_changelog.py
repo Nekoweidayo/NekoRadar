@@ -1,3 +1,6 @@
+import json
+import re
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -229,6 +232,111 @@ function run(first, wn) {
         ui = {"seen_intro": True, "seen_changelog": "0.1.0"}
         for wn in ({"error": "讀不到 README"}, False):                    # an error answer, or the call threw
             self.assertEqual(self.start(ui, wn=wn), ("none", ui))
+
+
+class ReleaseNotesFor010Test(unittest.TestCase):
+    """The Release notes are README's section plus the SHA-256 list (tools/release_notes.py).
+
+    0.1.0 shows them as plain text in a 500px window with a 260px box and cuts them at 2000
+    characters, so the section keeps short items with a blank line between them; 0.1.1's parser
+    must still read the same text as 新功能／修正 lists."""
+    SUMS = ("833181d5de3d6bc3a1216aa93d69a7c96ecd3c7aa57c64f62ec70fcb9fa8535b  NekoRadar-0.1.1-setup.exe\n"
+            "5900e30850c79a72d1d5fabef210073a12370b6c1630a9463f395a5a7438874e  NekoRadar-0.1.1-win64.zip\n")
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        self.addCleanup(sys.path.remove, str(ROOT / "tools"))
+        import release_notes
+        self.readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.section = changelog.section(self.readme, __version__)
+        self.body = release_notes.body(__version__, self.readme, self.SUMS.replace("0.1.1", __version__))
+
+    def test_fits_in_010s_limit(self):
+        self.assertLess(len(self.body), 1800)  # 0.1.0 keeps notes[:2000]; leave room
+
+    def test_items_are_short_and_spaced(self):
+        lines = self.section.split("\n")
+        items = [i for i, l in enumerate(lines) if l.startswith("- ")]
+        self.assertGreater(len(items), 3)
+        for i in items:
+            self.assertLessEqual(len(lines[i]), 90, lines[i])  # about three lines in 0.1.0's box
+        for a, b in zip(items, items[1:]):
+            if not lines[b - 1].strip() == "" and lines[b - 1] not in ("新功能", "修正"):
+                self.fail(f"no blank line before: {lines[b]}")
+
+    def test_010_parser_still_reads_titles_and_lists(self):
+        blocks = changelog.blocks(self.body)
+        self.assertEqual([b["text"] for b in blocks if b["type"] == "heading"], ["新功能", "修正", "檔案 SHA-256"])
+        self.assertEqual([b["type"] for b in blocks], ["heading", "list"] * 3)
+        lists = [b["items"] for b in blocks if b["type"] == "list"]
+        self.assertEqual(sum(map(len, lists[:2])), self.section.count("\n- ") + self.section.startswith("- "))
+        self.assertEqual(lists[2][0], f"NekoRadar-{__version__}-setup.exe 833181d5de3d6bc3a1216aa93d69a7c96ecd3c7aa57c64f62ec70fcb9fa8535b")
+
+    def test_same_parser_as_the_app(self):
+        import release_notes
+        src = (ROOT / "tools" / "release_notes.py").read_text(encoding="utf-8")
+        self.assertIn("selfupdate.parse_sums(", src)
+        self.assertNotIn("def sums_lines", src)
+        with mock.patch.object(release_notes.selfupdate, "parse_sums", return_value={"x.exe": "ab" * 32}):
+            self.assertIn("- x.exe\n  " + "ab" * 32, release_notes.body(__version__, self.readme, "anything"))
+
+    def test_build_writes_sha256sums(self):
+        ps = (ROOT / "build.ps1").read_text(encoding="utf-8")
+        self.assertIn("Get-FileHash -Algorithm SHA256", ps)
+        self.assertIn('"dist\\SHA256SUMS"', ps)
+        self.assertIn("@($setup, $zip)", ps)
+        self.assertIn('"{0}  {1}"', ps)          # sha256sum format: hash, two spaces, file name
+        self.assertIn(".Hash.ToLower()", ps)
+
+    def test_the_app_leaves_the_hashes_out(self):
+        """「檔案 SHA-256」 stays on the GitHub page; the windows show only 新功能 and 修正."""
+        shown = changelog.for_app(changelog.blocks(self.body))
+        self.assertEqual([b["text"] for b in shown if b["type"] == "heading"], ["新功能", "修正"])
+        self.assertNotIn("833181d5", json.dumps(shown, ensure_ascii=False))
+        shown = changelog.notes(__version__, text=f"### {__version__}\n\n{self.body}")   # 更新內容 window
+        self.assertEqual([b["text"] for b in shown if b["type"] == "heading"], ["新功能", "修正"])
+        api = Api(mock.Mock())
+        with mock.patch("nekoradar.updates.check", return_value={"notes": self.body}):
+            r = api.check_update(True)
+        self.assertEqual([b["text"] for b in r["notes_blocks"] if b["type"] == "heading"], ["新功能", "修正"])
+
+    def test_body_is_section_plus_hashes(self):
+        self.assertTrue(self.body.startswith(self.section + "\n\n檔案 SHA-256\n- "))
+
+
+class NotesWindowLayoutTest(unittest.TestCase):
+    """The 有新版 and 更新內容 windows grow with the app window and keep the notes readable.
+
+    0.1.0's 有新版 window was 500px wide with a 260px box: the 0.1.1 notes were four screens of
+    scrolling squeezed into it."""
+    CSS = (jsrun.APP_JS.parent / "style.css").read_text(encoding="utf-8")
+
+    def rule(self, selector: str) -> str:
+        m = re.search(r"^" + re.escape(selector) + r" \{([^}]*)\}", self.CSS, re.M)
+        self.assertIsNotNone(m, selector)
+        return m.group(1)
+
+    def test_both_windows_use_the_notes_size(self):
+        for name in ("showUpdate", "showWhatsNew"):
+            self.assertIn('cls: "notes"', jsrun.function(name), name)
+        self.assertIn('opts.cls', jsrun.function("openModal"))
+
+    def test_size_follows_the_app_window(self):
+        r = self.rule("#modal.notes")
+        self.assertRegex(r, r"width: min\((7[0-9]{2}|[89][0-9]{2})px, 9[0-9]vw\)")  # 700px+ wide, or most of a narrow window
+        self.assertRegex(r, r"max-height: min\(8[0-9]vh")
+
+    def test_notes_box_scrolls_and_fills_instead_of_a_fixed_height(self):
+        box = self.rule(".release-notes")
+        self.assertIn("overflow: auto", box)
+        self.assertNotIn("max-height", box)
+        self.assertIn("flex: 1 1 auto", self.rule("#modal.notes .release-notes:not(.plain)"))
+
+    def test_readable_spacing(self):
+        box = self.rule(".release-notes")
+        self.assertGreaterEqual(float(re.search(r"line-height: ([\d.]+)", box).group(1)), 1.7)
+        self.assertGreaterEqual(int(re.search(r"font-size: (\d+)px", box).group(1)), 14)
+        self.assertGreaterEqual(int(re.search(r"margin: 0 0 (\d+)px", self.rule(".release-notes li")).group(1)), 8)
 
 
 class NotesStayTextTest(unittest.TestCase):

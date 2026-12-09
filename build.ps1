@@ -43,4 +43,11 @@ $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe", "$env:ProgramFiles
 if (-not $iscc) { throw "Inno Setup 7 not found (ISCC.exe)" }
 & $iscc /Q "/DAppVersion=$version" installer.iss
 if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
-Write-Output "built dist\NekoRadar-$version-setup.exe and $zip"
+# SHA256SUMS goes on the Release next to both files: the app's download-and-install refuses an
+# installer without it, and tools\release_notes.py lists it in the notes. sha256sum format, LF.
+$setup = "dist\NekoRadar-$version-setup.exe"
+$sums = foreach ($f in @($setup, $zip)) {
+    "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 $f).Hash.ToLower(), (Split-Path $f -Leaf)
+}
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot "dist\SHA256SUMS"), (($sums -join "`n") + "`n"))
+Write-Output "built $setup, $zip and dist\SHA256SUMS"

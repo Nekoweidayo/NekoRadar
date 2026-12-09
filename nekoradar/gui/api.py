@@ -10,6 +10,7 @@ import functools
 import logging
 import shutil
 import tempfile
+import threading
 import time
 import tomllib
 import traceback
@@ -17,7 +18,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-from .. import AUTHOR, HOMEPAGE, __version__, autostart, local_steam, qr, registry, tomlw
+from .. import AUTHOR, HOMEPAGE, __version__, autostart, local_steam, qr, registry, selfupdate, tomlw
 from ..config import DEFAULT_SETTINGS, ConfigError, builtin_about, builtin_sources, load
 from ..engine import App
 from ..models import Deal
@@ -70,6 +71,7 @@ def safe(fn):
 class Api:
     def __init__(self, controller):
         self._c = controller   # nekoradar.gui.app.Controller
+        self._update = selfupdate.Job(self._install_and_quit)
 
     # ------------------------------------------------------------ meta
     @safe
@@ -171,8 +173,58 @@ class Api:
         except Exception as e:
             log.info("update check failed: %s", e)
             raise ValueError("連不上 GitHub，稍後再試") from None
-        r["notes_blocks"] = changelog.blocks(r.get("notes") or "")
+        r["notes_blocks"] = changelog.for_app(changelog.blocks(r.get("notes") or ""))
+        r["can_install"] = selfupdate.can_install()
         return r
+
+    # ------------------------------------------------------------ 下載並安裝 (selfupdate)
+    @safe
+    def start_update(self) -> dict[str, Any]:
+        """Read the latest release again, then download, check and install it in the background.
+
+        The job is taken (stage "preparing") before GitHub is asked, so a cancel from the window
+        while that runs is not lost."""
+        if not selfupdate.can_install():
+            raise ValueError("這份 NekoRadar 不是用安裝檔裝的，請按「前往下載」自己更新")
+        from .. import updates
+        busy = self._update.prepare()
+        if busy:
+            return busy
+        try:
+            updates.check(force=True)   # never an old answer: the release may have been replaced
+        except Exception as e:
+            self._update.abandon()
+            log.info("update check failed: %s", e)
+            raise ValueError("連不上 GitHub，稍後再試") from None
+        try:
+            return self._update.start(updates.latest_release(), prepared=True)
+        except selfupdate.UpdateError as e:
+            raise ValueError(str(e)) from None
+        except Exception:
+            self._update.abandon()
+            log.exception("start_update")   # no English exception text in the window
+            raise ValueError("沒辦法開始下載，詳細情形記在 NekoRadar 的紀錄檔裡") from None
+
+    @safe
+    def update_status(self) -> dict[str, Any]:
+        return self._update.state()
+
+    @safe
+    def cancel_update(self) -> dict[str, Any]:
+        return self._update.cancel()
+
+    @safe
+    def update_notice(self) -> str | None:
+        """Once: the last automatic install did not finish (selfupdate.startup)."""
+        notice, selfupdate.NOTICE = selfupdate.NOTICE, None
+        return notice
+
+    def _install_and_quit(self, installer: Path, version: str) -> None:
+        """The installer is checked: start it, and once it is still running a few seconds later,
+        close NekoRadar so it can replace the files (installer.iss waits for the mutex to go away)."""
+        log.info("starting installer %s", installer.name)
+        selfupdate.launch(installer, version)
+        threading.Timer(1.0, self._c.quit).start()  # time for the window to say what happens
 
     @safe
     def whats_new(self) -> dict[str, Any]:

@@ -527,7 +527,7 @@ function openModal(title, body, buttons, opts = {}) {
   };
   state.close = close;
   dialog = state;
-  m.className = opts.wide ? "wide" : "";
+  m.className = [opts.wide ? "wide" : "", opts.cls || ""].join(" ").trim();  // cls: "notes" = the update windows
   m.replaceChildren(
     h("div", { class: "modal-head" }, h("span", { id: "modal-title" }, title),
       h("button", { class: "x", title: "關閉（Esc）", "aria-label": "關閉", onclick: tryClose }, icon("x"))),
@@ -1842,18 +1842,80 @@ async function showWhatsNew(wn = null, auto = false) {
   const close = openModal(`NekoRadar ${wn.version} 更新內容`, [
     auto ? h("div", { class: "help" }, whatsNewIntro(wn.version)) : null,
     wn.blocks?.length ? notesEl(wn.blocks, true) : h("div", { class: "help" }, "這個版本沒有更新說明。")],
-    [h("button", { class: "btn primary", onclick: () => close() }, "知道了")], { wide: true });
+    [h("button", { class: "btn primary", onclick: () => close() }, "知道了")], { cls: "notes" });
 }
 
+// What the 有新版 window says while 下載並安裝 runs (state from api.update_status, nekoradar/selfupdate.py).
+function updateStatusText(st) {
+  const mb = (n) => (n / 1048576).toFixed(1);
+  if (st.stage === "preparing") return "準備中：正在向 GitHub 確認新版。關閉這個視窗會取消下載。";
+  if (st.stage === "downloading") return `${st.total ? `正在下載 ${mb(st.done || 0)} / ${mb(st.total)} MB` : `正在下載 ${mb(st.done || 0)} MB`}。關閉這個視窗會取消下載。`;
+  if (st.stage === "installing") return "安裝檔核對無誤。NekoRadar 會先關閉，再開始安裝；裝好後會自動重新開啟。";
+  if (st.stage === "cancelled") return "已取消，下載到一半的檔案已刪除。";
+  if (st.stage === "error") return `沒有安裝：${st.error || "發生錯誤"}。可以改按「前往下載」自己下載安裝檔。`;
+  return "";
+}
+function updatePercent(st) {
+  return st.stage === "installing" ? 100 : st.total ? Math.min(100, Math.round(100 * (st.done || 0) / st.total)) : 0;
+}
+
+const UPDATE_BUSY = ["preparing", "downloading", "installing"];
 function showUpdate() {
   const u = S.update;
+  const api = window.pywebview.api;
+  let closing = false;   // installing: the bridge may go away as NekoRadar quits, that is no error
+  let alive = true;   // the window is open: once closed, nothing goes on (the Steam sign-in window does the same)
+  const bar = h("i", {}), line = h("div", { class: "what", role: "status" }, "");
+  const progress = h("div", { class: "update-progress", hidden: true }, h("div", { class: "bar" }, bar), line);
+  const later = h("button", { class: "btn", onclick: () => close() }, "之後再說");
+  const page = h("button", { class: u.can_install ? "btn" : "btn primary", onclick: () => { call("open_url", u.url); close(); } }, "前往下載");
+  const cancel = h("button", { class: "btn", hidden: true, onclick: () => api.cancel_update() }, "取消下載");
+  const go = h("button", { class: "btn primary", onclick: () => install() }, "下載並安裝");
+  const draw = (st) => {
+    progress.hidden = false;
+    bar.style.width = `${updatePercent(st)}%`;
+    bar.parentElement.hidden = st.stage === "error" || st.stage === "cancelled";  // a full bar would look like it worked
+    line.textContent = updateStatusText(st);
+    line.className = st.stage === "error" ? "what bad" : "what";
+    const busy = UPDATE_BUSY.includes(st.stage);
+    cancel.hidden = st.stage !== "preparing" && st.stage !== "downloading";
+    go.hidden = busy;
+    go.textContent = st.stage === "error" || st.stage === "cancelled" ? "再試一次" : "下載並安裝";
+    later.hidden = page.hidden = busy;  // while it runs, the only way out is 取消下載 (closing the window cancels too)
+  };
+  async function install() {
+    go.disabled = true;
+    draw({ stage: "preparing" });   // start_update first asks GitHub again: say so, and allow only 取消下載
+    try {
+      const r = await api.start_update();
+      if (!alive) { api.cancel_update(); return; }   // closed while it was preparing
+      if (r?.error) { draw({ stage: "error", error: r.error }); return; }
+      draw(r);
+      let st = r;
+      // installing too: the installer must still run 3 seconds later before NekoRadar closes, and if it
+      // ended at once (an antivirus, say) the job turns to error, which the window has to show
+      while (alive && UPDATE_BUSY.includes(st.stage)) {
+        closing = st.stage === "installing";
+        await new Promise((res) => setTimeout(res, 400));
+        if (!alive) break;
+        st = await api.update_status();
+        if (!st?.stage) break;
+        closing = false;
+        draw(st);
+      }
+    } catch {  // plain words only, never the exception text; while installing, NekoRadar is closing itself
+      if (alive && !closing) draw({ stage: "error", error: "NekoRadar 沒有回應" });
+    }
+    finally { go.disabled = false; }
+  }
   const close = openModal(`NekoRadar ${u.latest} 可以下載了`, [
-    h("div", { class: "help" }, `你現在用的是 ${u.current}。下載新版的安裝檔執行就好，設定和資料都會保留；用 zip 版的話，解壓縮後覆蓋原本的程式資料夾。`),
+    h("div", { class: "help" }, u.can_install
+      ? `你現在用的是 ${u.current}。按「下載並安裝」會下載並核對檔案，接著自動安裝並重新開啟，設定和資料都會保留。安裝檔沒有數位簽章，會直接安裝、不會再詢問。`
+      : `你現在用的是 ${u.current}。下載新版的安裝檔執行就好，設定和資料都會保留；用 zip 版的話，解壓縮後覆蓋原本的程式資料夾。`),
     u.notes_blocks?.length ? notesEl(u.notes_blocks) : null,
-  ], [
-    h("button", { class: "btn", onclick: () => close() }, "之後再說"),
-    h("button", { class: "btn primary", onclick: () => { call("open_url", u.url); close(); } }, "前往下載"),
-  ]);
+    u.can_install ? progress : null,
+  ], u.can_install ? [later, page, cancel, go] : [later, page],
+  { cls: "notes", onClose: () => { alive = false; api.cancel_update(); } });  // always: it may be preparing
 }
 
 // What the first window after starting shows: the 快速上手 guide on a fresh install (and this version
@@ -1895,6 +1957,8 @@ async function boot() {
   let wn = null;
   try { wn = await window.pywebview.api.whats_new(); } catch {}
   openFirstWindow(whatsNewAction(S.ui, wn, S.info.version), wn);
+  // 下載並安裝 did not finish last time (selfupdate.startup): say so once
+  window.pywebview.api.update_notice().then((n) => { if (typeof n === "string" && n) toast(n, "error", 20000); }).catch(() => {});
   setTimeout(() => checkUpdate(), 4000);
 }
 window.addEventListener("pywebviewready", boot);

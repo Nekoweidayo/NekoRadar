@@ -17,7 +17,7 @@ from .net import Http, HttpError
 from .notifiers import PartialSend
 from .rules import RuleError, sort_values
 from .sources import Context, Source
-from .steam_account import NeedsBaseGame, SteamAccount, SteamError
+from .steam_account import NeedsBaseGame, SteamAccount, SteamError, SteamLoginLost
 from .store import Store
 
 log = logging.getLogger("nekoradar")
@@ -59,6 +59,7 @@ class ScanReport:
     sent: dict[str, int] = field(default_factory=dict)
     held: bool = False
     claimed: list[str] = field(default_factory=list)   # titles added to the Steam library
+    steam_lost: str = ""   # set when this scan found the Steam sign-in no longer works
 
 
 class App:
@@ -183,6 +184,9 @@ class App:
             return set()
         try:
             own = self.steam.owned(refresh=True)
+        except SteamLoginLost:
+            self.check_steam_login(report, held, now)  # tell the user now, once
+            return set()
         except SteamError as e:
             report.errors["steam"] = str(e)
             self.store.log_event("error", "claim", f"自動領取：{e}")
@@ -208,6 +212,9 @@ class App:
             try:
                 ok = self.claim_one(d)
                 err = ""
+            except SteamLoginLost:
+                self.check_steam_login(report, held, now)  # not this giveaway's fault: stop, tell once
+                break
             except NeedsBaseGame as e:
                 # Not a failed try: it works as soon as the base game is in the library.
                 answer = "unknown" if e.free is None else "free" if e.free else "paid"
@@ -247,6 +254,36 @@ class App:
         if failed:
             self._announce("自動領取失敗", failed, "{title}：沒有領到。{claim_error}", held)
         return {d.key for d in got}
+
+    # ------------------------------------------------------------ Steam sign-in health
+    LOGIN_CHECK_EVERY = 6 * 3600
+    LOGIN_NOTICE = ("{reason}。打開 NekoRadar →「設定」→「Steam 帳號與自動領取」按「重新登入」，"
+                    "用手機 Steam App 重新掃 QR Code。在那之前不會自動領取限時免費遊戲。")
+
+    def check_steam_login(self, report: ScanReport | None = None, held: bool = False,
+                          now: float | None = None) -> str:
+        """Every few hours, ask Steam whether the saved sign-in still works; when it stopped
+        (expired, password changed, signed out everywhere, other Windows account), say so once,
+        right away, instead of when a giveaway fails to be claimed. Returns the reason, or ""."""
+        now = time.time() if now is None else now
+        if self.steam.logged_in and now - (self.store.get("steam:login_checked") or 0) >= self.LOGIN_CHECK_EVERY:
+            self.store.put("steam:login_checked", now)
+            self.steam.check_login()
+        lost = self.steam.lost()
+        if not lost or lost.get("told"):
+            return ""
+        reason = str(lost.get("reason") or "Steam 登入失效")
+        who = lost.get("account_name") or ""
+        self.store.put("steam:lost", {**lost, "told": int(now)})
+        self.store.log_event("error", "steam", f"Steam 登入失效{f'（{who}）' if who else ''}：{reason}，請重新掃 QR Code 登入")
+        item = {"key": "steam:login", "rule": "Steam 登入失效", "store": "steam", "title": "Steam 登入失效" + (f"：{who}" if who else ""),
+                "url": "https://store.steampowered.com/", "reason": reason, "account_name": who,
+                "off_text": "", "price_text": "", "original_text": "", "ends_hint": ""}
+        self._announce("Steam 登入失效", [item], self.LOGIN_NOTICE, held)
+        if report is not None:
+            report.steam_lost = reason
+            report.errors["steam"] = f"Steam 登入失效：{reason}"
+        return reason
 
     HELD_KEY = "held_notices"
 
@@ -343,6 +380,10 @@ class App:
             self._flush_held_notices()
         deferred: list[tuple[Any, list, list, list[str]]] = []
         if not dry_run:
+            try:
+                self.check_steam_login(report, held, now)
+            except Exception as e:  # never let Steam stop the notifications
+                log.warning("Steam sign-in check: %s", e)
             try:
                 auto = self.auto_claim(report, held, now)
             except Exception as e:  # never let Steam stop the notifications

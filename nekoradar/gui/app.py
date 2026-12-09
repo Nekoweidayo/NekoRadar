@@ -198,7 +198,8 @@ class Controller:
             rep = app.scan(only=only, only_due=only_due, progress=progress, stored_only=stored_only)
             self.last_scan = {"time": time.time(), "fetched": rep.fetched, "errors": rep.errors,
                               "matched": {k: len(v) for k, v in rep.matched.items()},
-                              "sent": rep.sent, "held": rep.held, "claimed": rep.claimed}
+                              "sent": rep.sent, "held": rep.held, "claimed": rep.claimed,
+                              "steam_lost": rep.steam_lost}
         except Exception as e:
             log.exception("scan failed")
             self.last_scan = {"time": time.time(), "fetched": {}, "errors": {"scan": str(e)},

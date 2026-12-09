@@ -1489,6 +1489,9 @@ function steamGroup(group, row, raw, saveSetting) {
           if (!(await confirmBox("登出 Steam？", "登出後不會再自動領取，也不會標出已擁有的遊戲。", "登出"))) return;
           await call("steam_logout"); await refreshSteam(); await reloadDeals(); rerender(); toast("已登出");
         } }, "登出")))
+    : st.lost ? row(`Steam 登入已失效${st.lost.account_name ? `：${st.lost.account_name}` : ""}`,
+      `${st.lost.reason}。用手機 Steam App 重新掃 QR Code 登入；在那之前不會自動領取，也不會標出已擁有的遊戲。`,
+      h("button", { class: "btn primary", onclick: steamLogin }, "重新登入"))
     : row("Steam 帳號", "登入後可以自動領取限時免費遊戲，也會標出你已經擁有的遊戲。", h("button", { class: "btn primary", onclick: steamLogin }, "登入 Steam"));
   return group("Steam 帳號與自動領取",
     account,
@@ -1549,6 +1552,7 @@ function steamLogin() {
     mode = "password"; pwFresh = true; setTabs(); gen++;
     window.pywebview.api.steam_login_cancel();
     const user = h("input", { type: "text", placeholder: "Steam 帳號名稱（不是暱稱）", autocomplete: "username" });
+    if (S.steam?.lost?.account_name) user.value = S.steam.lost.account_name;  // signing in again after it stopped working
     const pass = h("input", { type: "password", placeholder: "密碼", autocomplete: "current-password" });
     const go = h("button", { class: "btn primary", onclick: async () => {
       go.disabled = true; pwFresh = false; say("登入中…");
@@ -1694,7 +1698,11 @@ window.nd = {
       setBusy(false);
       const sent = Object.values(data.sent || {}).reduce((a, b) => a + b, 0);
       const fetched = Object.values(data.fetched || {}).reduce((a, b) => a + b, 0);
-      const errs = Object.entries(data.errors || {});
+      const errs = Object.entries(data.errors || {}).filter(([k]) => !(data.steam_lost && k === "steam"));
+      if (data.steam_lost) {
+        toast(`Steam 登入失效：${data.steam_lost}。\n到「設定」→「Steam 帳號與自動領取」按「重新登入」，重新掃 QR Code。`, "error", 15000);
+        refreshSteam().then(() => { if (S.view === "settings") rerender(); }).catch(() => {});
+      }
       if (data.claimed?.length) toast(`已自動領取到 Steam 收藏庫：\n${data.claimed.join("\n")}`, "ok", 9000);
       if (errs.length) toast(`有些項目失敗：\n${errs.map(([k, v]) => `${k.replace(/^claim:/, "領取 ")}：${v}`).join("\n")}`, "error", 9000);
       else if (Object.keys(data.fetched || {}).length) {

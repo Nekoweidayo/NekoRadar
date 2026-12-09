@@ -227,3 +227,149 @@ class QrTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RevokingSteam(FakeSteam):
+    """Steam after the user changed the password or signed out everywhere (or during an outage)."""
+
+    def __init__(self):
+        super().__init__()
+        self.mode = "ok"   # ok | revoked | down | busy
+
+    def __call__(self, method, url, form, headers):
+        path = urllib.parse.urlsplit(url).path
+        if self.mode != "ok" and (path == "/jwt/finalizelogin" or path.endswith("/GenerateAccessTokenForApp/v1")):
+            self.calls.append((method, url, form, headers))
+            if self.mode == "down":
+                raise SteamError("連不上 Steam：timed out")
+            if self.mode == "busy":
+                return Response(503, {"x-eresult": ["2"]}, b"")
+            if path == "/jwt/finalizelogin":
+                return Response(200, {}, b'{"error": 1}')
+            return Response(200, {"x-eresult": ["26"]}, b"{}")       # Revoked
+        if path.endswith("/GenerateAccessTokenForApp/v1"):
+            return ok({"response": {"access_token": self.access}})
+        return super().__call__(method, url, form, headers)
+
+
+@unittest.skipUnless(sys.platform == "win32", "DPAPI is Windows-only")
+class LoginLostTest(unittest.TestCase):
+    def setUp(self):
+        self.fake = RevokingSteam()
+        self.acc = SteamAccount(Store(":memory:"), self.fake)
+        self.acc.begin_qr()
+        self.acc.poll()
+        self.assertTrue(self.acc.poll()["done"])
+
+    def test_still_good(self):
+        self.assertIsNone(self.acc.check_login())
+        self.assertTrue(self.acc.logged_in)
+        self.assertIsNone(self.acc.status()["lost"])
+
+    def test_revoked_sign_in_is_noticed_and_forgotten(self):
+        self.fake.mode = "revoked"
+        reason = self.acc.check_login()
+        self.assertIn("不再接受", reason)
+        self.assertFalse(self.acc.logged_in)
+        st = self.acc.status()
+        self.assertEqual(st["lost"]["account_name"], "tester")
+        self.assertIn("不再接受", st["lost"]["reason"])
+        self.assertEqual(self.acc.store.get(steam_account.KV_KEY), {})   # the dead token is gone
+        self.assertIsNone(self.acc.store.get(steam_account.OWNED_KEY).get("apps"))
+
+    def test_an_outage_is_not_a_lost_sign_in(self):
+        for mode in ("down", "busy"):
+            self.fake.mode = mode
+            self.assertIsNone(self.acc.check_login(), mode)
+            self.assertTrue(self.acc.logged_in, mode)
+            self.assertIsNone(self.acc.lost(), mode)
+
+    def test_expired_token(self):
+        st = self.acc.store.get(steam_account.KV_KEY)
+        st["refresh"] = secret.protect(jwt({"sub": "76561190000000001", "exp": time.time() - 60}))
+        self.acc.store.put(steam_account.KV_KEY, st)
+        self.assertIn("過期", self.acc.check_login())
+        self.assertFalse(self.acc.logged_in)
+
+    def test_unreadable_under_another_windows_account(self):
+        from unittest import mock
+        with mock.patch.object(secret, "unprotect", side_effect=OSError("DPAPI")):
+            self.assertIn("Windows 帳號", self.acc.check_login())
+        self.assertFalse(self.acc.logged_in)
+
+    def test_signing_in_again_or_logging_out_clears_it(self):
+        self.fake.mode = "revoked"
+        self.acc.check_login()
+        self.fake.mode, self.fake.polls = "ok", 0
+        self.acc.begin_qr()
+        self.acc.poll()
+        self.acc.poll()
+        self.assertIsNone(self.acc.lost())
+        self.fake.mode = "revoked"
+        self.acc.check_login()
+        self.acc.logout()
+        self.assertIsNone(self.acc.status()["lost"])
+
+    def test_claiming_with_a_lost_sign_in_says_so(self):
+        self.fake.mode = "revoked"
+        self.acc.check_login()
+        with self.assertRaises(SteamError):
+            self.acc.claim(200)
+
+
+@unittest.skipUnless(sys.platform == "win32", "DPAPI is Windows-only")
+class LoginLostNoticeTest(unittest.TestCase):
+    """The engine tells the user once, right away, instead of when a claim fails."""
+
+    def setUp(self):
+        import test_engine
+        self.t = test_engine.EngineTest()
+        self.t.setUp()
+        self.app = self.t.make(test_engine.CONFIG.replace('quiet_hours = ""', "auto_claim_steam = true"))
+        self.fake = RevokingSteam()
+        self.app.steam = SteamAccount(self.app.store, self.fake)
+        self.app.steam.begin_qr()
+        self.app.steam.poll()
+        self.app.steam.poll()
+
+    def tearDown(self):
+        self.t.tearDown()
+
+    def notices(self):
+        return [v for v in self.t.sent() if v["rule"] == "Steam 登入失效"]
+
+    def test_told_once_when_steam_stops_accepting_it(self):
+        from nekoradar.engine import ScanReport
+        self.assertEqual(self.app.check_steam_login(now=1000), "")
+        self.fake.mode = "revoked"
+        self.assertEqual(self.app.check_steam_login(now=2000), "")         # checked at most every 6 h
+        rep = ScanReport()
+        reason = self.app.check_steam_login(rep, now=1000 + 6 * 3600)
+        self.assertIn("不再接受", reason)
+        self.assertEqual(rep.steam_lost, reason)
+        self.assertEqual(len(self.notices()), 1)
+        self.assertEqual(self.notices()[0]["title"], "Steam 登入失效：tester")
+        self.assertTrue(any("重新掃 QR Code" in e["message"] for e in self.app.store.events(20)))
+        for t in (1000 + 13 * 3600, 1000 + 30 * 3600):
+            self.assertEqual(self.app.check_steam_login(now=t), "")
+        self.assertEqual(len(self.notices()), 1)                            # once
+
+    def test_a_scan_finds_it_before_any_claim_fails(self):
+        self.fake.mode = "revoked"
+        rep = self.app.scan()
+        self.assertTrue(rep.steam_lost)
+        self.assertEqual(len(self.notices()), 1)
+        self.assertEqual(rep.claimed, [])
+        self.assertFalse(any(k.startswith("claim:") for k in rep.errors))
+
+    def test_an_outage_tells_nobody(self):
+        self.fake.mode = "down"
+        self.assertEqual(self.app.check_steam_login(now=10 ** 9), "")
+        self.assertEqual(self.notices(), [])
+        self.assertTrue(self.app.steam.logged_in)
+
+    def test_quiet_hours_hold_the_notice(self):
+        self.fake.mode = "revoked"
+        self.app.check_steam_login(held=True, now=10 ** 9)
+        self.assertEqual(self.notices(), [])
+        self.assertEqual(self.app.store.get(self.app.HELD_KEY)[0]["label"], "Steam 登入失效")

@@ -1630,7 +1630,7 @@ async function startScan(sources) {
   try {
     const r = await call("scan_now", sources || null);
     if (!r.started) toast("已經在檢查了，進度在上方");
-    else showProgress({ started: now(), updated: now(), text: "準備中…" });
+    else showProgress({ started: now(), updated: now(), text: "" });
   } catch {}
 }
 function setBusy(on, text) {
@@ -1655,6 +1655,34 @@ function hideProgress() {
   clearInterval(progTimer); progTimer = null; S.progress = null;
   $("#scan-progress").hidden = true;
 }
+// The progress line in words: who is slow or refusing, why, what NekoRadar does about it, and whether
+// the user needs to do anything. Reasons (p.note) and advice come from engine.http_reason/http_advice;
+// status codes only in the tooltip.
+function progressMessage(p, t) {
+  const store = p.store ? `${p.store} ` : "商店";  // 「Steam 回應」, 「商店回應」
+  // A retry wait counts down to p.until and then goes away; the retried request starts then,
+  // so "no news for a while" counts from there too.
+  const wait = p.note && p.until ? p.until - t : 0;
+  const quiet = t - Math.max(p.updated || t, p.until || 0);
+  const slow = !p.finishing && wait <= 0 && quiet > 20;
+  const nth = p.tries ? `（第 ${p.attempt}/${p.tries} 次）` : "";
+  const advice = p.advice || "不用做任何事";
+  const source = p.name ? `正在檢查「${p.name}」${p.count > 1 ? `（第 ${p.index + 1}/${p.count} 個來源）` : ""}` : "";
+  if (wait > 0) {
+    return { wait, slow, waiting: true, detail: p.detail,
+      what: `${p.note}。NekoRadar 會在 ${Math.max(1, Math.ceil(wait))} 秒後自動重試${nth}，${advice}`,
+      say: `${p.note}。NekoRadar 稍後會自動重試${nth}` };
+  }
+  if (slow) {
+    const tried = p.attempt ? `，已自動重試 ${p.attempt} 次` : "";
+    return { wait, slow, waiting: true, detail: p.attempt ? p.detail : "",
+      what: `${store}回應很慢（已等 ${dur(quiet)}）${tried}。NekoRadar 會繼續檢查，${advice}`,
+      say: `${store}回應很慢${tried}。NekoRadar 會繼續檢查` };
+  }
+  const what = p.finishing ? (p.text || "正在比對提醒規則、送出通知")
+    : source ? source + (p.text ? `：${p.text}` : "") : "正在準備檢查";
+  return { wait, slow, waiting: false, detail: "", what, say: "" };
+}
 function drawProgress() {
   const p = S.progress;
   if (!p) return;
@@ -1665,29 +1693,21 @@ function drawProgress() {
   $(".bar i", box).style.width = `${pct ?? 2}%`;
   if (pct == null) bar.removeAttribute("aria-valuenow");  // indeterminate until the sources are counted
   else bar.setAttribute("aria-valuenow", String(pct));
-  const where = p.name ? `「${p.name}」${p.count > 1 ? `（${p.index + 1}/${p.count}）` : ""}` : "";
-  // A retry wait counts down to p.until and then goes away; the retried request starts then,
-  // so "no news for a while" counts from there too.
-  const wait = p.note && p.until ? p.until - t : 0;
-  const quiet = t - Math.max(p.updated || t, p.until || 0);
-  const slow = wait <= 0 && quiet > 20;
-  const retry = p.retry ? `（${p.retry}）` : "";
-  const why = p.note ? `${p.note}，已經重試${retry}，還在等` : "商店回應比較慢，還在等";
-  const what = wait > 0 ? `${where} ${p.note}，${Math.max(1, Math.ceil(wait))} 秒後重試${retry}`.trim()
-    : [where, p.text].filter(Boolean).join(" · ") + (slow ? `　${dur(quiet)}沒有新進度，${why}` : "");
+  const m = progressMessage(p, t);
   const w = $(".what", box);
-  w.textContent = what || "檢查中…"; w.title = what; w.classList.toggle("waiting", wait > 0 || slow);
+  w.textContent = m.what; w.title = m.detail ? `${m.what}\n（技術資訊：${m.detail}）` : m.what;
+  w.classList.toggle("waiting", m.waiting);
   // Screen readers hear why it waits once per wait (not every countdown tick), and when it stalls.
-  const say = wait > 0 ? `${where} ${p.note}，稍後重試${retry}`.trim() : slow ? `沒有新進度，${why}` : "";
   const live = $(".live", box);
-  if (live.textContent !== say) live.textContent = say;
+  if (live.textContent !== m.say) live.textContent = m.say;
+  const wait = m.wait, slow = m.slow;
   // Time left: from how far along it is, or early on from how long the same sources took last time.
   // Not while stuck waiting: the guess would only keep growing.
   let left = null;
   if (wait > 0 || slow) left = null;
   else if (pct != null && pct >= 15 && pct < 100) left = elapsed * (100 - pct) / pct;
   else if (p.estimate && elapsed < p.estimate) left = p.estimate - elapsed;
-  $(".time", box).textContent = [pct != null ? `${pct}%` : null, `已經 ${dur(elapsed)}`,
+  $(".time", box).textContent = [pct != null ? `${pct}%` : null, `已花 ${dur(elapsed)}`,
     left != null && left >= 5 ? `大約還要 ${dur(left)}` : null].filter(Boolean).join(" · ");
   $("#scan-status").textContent = "";  // the percentage is on the progress line; the button says 檢查中…
 }
@@ -1740,16 +1760,18 @@ window.nd = {
       const fetched = Object.values(data.fetched || {}).reduce((a, b) => a + b, 0);
       const errs = Object.entries(data.errors || {}).filter(([k]) => !(data.steam_lost && k === "steam"));
       const summary = Object.keys(data.fetched || {}).length
-        ? `檢查完成，找到 ${fetched} 款${sent ? `，送出 ${sent} 則通知` : ""}${data.held ? "。現在是勿擾時段，結束後再通知" : ""}` : "";
+        ? `檢查完成：找到 ${fetched} 款${sent ? `，送出 ${sent} 則通知` : ""}${data.held ? "。現在是勿擾時段，通知會在結束後送出" : ""}` : "";
+      const what = (k) => k.startsWith("claim:") ? `領取《${k.slice(6)}》` : k.startsWith("notify:") ? `通知管道「${k.slice(7)}」`
+        : k.startsWith("rule:") ? `規則「${k.slice(5)}」` : k === "steam" ? "Steam 帳號" : k === "scan" ? "檢查" : `「${k}」`;
       if (data.claimed?.length) toast(`已自動領取到 Steam 收藏庫：\n${data.claimed.join("\n")}`, "ok", 9000);
       if (data.steam_lost) {
         // One toast: the sign-in problem, with the scan summary under it instead of a second toast.
         toast(`Steam 登入已失效：${data.steam_lost}。\n到「設定」→「Steam 帳號與自動領取」按「重新登入」，重新掃 QR Code。`
           + (summary ? `\n${summary}` : "")
-          + (errs.length ? `\n其他失敗：${errs.map(([k, v]) => `${k.replace(/^claim:/, "領取 ")}：${v}`).join("；")}` : ""),
+          + (errs.length ? `\n其他沒有完成的：${errs.map(([k, v]) => `${what(k)}：${v}`).join("；")}` : ""),
           "error", 15000);
         refreshSteam().then(() => { if (S.view === "settings") rerender(); }).catch(() => {});
-      } else if (errs.length) toast(`有些項目失敗：\n${errs.map(([k, v]) => `${k.replace(/^claim:/, "領取 ")}：${v}`).join("\n")}`, "error", 9000);
+      } else if (errs.length) toast(`${summary ? `${summary}。\n` : ""}有些項目沒有完成：\n${errs.map(([k, v]) => `${what(k)}：${v}`).join("\n")}`, "error", 12000);
       else if (summary) toast(summary);
       (async () => {
         await refreshState(); await reloadDeals();

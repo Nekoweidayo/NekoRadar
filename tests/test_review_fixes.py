@@ -33,8 +33,11 @@ class BackoffTest(EngineTest):
         self.assertTrue(app.due("steam", 1400 + 601))
 
     def test_friendly_errors(self):
-        self.assertIn("連不上網路", friendly_error(HttpError("u", None, "ERR")))
-        self.assertIn("暫時", friendly_error(HttpError("u", 503, "x")))
+        self.assertEqual(friendly_error(HttpError("u", None, "ERR")), "連不上商店（可能是網路問題），稍後會自動再試")
+        self.assertEqual(friendly_error(HttpError("https://store.steampowered.com/x", 503, "x")),
+                         "Steam 伺服器忙線中，稍後會自動再試")
+        self.assertEqual(friendly_error(HttpError("https://store.steampowered.com/x", 403, "x")),
+                         "Steam 拒絕了這次要求（錯誤代碼 403）")
 
 
 class BrokenRuleTest(EngineTest):

@@ -63,7 +63,7 @@ class SteamSource(Source):
 
     def fetch(self) -> list[Deal]:
         # Progress: the search pages are the first 30 % of the work, game details most of the rest.
-        self.step("搜尋中", 0.0)
+        self.step("搜尋特價", 0.0)
         ids, others = self.targets()
         bundles = self.cfg.get("bundles", True)
         deals, found = self._details(ids, find_bundles=bundles, label="讀取遊戲資料",
@@ -112,7 +112,7 @@ class SteamSource(Source):
             chunk = ids[i:i + 50]
             if label:
                 n = i // 50
-                self.step(f"{label} {n + 1}/{batches}（共 {len(ids)} 款）", span[0] + (span[1] - span[0]) * n / batches)
+                self.step(f"{label}，第 {n + 1}/{batches} 批（共 {len(ids)} 款）", span[0] + (span[1] - span[0]) * n / batches)
             payload = {
                 "ids": [{k: v} for k, v in chunk],
                 "context": {"language": self.cfg["language"], "country_code": self.cfg["cc"].upper()},
@@ -298,7 +298,7 @@ class SteamSearch(SteamSource):
         size = int(self.cfg["page_size"])
         pages = int(self.cfg["pages"])
         for page in range(pages):
-            self.step(f"搜尋特價 第 {page + 1}/{pages} 頁", 0.3 * page / pages)
+            self.step(f"搜尋特價，第 {page + 1}/{pages} 頁", 0.3 * page / pages)
             params = {**self.cfg["params"], "cc": self.cfg["cc"], "l": self.cfg["language"],
                       "infinite": 1, "json": 1, "start": page * size, "count": size}
             data = self.ctx.http.get_json(SEARCH, params)
@@ -330,7 +330,7 @@ class SteamTerms(SteamSource):
         others: list[tuple[str, int]] = []
         terms = self.cfg.get("terms") or []
         for n, term in enumerate(terms):
-            self.step(f"搜尋「{term}」（{n + 1}/{len(terms)}）", 0.3 * n / len(terms))
+            self.step(f"搜尋「{term}」（第 {n + 1}/{len(terms)} 個關鍵字）", 0.3 * n / len(terms))
             params = {"term": term, "specials": 1, "cc": self.cfg["cc"], "l": self.cfg["language"],
                       "infinite": 1, "json": 1, "start": 0, "count": int(self.cfg["per_term"])}
             data = self.ctx.http.get_json(SEARCH, params)

@@ -41,8 +41,8 @@ class ScanProgress(unittest.TestCase):
         self.assertEqual([(i["name"], i["index"], i["count"]) for i in sources], [("epic", 0, 2), ("steam", 1, 2)])
         steps = [i for s, i in events if s == "step" and i["name"] == "steam"]
         texts = [i["text"] for i in steps]
-        self.assertTrue(any(t.startswith("搜尋特價 第 1/1 頁") for t in texts), texts)
-        self.assertTrue(any(t.startswith("讀取遊戲資料 1/") for t in texts), texts)
+        self.assertTrue(any(t.startswith("搜尋特價，第 1/1 頁") for t in texts), texts)
+        self.assertTrue(any(t.startswith("讀取遊戲資料，第 1/") for t in texts), texts)
         fracs = [i["fraction"] for i in steps]
         self.assertEqual(fracs, sorted(fracs))                      # never goes backwards
         self.assertTrue(all(0 <= f <= 1 for f in fracs))
@@ -60,12 +60,17 @@ class ScanProgress(unittest.TestCase):
         events = []
 
         def fetch():
-            net.ON_WAIT.get()("store.steampowered.com", 4.6, 2, 3, HttpError("u", None, "timed out"))
+            net.ON_WAIT.get()("store.steampowered.com", 4.6, 2, 3, HttpError("u", None, "timed out", kind="timeout", after=25))
             return []
         self.app.sources["steam"].fetch = fetch
         self.app.scan(only=["steam"], progress=lambda stage, info: events.append((stage, info)))
         waits = [(i["name"], i["reason"], i["secs"], i["attempt"], i["tries"]) for s, i in events if s == "wait"]
-        self.assertEqual(waits, [("steam", "Steam 沒有回應", 4.6, 2, 3)])
+        self.assertEqual(waits, [("steam", "Steam 回應很慢（超過 25 秒沒有回應）", 4.6, 2, 3)])
+
+    def test_sources_tell_which_store_they_talk_to(self):
+        events = []
+        self.app.scan(only=["steam"], progress=lambda stage, info: events.append((stage, info)))
+        self.assertEqual({i["store"] for s, i in events if s == "source"}, {"Steam"})
 
     def test_other_threads_retries_are_not_scan_progress(self):
         """The UI thread shares the one Http: its retries during a scan must not show as scan progress."""
@@ -112,9 +117,57 @@ class ScanProgress(unittest.TestCase):
         self.assertEqual(len([s for s, _ in events if s == "wait"]), 1)
 
     def test_wait_reason(self):
-        self.assertEqual(_wait_reason("api.steampowered.com", HttpError("u", 429, "x")), "Steam 限制了連線次數")
+        steam = "api.steampowered.com"
+        self.assertEqual(_wait_reason(steam, HttpError("u", 429, "x")), "Steam 限制了短時間內的查詢次數")
         self.assertEqual(_wait_reason("store-site-backend-static.ak.epicgames.com", HttpError("u", 503, "x")),
-                         "Epic 暫時有問題（HTTP 503）")
+                         "Epic 伺服器忙線中")
+        self.assertEqual(_wait_reason(steam, HttpError("u", 504, "x")), "Steam 伺服器回應太慢")
+        for code in (500, 502):
+            self.assertEqual(_wait_reason(steam, HttpError("u", code, "x")), "Steam 伺服器暫時出錯")
+        self.assertEqual(_wait_reason(steam, HttpError("u", None, "timed out", kind="timeout", after=25)),
+                         "Steam 回應很慢（超過 25 秒沒有回應）")
+        self.assertEqual(_wait_reason(steam, HttpError("u", None, "getaddrinfo failed")),
+                         "連不上 Steam（可能是網路問題）")
+
+    def test_advice_asks_for_action_only_when_it_may_be_the_network(self):
+        from nekoradar.engine import http_advice
+        self.assertEqual(http_advice(HttpError("u", None, "getaddrinfo failed")), "如果一直連不上，請檢查這台電腦的網路")
+        for err in (HttpError("u", None, "timed out", kind="timeout", after=25), HttpError("u", 429, "x"),
+                    HttpError("u", 503, "x")):
+            self.assertEqual(http_advice(err), "不用做任何事", err)
+
+    def test_wait_event_carries_reason_detail_and_advice(self):
+        events = []
+
+        def fetch():
+            net.ON_WAIT.get()("store.steampowered.com", 3.0, 1, 3, HttpError("u", None, "getaddrinfo failed"))
+            return []
+        self.app.sources["steam"].fetch = fetch
+        self.app.scan(only=["steam"], progress=lambda stage, info: events.append((stage, info)))
+        wait = next(i for s, i in events if s == "wait")
+        self.assertEqual((wait["reason"], wait["advice"]), ("連不上 Steam（可能是網路問題）", "如果一直連不上，請檢查這台電腦的網路"))
+        self.assertTrue(wait["detail"].startswith("連線失敗"), wait["detail"])
+
+    def test_reasons_never_show_status_codes(self):
+        from nekoradar.engine import http_detail, http_reason
+        for code in (429, 500, 502, 503, 504):
+            err = HttpError("https://store.steampowered.com/api/x", code, "x")
+            self.assertNotIn(str(code), http_reason(err))
+            self.assertEqual(http_detail(err), f"HTTP {code}")
+        self.assertEqual(http_reason(HttpError("u", 503, "x")), "商店伺服器忙線中")   # unknown host
+        self.assertEqual(http_detail(HttpError("u", None, "x", kind="timeout")), "連線逾時")
+
+    def test_timeouts_and_failed_connections_are_told_apart(self):
+        import socket
+        cases = [(urllib.error.URLError(socket.timeout("timed out")), "timeout"),
+                 (TimeoutError("timed out"), "timeout"),
+                 (urllib.error.URLError("[Errno 11001] getaddrinfo failed"), "connect"),
+                 (ConnectionResetError("reset"), "connect")]
+        for exc, kind in cases:
+            with mock.patch("urllib.request.urlopen", side_effect=exc), mock.patch("time.sleep"):
+                with self.assertRaises(HttpError) as cm:
+                    net.Http(min_interval=0, retries=0, timeout=25).request("https://store.steampowered.com/x")
+            self.assertEqual((cm.exception.kind, cm.exception.after), (kind, 25), exc)
 
     def test_store_names_come_from_the_sources(self):
         self.assertEqual(store_name("store.steampowered.com"), "Steam")
@@ -156,12 +209,24 @@ class ProgressShape(unittest.TestCase):
         p = Progress(started=100)
         where = {"name": "steam", "index": 0, "count": 2, "estimate": None}
         p.apply("source", {**where, "text": "", "fraction": 0.0}, 101)
-        p.apply("step", {**where, "text": "讀取遊戲資料 3/20", "fraction": 0.4}, 102)
-        p.apply("wait", {**where, "reason": "Steam 沒有回應", "secs": 4.6, "attempt": 2, "tries": 3}, 103)
-        self.assertEqual((p.note, p.retry, p.until, p.text), ("Steam 沒有回應", "第 2/3 次", 107.6, "讀取遊戲資料 3/20"))
-        p.apply("step", {**where, "text": "讀取遊戲資料 4/20", "fraction": None}, 110)
+        p.apply("step", {**where, "text": "讀取遊戲資料，第 3/20 批", "fraction": 0.4}, 102)
+        p.apply("wait", {**where, "reason": "Steam 伺服器忙線中", "secs": 4.6, "attempt": 2, "tries": 3}, 103)
+        self.assertEqual((p.note, p.retry, p.until, p.text), ("Steam 伺服器忙線中", "第 2/3 次", 107.6, "讀取遊戲資料，第 3/20 批"))
+        p.apply("step", {**where, "text": "讀取遊戲資料，第 4/20 批", "fraction": None}, 110)
         self.assertEqual((p.note, p.retry, p.until), ("", "", None))
         self.assertEqual(p.fraction, 0.4)                           # a step without a fraction keeps it
+
+    def test_wait_keeps_who_why_and_how_many_retries(self):
+        p = Progress(started=100)
+        where = {"name": "Steam 特價", "index": 0, "count": 1, "estimate": None, "store": "Steam"}
+        p.apply("source", {**where, "text": "", "fraction": 0.0}, 101)
+        p.apply("wait", {**where, "reason": "Steam 伺服器忙線中", "detail": "HTTP 503", "secs": 20,
+                         "attempt": 2, "tries": 3}, 102)
+        d = p.as_dict()
+        self.assertEqual((d["store"], d["note"], d["detail"], d["attempt"], d["tries"], d["until"]),
+                         ("Steam", "Steam 伺服器忙線中", "HTTP 503", 2, 3, 122))
+        p.apply("step", {**where, "text": "讀取遊戲資料，第 1/2 批", "fraction": 0.5}, 130)
+        self.assertEqual((p.note, p.detail, p.attempt, p.tries, p.store), ("", "", 0, 0, "Steam"))
 
     def test_unknown_stage_is_ignored(self):
         p = Progress(started=1)
@@ -189,11 +254,11 @@ class ControllerProgress(unittest.TestCase):
             def scan(self, only, only_due, progress, stored_only):
                 progress("source", {**where, "text": "", "fraction": 0.0})
                 titles.append(c.tray.title)
-                progress("wait", {**where, "reason": "Steam 沒有回應", "secs": 5.0, "attempt": 1, "tries": 3})
+                progress("wait", {**where, "reason": "Steam 伺服器忙線中", "secs": 5.0, "attempt": 1, "tries": 3})
                 during.append(dict(c.progress))
-                progress("step", {**where, "text": "讀取遊戲資料 8/20", "fraction": 0.5})
+                progress("step", {**where, "text": "讀取遊戲資料，第 8/20 批", "fraction": 0.5})
                 titles.append(c.tray.title)
-                progress("finish", {"text": "比對提醒規則、送出通知…"})
+                progress("finish", {"text": "正在比對提醒規則、送出通知"})
                 progress("done", {})
                 return ScanReport(fetched={"Steam 特價": 3})
 
@@ -205,9 +270,9 @@ class ControllerProgress(unittest.TestCase):
         start, source, wait, step, finish = (d for _, d in self.pushed[:5])
         self.assertIsNone(start["percent"])
         self.assertEqual((source["name"], source["percent"]), ("Steam 特價", 50))
-        self.assertEqual((wait["note"], wait["retry"], wait["until"]), ("Steam 沒有回應", "第 1/3 次", 1005.0))
+        self.assertEqual((wait["note"], wait["retry"], wait["until"]), ("Steam 伺服器忙線中", "第 1/3 次", 1005.0))
         self.assertEqual(during[0]["until"], 1005.0)                # the state API sees the same data
-        self.assertEqual((step["note"], step["until"], step["text"], step["percent"]), ("", None, "讀取遊戲資料 8/20", 75))
+        self.assertEqual((step["note"], step["until"], step["text"], step["percent"]), ("", None, "讀取遊戲資料，第 8/20 批", 75))
         self.assertEqual((finish["name"], finish["percent"], finish["finishing"]), ("", 100, True))
         self.assertEqual(titles, ["NekoRadar：正在檢查特價… 50%", "NekoRadar：正在檢查特價… 75%"])
         self.assertFalse(c.scanning)

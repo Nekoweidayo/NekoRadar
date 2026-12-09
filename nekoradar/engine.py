@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable
@@ -27,13 +28,10 @@ log = logging.getLogger("nekoradar")
 def friendly_error(e: Exception) -> str:
     """Plain words for the errors people actually see."""
     if isinstance(e, HttpError):
-        if e.status is None:
-            return "連不上網路或商店，稍後會自動再試"
-        if e.status == 429:
-            return "商店暫時限制連線次數，稍後會自動再試"
-        if e.status >= 500:
-            return f"商店暫時有問題（HTTP {e.status}），稍後會自動再試"
-        return f"商店回應錯誤（HTTP {e.status}）"
+        if e.status is None or e.status == 429 or e.status >= 500:
+            return f"{http_reason(e)}，稍後會自動再試"
+        store = _store_of(e)
+        return f"{store}{' ' if store[-1:].isascii() else ''}拒絕了這次要求（錯誤代碼 {e.status}）"
     if isinstance(e, (KeyError, TypeError, AttributeError)):
         return f"商店回傳的資料格式和預期不同（{type(e).__name__}: {e}）"
     return str(e) or type(e).__name__
@@ -46,12 +44,49 @@ def store_name(host: str) -> str:
     return next((v for k, v in hosts.items() if h == k or h.endswith("." + k)), host)
 
 
-def _wait_reason(host: str, err: Exception) -> str:
-    """Why a retry waits, in the user's words: "Steam 沒有回應". The UI adds the countdown."""
+def _store_of(err: Exception) -> str:
+    host = urllib.parse.urlsplit(getattr(err, "url", "") or "").netloc
+    return (store_name(host) if host else "") or "商店"
+
+
+def http_reason(err: Exception, store: str = "") -> str:
+    """Why a request failed, in everyday words: "Steam 伺服器忙線中". No status codes:
+    those go to http_detail(), which the UI shows only as a tooltip."""
+    store = store or _store_of(err)
+    s = store + (" " if store[-1:].isascii() else "")      # 「Steam 伺服器」, 「商店伺服器」
     status = getattr(err, "status", None)
-    why = ("沒有回應" if status is None else "限制了連線次數" if status == 429
-           else f"暫時有問題（HTTP {status}）")
-    return f"{store_name(host)} {why}"
+    if status is None:
+        if getattr(err, "kind", "") == "timeout":
+            after = getattr(err, "after", None)
+            return f"{s}回應很慢（超過 {after:g} 秒沒有回應）" if after else f"{s}回應很慢"
+        return f"連不上{' ' if store[:1].isascii() else ''}{store}（可能是網路問題）"
+    if status == 429:
+        return f"{s}限制了短時間內的查詢次數"
+    if status == 503:
+        return f"{s}伺服器忙線中"
+    if status == 504:
+        return f"{s}伺服器回應太慢"
+    return f"{s}伺服器暫時出錯"
+
+
+def http_detail(err: Exception) -> str:
+    """The technical side of http_reason, for a tooltip: "HTTP 503", "連線逾時"."""
+    status = getattr(err, "status", None)
+    if status is not None:
+        return f"HTTP {status}"
+    return "連線逾時" if getattr(err, "kind", "") == "timeout" else f"連線失敗：{err}"
+
+
+def http_advice(err: Exception) -> str:
+    """Does the user need to do anything while NekoRadar retries? Only when it may be their network."""
+    if getattr(err, "status", None) is None and getattr(err, "kind", "") != "timeout":
+        return "如果一直連不上，請檢查這台電腦的網路"
+    return "不用做任何事"
+
+
+def _wait_reason(host: str, err: Exception) -> str:
+    """Why a retry waits: "Steam 伺服器忙線中". The UI adds the countdown."""
+    return http_reason(err, store_name(host))
 
 
 @dataclass
@@ -351,12 +386,14 @@ class App:
         took = [self.store.get(f"took:{n}") for n, _ in todo]
         estimate = sum(took) if todo and all(isinstance(t, (int, float)) for t in took) else None
         for index, (name, src) in enumerate(todo):
-            where = {"name": name, "index": index, "count": len(todo), "estimate": estimate}
+            where = {"name": name, "index": index, "count": len(todo), "estimate": estimate,
+                     "store": next(iter(getattr(type(src), "hosts", {}).values()), "")}
             progress("source", {**where, "text": "", "fraction": 0.0})
             hooks = (PROGRESS.set(lambda text, frac, where=where: progress(
                          "step", {**where, "text": text, "fraction": frac})),
                      net.ON_WAIT.set(lambda host, secs, attempt, tries, err, where=where: progress(
-                         "wait", {**where, "reason": _wait_reason(host, err), "secs": secs,
+                         "wait", {**where, "reason": _wait_reason(host, err), "detail": http_detail(err),
+                                  "advice": http_advice(err), "secs": secs,
                                   "attempt": attempt, "tries": tries})))
             started = time.monotonic()
             try:
@@ -381,7 +418,7 @@ class App:
             finally:
                 PROGRESS.reset(hooks[0])
                 net.ON_WAIT.reset(hooks[1])
-        progress("finish", {"text": "比對提醒規則、送出通知…"})
+        progress("finish", {"text": "正在比對提醒規則、送出通知"})
 
         merged: dict[str, Deal] = {}
         for d in fresh:  # the same game from two sources is one deal (and one notification)

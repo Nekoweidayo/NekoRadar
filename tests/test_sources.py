@@ -252,7 +252,7 @@ class SteamBundles(unittest.TestCase):
         src.step = lambda text, frac=None: steps.append(text)
         src.fetch()
         searches = [t for t in steps if t.startswith("搜尋特價")]
-        self.assertEqual(searches, ["搜尋特價 第 1/5 頁", "搜尋特價 第 2/3 頁", "搜尋特價 第 3/3 頁"])  # 120 = 3 pages
+        self.assertEqual(searches, ["搜尋特價", "搜尋特價，第 1/5 頁", "搜尋特價，第 2/3 頁", "搜尋特價，第 3/3 頁"])  # 120 = 3 pages
         self.assertEqual(sum("search" in u for u, _ in http.gets), 3)
 
     def test_name_search_finds_packages(self):

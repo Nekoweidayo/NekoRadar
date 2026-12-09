@@ -214,7 +214,7 @@ class AutoClaimTest(EngineTest):
         with self.assertRaises(NeedsBaseGame) as cm:
             app.claim_one(self._dlc())
         self.assertEqual((cm.exception.appid, cm.exception.name, cm.exception.free), (99, "Base Game", True))
-        self.assertIn("先加入主程式", str(cm.exception))
+        self.assertIn("加入收藏庫", str(cm.exception))
         app.http = self._base_http(False)
         with self.assertRaises(NeedsBaseGame) as cm:
             app.claim_one(self._dlc())
@@ -231,7 +231,7 @@ class AutoClaimTest(EngineTest):
             with self.assertRaises(NeedsBaseGame) as cm:
                 app.claim_one(self._dlc())
             drawer = app.base_game(self._dlc())
-            self.assertEqual(drawer["message"], str(cm.exception))      # the drawer and the notice say the same
+            self.assertEqual(drawer["notice"], str(cm.exception))       # the drawer and the notice come from one place
             self.assertIs(drawer["free"], free)
 
     def test_engine_does_not_reach_into_the_steam_source(self):
@@ -282,7 +282,7 @@ class AutoClaimTest(EngineTest):
         app.claimable = lambda: [dlc]
         self.assertEqual(app.auto_claim(ScanReport(), held=False, now=1000), set())
         self.assertEqual([x["rule"] for x in self.sent()], ["自動領取失敗"])
-        self.assertIn("先加入主程式", self.sent()[0]["claim_error"])
+        self.assertIn("加入收藏庫", self.sent()[0]["claim_error"])
         asked = len(calls)
         for t in (2000, 3000, 1000 + 13 * 3600, 1000 + 40 * 3600):   # still missing, also past the 12 h retry reset
             self.assertEqual(app.auto_claim(ScanReport(), held=False, now=t), set())
@@ -346,6 +346,23 @@ class AutoClaimTest(EngineTest):
             self.assertIsNone(b["free"])                                # unknown, not "costs money"
             self.assertNotIn("要付費", b["message"])
 
+    def test_base_game_words_name_the_game_and_the_buttons(self):
+        from nekoradar import steam_dlc
+        buttons = ("「先加入主程式」", "「查看主程式」", "「領取到 Steam 收藏庫」")
+        for free in (None, True, False):
+            for auto in (False, True):
+                drawer = steam_dlc.message("Base", free, auto)
+                notice = steam_dlc.message("Base", free, auto, buttons=False)
+                for text in (drawer, notice):
+                    self.assertIn("《Base》", text)
+                    self.assertNotIn("（Base）", text)
+                    self.assertTrue(text.endswith("。"), text)
+                    self.assertNotIn("。。", text)
+                for b in buttons:                                       # notifications have no buttons
+                    self.assertNotIn(b, notice)
+                self.assertTrue(any(b in drawer for b in buttons))
+        self.assertIn("「領取到 Steam 收藏庫」", steam_dlc.message("Base", True))
+
     def test_base_game_words_follow_auto_claim(self):
         from nekoradar import steam_dlc
         self.assertIn("下次檢查時會再查一次", steam_dlc.message("X", None, auto_claim=True))
@@ -379,7 +396,7 @@ class AutoClaimTest(EngineTest):
         app.http = self._base_http(True, calls)                       # Steam is back: the real answer
         app.auto_claim(ScanReport(), held=False, now=1000 + 13 * 3600)  # also past the 12 h reset
         self.assertEqual(len(self.sent()), 2)
-        self.assertIn("先加入主程式", self.sent()[1]["claim_error"])
+        self.assertIn("加入收藏庫", self.sent()[1]["claim_error"])
         self.assertEqual(app.store.get("claim:steam:3")["told"], "free")
         asked = len(calls)
         for t in (1000 + 14 * 3600, 1000 + 30 * 3600):

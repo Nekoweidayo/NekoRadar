@@ -426,6 +426,26 @@ class AutoClaimTest(EngineTest):
 
 
 class StoreTest(unittest.TestCase):
+    def test_bundles_saved_by_0_1_0_only_reach_rules_that_ask_for_them(self):
+        from nekoradar.rules import KIND_RULES_ONLY, Rule
+        s = Store(":memory:")
+        old = Deal(store="steam", id="bundle5", title="B", kind="bundle", price_final=10, price_original=20,
+                   discount_pct=50, ends_at=4_000_000_000, extra={"steam_appid": None, "steam_included_appids": [1, 2]})
+        free = Deal(store="steam", id="sub6", title="F", kind="bundle", price_final=0, price_original=20,
+                    discount_pct=100, free_to_keep=True, ends_at=4_000_000_000,
+                    extra={"steam_appid": None, "steam_included_appids": [3]})
+        game = Deal(store="steam", id="7", title="G", discount_pct=50, ends_at=4_000_000_000, extra={"steam_appid": 7})
+        s.save_deals("s", [old, free, game], 1)                       # saved as 0.1.0 did: no flag
+        loaded = {d.id: d for d in s.active_deals()}
+        plain = Rule.from_config({"name": "a", "conditions": [{"field": "discount_pct", "op": ">=", "value": 5}]})
+        typed = Rule.from_config({"name": "b", "conditions": [{"field": "kind", "op": "==", "value": "bundle"}]})
+        self.assertFalse(plain.matches(loaded["bundle5"]))
+        self.assertTrue(typed.matches(loaded["bundle5"]))
+        self.assertTrue(plain.matches(loaded["sub6"]))                   # a giveaway reaches every rule
+        self.assertNotIn(KIND_RULES_ONLY, loaded["7"].extra)
+        self.assertFalse(plain.matches(s.deal("steam:bundle5")))
+        s.close()
+
     def test_renotify_modes(self):
         s = Store(":memory:")
         d = Deal(store="steam", id="1", title="x", price_final=100, discount_pct=50, ends_at=1000)

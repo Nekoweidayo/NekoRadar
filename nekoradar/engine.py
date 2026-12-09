@@ -218,8 +218,11 @@ class App:
             if mark.get("done") or mark.get("tries", 0) >= 3:
                 continue
             wait = mark.get("wait_base")
-            told = mark.get("told")  # what the user was told about the base game: free / paid / unknown
-            if wait and int(wait) not in own["apps"] and told != "unknown":
+            # What the user was told about the base game: free / paid / unknown. A record from 0.1.0
+            # has no "told", and 0.1.0 called the base game paid whenever Steam couldn't be reached:
+            # ask once more ("legacy") and correct it if the base game turns out to be free.
+            told = mark.get("told") or ("legacy" if wait else None)
+            if wait and int(wait) not in own["apps"] and told not in ("unknown", "legacy"):
                 continue  # still waiting for the user to add the base game; nothing to ask Steam
             try:
                 ok = self.claim_one(d)
@@ -236,7 +239,7 @@ class App:
                 report.errors[f"claim:{d.title}"] = str(e)
                 # Say so once, then wait quietly. If Steam couldn't be asked the first time,
                 # the real answer (free or paid) follows as soon as Steam answers.
-                if not wait or (told == "unknown" and answer != "unknown"):
+                if not wait or (told == "unknown" and answer != "unknown") or (told == "legacy" and answer == "free"):
                     self.store.log_event("error", "claim", f"自動領取「{d.title}」：{e}")
                     failed.append({**self.values(d), "rule": "自動領取失敗", "claim_error": str(e)})
                 continue

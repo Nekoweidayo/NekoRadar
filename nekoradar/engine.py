@@ -45,7 +45,8 @@ def store_name(host: str) -> str:
 
 
 def _store_of(err: Exception) -> str:
-    host = urllib.parse.urlsplit(getattr(err, "url", "") or "").netloc
+    # hostname, not netloc: a webhook address may carry user:password@ (like net._short)
+    host = urllib.parse.urlsplit(getattr(err, "url", "") or "").hostname or ""
     return (store_name(host) if host else "") or "商店"
 
 

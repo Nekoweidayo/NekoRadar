@@ -39,6 +39,16 @@ class BackoffTest(EngineTest):
         self.assertEqual(friendly_error(HttpError("https://store.steampowered.com/x", 403, "x")),
                          "Steam 拒絕了這次要求（錯誤代碼 403）")
 
+    def test_errors_never_show_a_password_in_the_address(self):
+        """A webhook the user typed may carry user:password@; neither the message nor the reason shows it."""
+        from nekoradar.engine import http_reason
+        for status in (None, 403, 429, 503):
+            err = HttpError("https://neko:s3cretpass@hooks.example.com:8443/x", status, "x")
+            for text in (friendly_error(err), http_reason(err)):
+                self.assertNotIn("s3cretpass", text)
+                self.assertNotIn("neko:", text)
+            self.assertIn("hooks.example.com", http_reason(err))
+
 
 class BrokenRuleTest(EngineTest):
     def test_bad_regex_is_a_config_error(self):

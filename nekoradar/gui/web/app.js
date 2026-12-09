@@ -213,7 +213,7 @@ function heroCard(d, main) {
     : d.upcoming ? `${fmtTime(d.starts_at)} 開始`
     : d.ends_at ? `免費到 ${fmtTime(d.ends_at)}（${left(d.ends_at)}）` : "現在免費";
   const act = d.owned || d.upcoming || over ? null
-    : canClaim(d) && S.steam?.logged_in && d.needs_base ? ["需要主程式", () => openDeal(d)]
+    : canClaim(d) && S.steam?.logged_in && d.needs_base ? ["先加入主程式", () => openDeal(d)]
     : canClaim(d) && S.steam?.logged_in ? ["一鍵領取", (b) => claimNow(d, b)]
     : [d.store === "epic" ? "去 Epic 領取" : "去商店領取", () => call("open_url", d.url)];
   return h("div", { class: `hero-card ${main ? "main" : ""}`, tabindex: 0, "data-click": "", onclick: () => openDeal(d),
@@ -279,7 +279,7 @@ VIEWS.deals = () => {
     heroSection(frees),
     h("div", { class: "section-title" }, "特價中", h("small", { id: "deal-count" }), h("span", { class: "grow" }),
       h("span", { class: "title-tools" },
-        select(f.kind, [["game", "只看遊戲"], ["dlc", "只看 DLC"], ["bundle", "只看組合包"], ["other", "其他"], ["all", "全部類型"]],
+        select(f.kind, [["game", "只看遊戲"], ["dlc", "只看 DLC"], ["bundle", "只看組合包"], ["other", "只看其他類型"], ["all", "全部類型"]],
           (v) => { f.kind = v; fillGrid(); }),
         select(f.sort, SORTS, (v) => { f.sort = v; S.deals = sortDeals(S.deals, v); fillGrid(); }))),
     h("div", { class: "filters" },
@@ -378,8 +378,7 @@ async function openDeal(d) {
         } }, "不再顯示這款")),
       kvGrid([
         ["商店", `${STORE[d.store] || d.store} · ${KIND[d.kind] || d.kind}`],
-        d.included_count ? ["內容", `${d.included_count} 款` + (d.owned_count != null ? `，你已經有 ${d.owned_count} 款` : "")
-          + (d.owned_count && d.kind === "bundle" ? "。Steam 結帳時會扣掉你已經有的，實際價格可能更低" : "")] : null,
+        d.included_count ? ["內容", `${d.included_count} 款` + (d.owned_count != null ? `，你已經有 ${d.owned_count} 款` : "")] : null,
         d.extra?.bundle_discount_pct ? ["組合包折扣", `另外再折 ${d.extra.bundle_discount_pct}%（已算進價格）`] : null,
         d.upcoming ? ["開始", `${d.starts_text}（${later(d.starts_at)}）`] : null,
         d.ends_at ? ["結束", `${d.ends_text}（${left(d.ends_at)}）`] : null,
@@ -392,6 +391,9 @@ async function openDeal(d) {
         d.notified_rules.length ? ["已通知過", d.notified_rules.join("、")] : null,
         d.first_seen ? ["第一次看到", fmtTime(d.first_seen)] : null,
       ]),
+      // Only a real bundle (not a package) is priced down by what the account already owns.
+      d.owned_count && d.extra?.steam_bundleid ? h("div", { class: "help", style: { marginTop: "8px" } },
+        "Steam 結帳時會扣掉你已經有的，實際價格可能更低。") : null,
       d.tags.length ? h("div", { class: "tags" }, d.tags.map((t) => h("span", {}, t))) : null,
       h("h3", { class: "sub" }, "價格變化"),
       chart));
@@ -812,7 +814,7 @@ const TEMPLATES = [
     rule: { conditions: [C.price(100), C.rev(80)] } },
   { icon: "down", name: "史低提醒", about: "價格是這台電腦記錄到的最低時通知",
     rule: { conditions: [{ field: "at_history_low", op: "==", value: true }, C.disc(1)] } },
-  { icon: "gift", name: "組合包特價", about: "裡面的遊戲正在特價的 Steam 組合包",
+  { icon: "gift", name: "組合包特價", about: "正在特價、你還沒全部擁有的 Steam 組合包",
     rule: { conditions: [{ field: "kind", op: "==", value: "bundle" }, C.disc(50), C.notOwned] } },
   { icon: "search", name: "指定遊戲", about: "等某款遊戲打折：直接到 Steam 搜尋它",
     rule: { conditions: [{ field: "title", op: "contains", value: "" }] } },
@@ -1452,27 +1454,45 @@ function claimBox(d) {
 
 // A DLC whose base game isn't in the library. Steam won't let the web add even a free
 // base game, so the user adds it in the Steam client and comes back (or auto-claim does).
+// The lookup can fail, return null (no parent known), or return free: null when Steam
+// didn't answer; each case still ends with an explanation and buttons, never a spinner.
+// The explanation itself comes from the backend (steam_dlc.message, shared with notifications);
+// the texts here are only a fallback for an older backend.
 function baseGameBox(d) {
-  const box = h("div", { class: "preview" }, "這是 DLC，你的收藏庫裡還沒有主程式。正在查主程式…");
+  const box = h("div", { class: "preview", "aria-live": "polite" }, "這是 DLC，你的收藏庫裡還沒有主程式。正在查主程式…");
+  const claim = () => h("button", { class: "btn", onclick: (e) => claimNow(d, e.currentTarget) }, "領取到 Steam 收藏庫");
+  const after = S.steam?.auto_claim ? "，或等 NekoRadar 下次檢查時自動領取。" : "。";
+  const row = (...btns) => h("div", { class: "btns", style: { marginTop: "10px" } }, ...btns);
+  const addBtn = (b, primary) => h("button", { class: `btn ${primary ? "primary" : ""}`, onclick: () => call("steam_open_base_game", d.key)
+    .then(() => toast(`已請 Steam 打開《${b.name}》`, "ok", 6000)).catch(() => {}) }, "先加入主程式");
+  const viewBtn = (b) => h("button", { class: "btn", onclick: () => call("open_url", b.url) }, icon("ext"), "查看主程式");
+  const failed = () => box.replaceChildren(
+    h("div", {}, "這是 DLC，要先有主程式才能領，但現在查不到主程式的資料（可能是 Steam 暫時連不上）。"
+      + "可以打開這款 DLC 的商店頁面，從那裡找到主程式；或稍後再試。"),
+    row(h("button", { class: "btn", onclick: () => call("open_url", d.url) }, icon("ext"), "打開商店頁面"),
+      h("button", { class: "btn plain", onclick: () => box.replaceWith(baseGameBox(d)) }, icon("refresh"), "再查一次"),
+      claim()));
   call("steam_base_game", d.key).then((b) => {
-    if (!b) return;
-    const claim = h("button", { class: "btn", onclick: (e) => claimNow(d, e.currentTarget) }, "領取到 Steam 收藏庫");
-    if (b.free) {
+    if (!b || !b.appid) return failed();
+    const name = b.name || `AppID ${b.appid}`;
+    b = { ...b, name, url: b.url || `https://store.steampowered.com/app/${b.appid}/` };
+    if (b.free === true) {
       box.replaceChildren(
-        h("div", {}, `這是《${b.name}》的 DLC，要先有主程式才能領。《${b.name}》是免費遊戲：按「先加入主程式」，`
-          + "Steam 會打開這款遊戲，按「安裝」或「開始遊戲」就會加入收藏庫。加好之後回來按「領取到 Steam 收藏庫」"
-          + (S.steam?.auto_claim ? "，或等 NekoRadar 下次檢查時自動領取。" : "。")),
-        h("div", { class: "btns", style: { marginTop: "10px" } },
-          h("button", { class: "btn primary", onclick: () => call("steam_open_base_game", d.key)
-            .then(() => toast(`已請 Steam 打開《${b.name}》`, "ok", 6000)).catch(() => {}) }, "先加入主程式"),
-          claim));
+        h("div", {}, b.message || `這是《${name}》的 DLC，要先有主程式才能領。《${name}》是免費遊戲：按「先加入主程式」，`
+          + "Steam 會打開這款遊戲，按「安裝」或「開始遊戲」就會加入收藏庫。加好之後回來按「領取到 Steam 收藏庫」" + after),
+        row(addBtn(b, true), claim()));
+    } else if (b.free === false) {
+      box.replaceChildren(
+        h("div", {}, b.message || `這是《${name}》的 DLC，要先有主程式才能領。主程式要付費，買了之後就能領。`),
+        row(viewBtn(b), claim()));
     } else {
       box.replaceChildren(
-        h("div", {}, `這是《${b.name}》的 DLC，要先有主程式才能領。主程式要付費，買了之後就能領。`),
-        h("div", { class: "btns", style: { marginTop: "10px" } },
-          h("button", { class: "btn", onclick: () => call("open_url", b.url) }, icon("ext"), "查看主程式"), claim));
+        h("div", {}, b.message || `這是《${name}》的 DLC，要先有主程式才能領。現在查不到《${name}》是不是免費（可能是 Steam 暫時連不上）。`
+          + "如果是免費遊戲，按「先加入主程式」，Steam 會打開它，按「安裝」或「開始遊戲」就會加入收藏庫；"
+          + "如果要付費，按「查看主程式」到商店頁面購買。加好之後回來按「領取到 Steam 收藏庫」" + after),
+        row(addBtn(b, true), viewBtn(b), claim()));
     }
-  }).catch(() => {});
+  }).catch(failed);
   return box;
 }
 

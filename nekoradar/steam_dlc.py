@@ -28,8 +28,9 @@ def parent_appid(http: Any, appid: int, region: str) -> int | None:
 def message(name: str, free: bool | None) -> str:
     """What to do about a DLC whose base game is missing. free=None: Steam couldn't be asked."""
     if free is None:
-        return (f"這是 DLC，要先有主程式（{name}）才能領。現在連不上 Steam，查不到主程式是不是免費，"
-                "NekoRadar 下次檢查時會再查一次")
+        return (f"這是 DLC，要先有主程式（{name}）才能領。現在連不上 Steam，查不到主程式是不是免費。"
+                "如果是免費遊戲，按「先加入主程式」，Steam 會打開它，按「安裝」或「開始遊戲」就會加入收藏庫；"
+                "不是免費的話，買了之後就能領。NekoRadar 下次檢查時會再查一次")
     if free:
         return (f"這是《{name}》的 DLC，要先有主程式才能領。《{name}》是免費遊戲，但 Steam 只讓 Steam 用戶端加入："
                 "按「先加入主程式」，到 Steam 視窗按「安裝」或「開始遊戲」。主程式進了收藏庫，"

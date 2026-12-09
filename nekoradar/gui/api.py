@@ -266,7 +266,17 @@ class Api:
         deal = next((d for d in app.store.active_deals() if d.key == key), None)
         if deal is None:
             raise ValueError("找不到這款遊戲，請重新檢查特價")
+        def done() -> None:  # as if auto-claim had done it: it won't log it again as 「已經擁有」
+            app.store.put(f"claim:{deal.key}", {"done": True, "ts": time.time(), "ends_at": deal.ends_at})
+
         try:
+            # Steam's claim answers "yes" for something already in the library: tell that apart first.
+            own = app.steam.owned(refresh=True)
+            appid, pkg = deal.extra.get("steam_appid"), deal.extra.get("steam_packageid")
+            if (appid and int(appid) in own["apps"]) or (pkg and int(pkg) in own["packages"]):
+                done()
+                app.log_claim(deal, "owned", manual=True)
+                return {"ok": True, "owned": True}
             app.claim_one(deal)
         except NeedsBaseGame as e:
             app.log_claim(deal, "skipped", str(e), manual=True)
@@ -278,8 +288,7 @@ class Api:
             log.warning("claim %s: %s", key, e)
             app.log_claim(deal, "failed", app.claim_error(e), manual=True)
             raise ValueError(app.claim_error(e)) from None
-        # Done, as if auto-claim had done it: auto-claim won't log it again as 「已經擁有」.
-        app.store.put(f"claim:{deal.key}", {"done": True, "ts": time.time(), "ends_at": deal.ends_at})
+        done()
         app.log_claim(deal, "claimed", manual=True)
         return {"ok": True}
 

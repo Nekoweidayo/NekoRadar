@@ -1459,7 +1459,7 @@ async function claimNow(d, btn) {
   btn.disabled = true; btn.textContent = "領取中…";
   try {
     const r = await call("steam_claim", d.key);
-    toast(`已加入你的 Steam 收藏庫：${d.title}`, "ok", 6000);
+    toast(r.owned ? `你已經擁有《${d.title}》，不用領取` : `已加入你的 Steam 收藏庫：${d.title}`, "ok", 6000);
     closeDrawer(); await refreshSteam(); await reloadDeals();
   } catch { btn.disabled = false; btn.textContent = label; }
 }

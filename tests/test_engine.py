@@ -267,6 +267,20 @@ class AutoClaimTest(EngineTest):
             for _, message, _, _ in self.claim_events(app):
                 self.assertNotIn("Error", message)
 
+    def test_a_manual_claim_of_an_owned_game_says_owned(self):
+        from unittest import mock
+        from nekoradar.engine import ScanReport
+        from nekoradar.gui.api import Api
+        app = self.claim_app()                                        # FakeAccount owns app 1
+        deal = self.free("1", "Owned")
+        app.store.active_deals = lambda *a, **k: [deal]
+        self.assertEqual(Api(mock.Mock(require_app=lambda: app)).steam_claim("steam:1"), {"ok": True, "owned": True})
+        self.assertEqual(app.steam.claimed, [])                       # Steam wasn't asked to add it
+        self.assertEqual(self.claim_events(app), [("info", "手動領取《Owned》（Steam）：已經擁有，不用領取", "owned", "手動")])
+        app.claimable = lambda: [deal]
+        app.auto_claim(ScanReport(), held=False, now=time.time() + 60)
+        self.assertEqual(len(self.claim_events(app)), 1)              # auto-claim doesn't say it again
+
     def test_a_manual_claim_is_not_logged_again_by_auto_claim(self):
         from unittest import mock
         from nekoradar.engine import ScanReport

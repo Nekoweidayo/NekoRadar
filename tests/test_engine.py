@@ -245,6 +245,19 @@ class AutoClaimTest(EngineTest):
         self.assertEqual(events[2][1], "手動領取《Free A》（Steam）：失敗。Steam 拒絕存取")
         self.assert_no_account(app)
 
+    def test_a_manual_claim_is_not_logged_again_by_auto_claim(self):
+        from unittest import mock
+        from nekoradar.engine import ScanReport
+        from nekoradar.gui.api import Api
+        app = self.claim_app()
+        deal = self.free("2", "Free A")
+        app.store.active_deals = lambda *a, **k: [deal]
+        self.assertEqual(Api(mock.Mock(require_app=lambda: app)).steam_claim("steam:2"), {"ok": True})
+        app.steam.owned = lambda refresh=False: {"apps": {1, 2}, "packages": set()}   # now in the library
+        app.claimable = lambda: [deal]
+        app.auto_claim(ScanReport(), held=False, now=time.time() + 60)
+        self.assertEqual([r for _, _, r, _ in self.claim_events(app)], ["claimed"])  # no 「已經擁有」 after it
+
     def test_claim_page_tells_new_lines_from_0_1_0_ones(self):
         """The 紀錄 page shows 「打開商店頁面」 only for one-claim lines; 0.1.0's batch line keeps its game names."""
         import jsrun

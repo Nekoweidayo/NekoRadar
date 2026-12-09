@@ -278,6 +278,8 @@ class Api:
             log.warning("claim %s: %s", key, e)
             app.log_claim(deal, "failed", friendly_error(e), manual=True)
             raise ValueError(friendly_error(e)) from None
+        # Done, as if auto-claim had done it: auto-claim won't log it again as 「已經擁有」.
+        app.store.put(f"claim:{deal.key}", {"done": True, "ts": time.time(), "ends_at": deal.ends_at})
         app.log_claim(deal, "claimed", manual=True)
         return {"ok": True}
 

@@ -10,6 +10,7 @@ import functools
 import logging
 import shutil
 import tempfile
+import threading
 import time
 import tomllib
 import traceback
@@ -17,7 +18,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-from .. import AUTHOR, HOMEPAGE, __version__, autostart, local_steam, qr, registry, tomlw
+from .. import AUTHOR, HOMEPAGE, __version__, autostart, local_steam, qr, registry, selfupdate, tomlw
 from ..config import DEFAULT_SETTINGS, ConfigError, builtin_about, builtin_sources, load
 from ..engine import App
 from ..models import Deal
@@ -70,6 +71,7 @@ def safe(fn):
 class Api:
     def __init__(self, controller):
         self._c = controller   # nekoradar.gui.app.Controller
+        self._update = selfupdate.Job(self._install_and_quit)
 
     # ------------------------------------------------------------ meta
     @safe
@@ -172,7 +174,40 @@ class Api:
             log.info("update check failed: %s", e)
             raise ValueError("連不上 GitHub，稍後再試") from None
         r["notes_blocks"] = changelog.blocks(r.get("notes") or "")
+        r["can_install"] = selfupdate.can_install()
         return r
+
+    # ------------------------------------------------------------ 下載並安裝 (selfupdate)
+    @safe
+    def start_update(self) -> dict[str, Any]:
+        """Read the latest release again, then download, check and install it in the background."""
+        if not selfupdate.can_install():
+            raise ValueError("這份 NekoRadar 不是用安裝檔裝的，請按「前往下載」自己更新")
+        from .. import updates
+        try:
+            updates.check(force=True)
+        except Exception as e:
+            log.info("update check failed: %s", e)
+            raise ValueError("連不上 GitHub，稍後再試") from None
+        try:
+            return self._update.start(updates.latest_release())
+        except selfupdate.UpdateError as e:
+            raise ValueError(str(e)) from None
+
+    @safe
+    def update_status(self) -> dict[str, Any]:
+        return self._update.state()
+
+    @safe
+    def cancel_update(self) -> dict[str, Any]:
+        return self._update.cancel()
+
+    def _install_and_quit(self, installer: Path) -> None:
+        """The installer is checked: start it, then close NekoRadar so it can replace the files
+        (installer.iss waits for the single-instance mutex to go away)."""
+        log.info("starting installer %s", installer.name)
+        selfupdate.launch(installer)
+        threading.Timer(1.5, self._c.quit).start()  # time for the window to say what happens
 
     @safe
     def whats_new(self) -> dict[str, Any]:

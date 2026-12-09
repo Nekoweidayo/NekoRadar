@@ -437,6 +437,11 @@ def main(argv: list[str] | None = None) -> int:
     import webview
 
     _setup_logging(paths.home())
+    try:  # 下載並安裝 left the checked installer in a temp folder of its own: gone once it is done
+        from .. import selfupdate
+        selfupdate.cleanup_leftovers()
+    except Exception:
+        log.exception("update cleanup")
     try:  # the app was called NekoDeals: carry over its start-with-Windows entry
         from .. import autostart
         autostart.migrate()

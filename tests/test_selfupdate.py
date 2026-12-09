@@ -1,0 +1,320 @@
+"""下載並安裝 (nekoradar/selfupdate.py): only NekoRadar's own release, checked before it runs.
+
+Fake downloads and a fake subprocess: no installer is ever started."""
+import hashlib
+import io
+import os
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+from nekoradar import selfupdate
+from nekoradar.selfupdate import Cancelled, UpdateError
+
+EXE = b"MZ fake installer " * 1000
+NEW = "9.0.0"
+TAG = f"v{NEW}"
+BASE = f"https://github.com/Nekoweidayo/NekoRadar/releases/download/{TAG}/"
+EXE_NAME = f"NekoRadar-{NEW}-setup.exe"
+
+
+def release(**over):
+    r = {"tag_name": TAG, "draft": False, "prerelease": False, "assets": [
+        {"name": EXE_NAME, "browser_download_url": BASE + EXE_NAME, "size": len(EXE)},
+        {"name": f"NekoRadar-{NEW}-win64.zip", "browser_download_url": BASE + f"NekoRadar-{NEW}-win64.zip", "size": 9},
+        {"name": "SHA256SUMS", "browser_download_url": BASE + "SHA256SUMS", "size": 0},
+    ]}
+    r.update(over)
+    return r
+
+
+def sums(digest=None, name=EXE_NAME):
+    return f"{digest or hashlib.sha256(EXE).hexdigest()}  {name}\n{'0' * 64}  NekoRadar-{NEW}-win64.zip\n".encode()
+
+
+class FakeResp(io.BytesIO):
+    def __init__(self, data, url, length=True):
+        super().__init__(data)
+        self.headers = {"Content-Length": str(len(data))} if length else {}
+        self._url = url
+
+    def geturl(self):
+        return self._url
+
+
+class Files:
+    """Stands in for selfupdate._open: serves bytes by URL, records what was asked."""
+
+    def __init__(self, files, on_read=None):
+        self.files, self.asked, self.on_read = files, [], on_read
+
+    def __call__(self, url, timeout=30):
+        selfupdate.check_url(url)
+        self.asked.append(url)
+        resp = FakeResp(self.files[url], url)
+        if self.on_read:
+            orig = resp.read
+            resp.read = lambda n=-1: (self.on_read(), orig(n))[1]
+        return resp
+
+
+class PlanTest(unittest.TestCase):
+    def test_finds_installer_and_sums(self):
+        p = selfupdate.plan(release(), current="0.1.1")
+        self.assertEqual(p["version"], NEW)
+        self.assertEqual(p["installer"]["url"], BASE + EXE_NAME)
+        self.assertEqual(p["sums"]["url"], BASE + "SHA256SUMS")
+
+    def test_not_newer_is_refused(self):
+        for cur in (NEW, "9.0.1", "10.0.0"):
+            with self.assertRaisesRegex(UpdateError, "沒有比目前"):
+                selfupdate.plan(release(), current=cur)
+
+    def test_missing_sums_is_refused(self):
+        r = release(assets=[a for a in release()["assets"] if a["name"] != "SHA256SUMS"])
+        with self.assertRaisesRegex(UpdateError, "SHA256SUMS"):
+            selfupdate.plan(r, current="0.1.1")
+
+    def test_missing_installer_is_refused(self):
+        r = release(assets=[a for a in release()["assets"] if a["name"] != EXE_NAME])
+        with self.assertRaisesRegex(UpdateError, "安裝檔"):
+            selfupdate.plan(r, current="0.1.1")
+
+    def test_only_this_repos_release_urls(self):
+        bad = [
+            "http://github.com/Nekoweidayo/NekoRadar/releases/download/v9.0.0/" + EXE_NAME,
+            "https://github.com/someone/NekoRadar/releases/download/v9.0.0/" + EXE_NAME,
+            "https://evil.example/Nekoweidayo/NekoRadar/releases/download/v9.0.0/" + EXE_NAME,
+            "https://github.com.evil.example/Nekoweidayo/NekoRadar/releases/download/v9.0.0/" + EXE_NAME,
+            "https://github.com/Nekoweidayo/NekoRadar/releases/download/v8.0.0/" + EXE_NAME,
+            "https://x@github.com/Nekoweidayo/NekoRadar/releases/download/v9.0.0/" + EXE_NAME,
+            "https://github.com:8443/Nekoweidayo/NekoRadar/releases/download/v9.0.0/" + EXE_NAME,
+        ]
+        for url in bad:
+            r = release()
+            r["assets"][0]["browser_download_url"] = url
+            with self.assertRaises(UpdateError, msg=url):
+                selfupdate.plan(r, current="0.1.1")
+
+    def test_odd_tags_and_drafts(self):
+        for tag in ("latest", "v9", "v9.0.0-beta", "v9.0.0/../x", ""):
+            with self.assertRaises(UpdateError, msg=tag):
+                selfupdate.plan(release(tag_name=tag), current="0.1.1")
+        with self.assertRaises(UpdateError):
+            selfupdate.plan(release(draft=True), current="0.1.1")
+        with self.assertRaises(UpdateError):
+            selfupdate.plan(release(prerelease=True), current="0.1.1")
+
+    def test_hosts(self):
+        for ok in ("https://github.com/x", "https://release-assets.githubusercontent.com/x",
+                   "https://objects.githubusercontent.com/x"):
+            selfupdate.check_url(ok)
+        for bad in ("http://release-assets.githubusercontent.com/x", "https://raw.githubusercontent.com/x",
+                    "https://githubusercontent.com/x", "file:///C:/x.exe", "https://127.0.0.1/x"):
+            with self.assertRaises(UpdateError, msg=bad):
+                selfupdate.check_url(bad)
+
+    def test_redirects_are_checked(self):
+        h = selfupdate._CheckedRedirects()
+        req = urllib.request.Request(BASE + EXE_NAME)
+        with self.assertRaises(UpdateError):
+            h.redirect_request(req, None, 302, "Found", {}, "https://evil.example/setup.exe")
+        with self.assertRaises(UpdateError):
+            h.redirect_request(req, None, 302, "Found", {}, "http://release-assets.githubusercontent.com/a")
+        self.assertIsNotNone(h.redirect_request(req, None, 302, "Found", {}, "https://release-assets.githubusercontent.com/a"))
+
+    def test_parse_sums(self):
+        d = hashlib.sha256(b"x").hexdigest()
+        self.assertEqual(selfupdate.parse_sums(f"{d.upper()}  a.exe\r\n{d} *b.zip\nnot a line\n"), {"a.exe": d, "b.zip": d})
+
+
+class DownloadTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+        self.p = selfupdate.plan(release(), current="0.1.1")
+
+    def run_download(self, files, cancel=None, progress=None):
+        folder = self.tmp / "dl"
+        folder.mkdir()
+        with mock.patch.object(selfupdate, "_open", Files(files)):
+            return folder, selfupdate.download(self.p, cancel or threading.Event(), progress, folder=folder)
+
+    def test_good_download(self):
+        seen = []
+        folder, exe = self.run_download({BASE + "SHA256SUMS": sums(), BASE + EXE_NAME: EXE},
+                                        progress=lambda d, t: seen.append((d, t)))
+        self.assertEqual(exe, folder / EXE_NAME)
+        self.assertEqual(exe.read_bytes(), EXE)
+        self.assertEqual(seen[-1], (len(EXE), len(EXE)))
+
+    def test_hash_mismatch_deletes_everything(self):
+        with self.assertRaisesRegex(UpdateError, "對不上"):
+            self.run_download({BASE + "SHA256SUMS": sums("ab" * 32), BASE + EXE_NAME: EXE})
+        self.assertFalse((self.tmp / "dl").exists())
+
+    def test_tampered_installer_is_refused(self):
+        with self.assertRaisesRegex(UpdateError, "對不上"):
+            self.run_download({BASE + "SHA256SUMS": sums(), BASE + EXE_NAME: EXE[:-1] + b"!"})
+        self.assertFalse((self.tmp / "dl").exists())
+
+    def test_sums_without_the_installer_is_refused(self):
+        files = {BASE + "SHA256SUMS": sums(name="NekoRadar-9.0.0-other.exe"), BASE + EXE_NAME: EXE}
+        with self.assertRaisesRegex(UpdateError, "SHA256SUMS 裡沒有"):
+            self.run_download(files)
+        self.assertFalse((self.tmp / "dl").exists())
+
+    def test_short_download_is_refused(self):
+        self.p["installer"]["size"] = len(EXE) + 5
+        with self.assertRaisesRegex(UpdateError, "不完整"):
+            self.run_download({BASE + "SHA256SUMS": sums(), BASE + EXE_NAME: EXE})
+        self.assertFalse((self.tmp / "dl").exists())
+
+    def test_cancel_deletes_the_folder(self):
+        cancel = threading.Event()
+        files = Files({BASE + "SHA256SUMS": sums(), BASE + EXE_NAME: EXE})
+        reads = []
+
+        def after_first_chunk():
+            reads.append(1)
+            if len(reads) == 3:   # SHA256SUMS: 2 reads; the installer's first chunk, then cancel
+                cancel.set()
+        files.on_read = after_first_chunk
+        folder = self.tmp / "dl"
+        folder.mkdir()
+        with mock.patch.object(selfupdate, "_open", files), mock.patch.object(selfupdate, "MAX_INSTALLER", 10 ** 9):
+            with self.assertRaises(Cancelled):
+                selfupdate.download(self.p, cancel, folder=folder)
+        self.assertFalse(folder.exists())
+
+    def test_new_folder_is_fresh_and_marked(self):
+        a, b = selfupdate.new_folder(), selfupdate.new_folder()
+        try:
+            self.assertNotEqual(a, b)
+            self.assertTrue(a.name.startswith(selfupdate.TEMP_PREFIX))
+            self.assertTrue((a / selfupdate.MARKER).is_file())
+            self.assertEqual(Path(tempfile.gettempdir()).resolve(), a.parent.resolve())
+        finally:
+            for d in (a, b):
+                __import__("shutil").rmtree(d, ignore_errors=True)
+
+    def test_cleanup_only_takes_old_marked_folders(self):
+        old = self.tmp / (selfupdate.TEMP_PREFIX + "old")
+        fresh = self.tmp / (selfupdate.TEMP_PREFIX + "fresh")
+        unmarked = self.tmp / (selfupdate.TEMP_PREFIX + "someone-else")
+        other = self.tmp / "other-old"
+        for d in (old, fresh, unmarked, other):
+            d.mkdir()
+            (d / selfupdate.MARKER).write_text("x")
+        (unmarked / selfupdate.MARKER).unlink()
+        past = time.time() - 7200
+        for d in (old, unmarked, other):
+            os.utime(d, (past, past))
+        self.assertEqual(selfupdate.cleanup_leftovers(self.tmp), 1)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()),
+                         sorted([fresh.name, unmarked.name, other.name]))
+
+
+class InstallTest(unittest.TestCase):
+    def test_installer_arguments(self):
+        exe = Path("C:/Temp/NekoRadar-update-x") / EXE_NAME
+        self.assertEqual(selfupdate.install_command(exe),
+                         [str(exe), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/RELAUNCH=1"])
+        popen = mock.Mock()
+        selfupdate.launch(exe, popen=popen)
+        args, kw = popen.call_args
+        self.assertEqual(args[0], selfupdate.install_command(exe))
+        self.assertNotIn("shell", kw)
+        self.assertEqual(kw["cwd"], str(exe.parent))
+
+    def test_installer_iss_supports_those_arguments(self):
+        iss = (Path(__file__).resolve().parents[1] / "installer.iss").read_text(encoding="utf-8-sig")
+        self.assertIn("{param:RELAUNCH|0}", iss)
+        self.assertIn("Check: RelaunchAfterUpdate", iss)
+        self.assertIn("CheckForMutexes('Local\\NekoRadar.SingleInstance')", iss)
+        app = (Path(__file__).resolve().parents[1] / "nekoradar" / "gui" / "app.py").read_text(encoding="utf-8")
+        self.assertIn('"Local\\\\NekoRadar.SingleInstance"', app)   # the same mutex the installer waits for
+
+    def test_only_the_installed_copy_installs(self):
+        where = Path(tempfile.gettempdir()) / "NekoRadarInstalled"
+        exe = str(where / "NekoRadar.exe")
+        self.assertFalse(selfupdate.can_install(exe, frozen=False, where=where))
+        self.assertTrue(selfupdate.can_install(exe, frozen=True, where=where))
+        self.assertFalse(selfupdate.can_install(str(Path(tempfile.gettempdir()) / "zip" / "NekoRadar.exe"),
+                                                frozen=True, where=where))
+        with mock.patch.object(selfupdate, "installed_dir", return_value=None):
+            self.assertFalse(selfupdate.can_install(exe, frozen=True))
+
+
+class JobTest(unittest.TestCase):
+    def job(self, files):
+        started = []
+        job = selfupdate.Job(started.append)
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        patches = [mock.patch.object(selfupdate, "_open", Files(files)),
+                   mock.patch.object(selfupdate.tempfile, "tempdir", str(tmp)),
+                   mock.patch.object(selfupdate, "__version__", "0.1.1")]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return job, started, tmp
+
+    def test_checked_installer_is_started(self):
+        job, started, tmp = self.job({BASE + "SHA256SUMS": sums(), BASE + EXE_NAME: EXE})
+        job.start(release())
+        job.wait(10)
+        self.assertEqual(job.state()["stage"], "installing")
+        self.assertEqual(len(started), 1)
+        self.assertEqual(started[0].read_bytes(), EXE)
+
+    def test_bad_hash_never_starts_anything(self):
+        job, started, tmp = self.job({BASE + "SHA256SUMS": sums("cd" * 32), BASE + EXE_NAME: EXE})
+        job.start(release())
+        job.wait(10)
+        st = job.state()
+        self.assertEqual((st["stage"], started), ("error", []))
+        self.assertIn("對不上", st["error"])
+        self.assertEqual(list(tmp.iterdir()), [])
+
+    def test_refused_before_downloading(self):
+        job, started, tmp = self.job({})
+        with self.assertRaises(UpdateError):
+            job.start(release(tag_name="v0.1.1"))
+        self.assertEqual(job.state()["stage"], "idle")
+        self.assertEqual(list(tmp.iterdir()), [])
+
+    def test_launch_failure_cleans_up(self):
+        files = {BASE + "SHA256SUMS": sums(), BASE + EXE_NAME: EXE}
+        job, _, tmp = self.job(files)
+        job._on_ready = mock.Mock(side_effect=OSError("blocked"))
+        job.start(release())
+        job.wait(10)
+        self.assertEqual(job.state()["stage"], "error")
+        self.assertEqual(list(tmp.iterdir()), [])
+
+
+class ApiTest(unittest.TestCase):
+    def test_not_installed_copy_gets_a_plain_answer(self):
+        from nekoradar.gui.api import Api
+        api = Api(mock.Mock())
+        with mock.patch.object(selfupdate, "can_install", return_value=False):
+            self.assertIn("前往下載", api.start_update()["error"])
+
+    def test_api_refuses_an_older_release(self):
+        from nekoradar import updates
+        from nekoradar.gui.api import Api
+        api = Api(mock.Mock())
+        with mock.patch.object(selfupdate, "can_install", return_value=True), \
+                mock.patch.object(updates, "check", return_value={}), \
+                mock.patch.object(updates, "latest_release", return_value=release(tag_name="v0.0.1")):
+            self.assertIn("沒有比目前", api.start_update()["error"])
+        self.assertEqual(api.update_status()["stage"], "idle")
+
+
+if __name__ == "__main__":
+    unittest.main()

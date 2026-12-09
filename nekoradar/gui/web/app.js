@@ -1233,14 +1233,18 @@ VIEWS.activity = () => {
   (async () => {
     let evs;
     try { evs = await call("events", 300); } catch { box.replaceChildren(h("div", { class: "muted" }, "讀不到紀錄")); return; }
-    box.replaceChildren(...(evs.length ? evs.map((e) => h("div", { class: `ev ${e.level === "error" ? "error" : ""}` },
+    // A claim line already names the game: its item is just the way to the store page.
+    const items = (e) => e.kind === "claim" ? e.data.filter((d) => d.url).map((d) =>
+      h("button", { type: "button", class: "linkish", onclick: () => call("open_url", d.url).catch(() => {}) }, "打開商店頁面"))
+      : e.data.map(item);
+    box.replaceChildren(...(evs.length ? evs.map((e) => h("div", { class: `ev ${["error", "warn"].includes(e.level) ? e.level : ""}` },
       h("div", { class: "when", title: new Date(e.ts * 1000).toLocaleString() }, fmtTime(e.ts)),
       h("div", {}, h("div", { class: "msg", title: e.data?.detail ? `技術資訊：${e.data.detail}` : null }, e.message),
-        Array.isArray(e.data) && e.data.length ? h("div", { class: "items" }, e.data.map(item)) : null)))
+        Array.isArray(e.data) && e.data.length ? h("div", { class: "items" }, items(e)) : null)))
       : [h("div", { class: "empty" }, h("b", {}, "還沒有紀錄"), "按右上角的「立即檢查」試試看。")]));
   })();
   return h("div", {},
-    intro("每次檢查、送出的通知和錯誤都記在這裡，保留 60 天。點遊戲名稱可以打開商店頁面。", null),
+    intro("每次檢查、送出的通知、自動和手動領取的結果，以及錯誤都記在這裡，保留 60 天。點遊戲名稱可以打開商店頁面。", null),
     box);
 };
 

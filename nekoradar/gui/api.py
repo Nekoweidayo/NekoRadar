@@ -19,10 +19,10 @@ from typing import Any
 
 from .. import AUTHOR, HOMEPAGE, __version__, autostart, local_steam, qr, registry, tomlw
 from ..config import DEFAULT_SETTINGS, ConfigError, builtin_about, builtin_sources, load
-from ..engine import App
+from ..engine import App, friendly_error
 from ..models import Deal
 from ..rules import OPS, Rule, RuleError, sort_values
-from ..steam_account import SteamError
+from ..steam_account import NeedsBaseGame, SteamError
 
 log = logging.getLogger("nekoradar.gui")
 
@@ -268,10 +268,17 @@ class Api:
             raise ValueError("找不到這款遊戲，請重新檢查特價")
         try:
             app.claim_one(deal)
-        except SteamError as e:
-            app.store.log_event("error", "claim", f"領取「{deal.title}」失敗：{e}")
+        except NeedsBaseGame as e:
+            app.log_claim(deal, "skipped", str(e), manual=True)
             raise
-        app.store.log_event("info", "claim", f"領取「{deal.title}」成功，已加入 Steam 收藏庫")
+        except SteamError as e:
+            app.log_claim(deal, "failed", str(e), manual=True)
+            raise
+        except Exception as e:
+            log.warning("claim %s: %s", key, e)
+            app.log_claim(deal, "failed", friendly_error(e), manual=True)
+            raise ValueError(friendly_error(e)) from None
+        app.log_claim(deal, "claimed", manual=True)
         return {"ok": True}
 
     @safe

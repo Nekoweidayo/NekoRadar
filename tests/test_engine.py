@@ -167,6 +167,84 @@ class AutoClaimTest(EngineTest):
         self.assertEqual(app.values(have)["owned"], True)
         self.assertEqual(app.values(new)["owned"], False)
 
+    # ---- the 紀錄 page: one line per giveaway, saying what happened
+    def claim_events(self, app):
+        return [(e["level"], e["message"], e["data"][0]["result"], e["data"][0]["how"])
+                for e in reversed(app.store.events()) if e["kind"] == "claim"]
+
+    def assert_no_account(self, app):
+        text = json.dumps(app.store.events(), ensure_ascii=False)
+        for secret in ("neko_account", "76561190000000001", "refresh", "token"):
+            self.assertNotIn(secret, text)
+
+    def claim_app(self):
+        app = self.make(CONFIG.replace('quiet_hours = ""', "auto_claim_steam = true"))
+        app.steam = FakeAccount()
+        app.steam.account_name, app.steam.steamid = "neko_account", "76561190000000001"
+        return app
+
+    def free(self, id, title, **extra):
+        return Deal(store="steam", id=id, title=title, price_final=0, price_original=100, discount_pct=100,
+                    free_to_keep=True, url=f"https://store.steampowered.com/app/{id}/",
+                    extra={"steam_appid": int(id), "steam_packageid": int(id) + 100, **extra})
+
+    def test_claim_log_success_and_owned(self):
+        from nekoradar.engine import ScanReport
+        app = self.claim_app()
+        app.claimable = lambda: [self.free("2", "Free A"), self.free("1", "Owned")]
+        app.auto_claim(ScanReport(), held=False, now=1000)
+        self.assertEqual(self.claim_events(app), [
+            ("info", "自動領取《Free A》（Steam）：成功，已加入 Steam 收藏庫", "claimed", "自動"),
+            ("info", "自動領取《Owned》（Steam）：已經擁有，不用領取", "owned", "自動")])
+        app.steam.owned = lambda refresh=False: {"apps": {1, 2}, "packages": set()}
+        app.auto_claim(ScanReport(), held=False, now=2000)
+        self.assertEqual(len(self.claim_events(app)), 2)              # owned now, but said once
+        self.assert_no_account(app)
+
+    def test_claim_log_failure(self):
+        from nekoradar.engine import ScanReport
+        from nekoradar.steam_account import SteamError
+        app = self.claim_app()
+        app.steam.claim = lambda packageid, appid=None: (_ for _ in ()).throw(SteamError("Steam 暫時限制領取次數，過一陣子再試"))
+        app.claimable = lambda: [self.free("2", "Free A")]
+        app.auto_claim(ScanReport(), held=False, now=1000)
+        self.assertEqual(self.claim_events(app), [
+            ("error", "自動領取《Free A》（Steam）：失敗。Steam 暫時限制領取次數，過一陣子再試", "failed", "自動")])
+        self.assert_no_account(app)
+
+    def test_claim_log_skipped_for_the_base_game(self):
+        from nekoradar.engine import ScanReport
+        app = self.claim_app()
+        app.http = self._base_http(True)
+        app.claimable = lambda: [self._dlc()]
+        for t in (1000, 2000):
+            app.auto_claim(ScanReport(), held=False, now=t)
+        [(level, message, result, how)] = self.claim_events(app)     # once, not every scan
+        self.assertEqual((level, result, how), ("warn", "skipped", "自動"))
+        self.assertTrue(message.startswith("自動領取《Pack》（Steam）：略過。"), message)
+        self.assertIn("《Base Game》", message)
+        self.assert_no_account(app)
+
+    def test_manual_claims_say_manual(self):
+        from unittest import mock
+        from nekoradar.gui.api import Api
+        from nekoradar.steam_account import SteamError
+        app = self.claim_app()
+        deal = self.free("2", "Free A")
+        app.store.active_deals = lambda *a, **k: [deal, self._dlc()]
+        api = Api(mock.Mock(require_app=lambda: app))
+        self.assertEqual(api.steam_claim("steam:2"), {"ok": True})
+        app.http = self._base_http(False)
+        self.assertIn("error", api.steam_claim("steam:3"))
+        app.steam.claim = lambda packageid, appid=None: (_ for _ in ()).throw(SteamError("Steam 拒絕存取"))
+        self.assertEqual(api.steam_claim("steam:2"), {"error": "Steam 拒絕存取"})
+        events = self.claim_events(app)
+        self.assertEqual([(lv, r, how) for lv, _, r, how in events],
+                         [("info", "claimed", "手動"), ("warn", "skipped", "手動"), ("error", "failed", "手動")])
+        self.assertEqual(events[0][1], "手動領取《Free A》（Steam）：成功，已加入 Steam 收藏庫")
+        self.assertEqual(events[2][1], "手動領取《Free A》（Steam）：失敗。Steam 拒絕存取")
+        self.assert_no_account(app)
+
     def test_dlc_needs_the_base_game(self):
         app = self.make()
         app.steam = FakeAccount()

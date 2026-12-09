@@ -238,6 +238,20 @@ class App:
         self._owned = (0.0, None)
         return ok
 
+    CLAIM_RESULTS = {"claimed": ("info", "成功，已加入 Steam 收藏庫"), "owned": ("info", "已經擁有，不用領取"),
+                     "skipped": ("warn", "略過。"), "failed": ("error", "失敗。")}
+
+    def log_claim(self, deal: Deal, result: str, reason: str = "", manual: bool = False) -> None:
+        """One line on the 紀錄 page per claim: 「自動領取《名稱》（Steam）：成功，已加入 Steam 收藏庫」.
+        result: claimed / owned / skipped / failed; reason says why for the last two, in plain words.
+        Names only the game and the store, never the Steam account."""
+        level, said = self.CLAIM_RESULTS[result]
+        store = {"steam": "Steam", "epic": "Epic"}.get(deal.store, deal.store)
+        how = "手動" if manual else "自動"
+        text = f"{how}領取《{deal.title}》（{store}）：{said}{reason if result in ('skipped', 'failed') else ''}"
+        self.store.log_event(level, "claim", text, [{"key": deal.key, "title": deal.title, "url": deal.url,
+                                                    "store": deal.store, "result": result, "how": how}])
+
     def _auto_claim(self) -> bool:
         return bool(self.config.settings.get("auto_claim_steam")) and self.steam.logged_in
 
@@ -269,10 +283,13 @@ class App:
         got, failed = [], []
         for d in todo:
             appid = d.extra.get("steam_appid")
-            if (appid and int(appid) in own["apps"]) or int(d.extra["steam_packageid"]) in own["packages"]:
-                continue
             now = time.time() if now is None else now
             mark = self.store.get(f"claim:{d.key}") or {}
+            if (appid and int(appid) in own["apps"]) or int(d.extra["steam_packageid"]) in own["packages"]:
+                if not mark.get("done") or mark.get("ends_at") != d.ends_at:  # say so once per giveaway
+                    self.store.put(f"claim:{d.key}", {"done": True, "owned": True, "ts": now, "ends_at": d.ends_at})
+                    self.log_claim(d, "owned")
+                continue
             if mark.get("ends_at") != d.ends_at or now - mark.get("ts", 0) > 12 * 3600:
                 if mark.get("ends_at") != d.ends_at:
                     mark = {}
@@ -306,7 +323,7 @@ class App:
                 # Say so once, then wait quietly. If Steam couldn't be asked the first time,
                 # the real answer (free or paid) follows as soon as Steam answers.
                 if not wait or (told == "unknown" and answer != "unknown") or (legacy and answer == "free"):
-                    self.store.log_event("error", "claim", f"自動領取「{d.title}」：{e}")
+                    self.log_claim(d, "skipped", str(e))
                     failed.append({**self.values(d), "rule": "自動領取失敗", "claim_error": str(e)})
                 continue
             except SteamError as e:
@@ -316,21 +333,19 @@ class App:
                 ok, err = False, friendly_error(e)
             if ok:
                 got.append(d)
+                self.log_claim(d, "claimed")
                 self.store.put(f"claim:{d.key}", {"done": True, "tries": mark.get("tries", 0) + 1,
                                                   "ts": now, "ends_at": d.ends_at})
             else:
                 self.store.put(f"claim:{d.key}", {"done": False, "tries": mark.get("tries", 0) + 1,
                                                   "ts": mark.get("ts") or now, "ends_at": d.ends_at})
                 report.errors[f"claim:{d.title}"] = err
-                self.store.log_event("error", "claim", f"自動領取「{d.title}」失敗：{err}")
+                self.log_claim(d, "failed", err or "Steam 沒有說明原因")
                 if not mark.get("tries"):  # tell the user once per giveaway, not on every retry
                     failed.append({**self.values(d), "rule": "自動領取失敗", "claim_error": err})
         if got:
             items = [{**self.values(d), "rule": "自動領取"} for d in got]
             report.claimed = [d.title for d in got]
-            self.store.log_event("info", "claim", f"已自動領取 {len(got)} 款到 Steam 收藏庫",
-                                 [{"key": v["key"], "title": v["title"], "url": v["url"],
-                                   "discount_pct": v["discount_pct"], "price_text": v["price_text"]} for v in items])
             self._announce("自動領取", items, "已加入你的 Steam 收藏庫", held)
         if failed:
             self._announce("自動領取失敗", failed, "{title}：沒有領到。{claim_error}", held)

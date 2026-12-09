@@ -56,6 +56,8 @@ Name: "{autodesktop}\NekoRadar"; Filename: "{app}\NekoRadar.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\NekoRadar.exe"; Description: "啟動 NekoRadar"; Flags: nowait postinstall skipifsilent
+; 下載並安裝 (nekoradar/selfupdate.py) runs this setup with /SILENT /RELAUNCH=1: open NekoRadar again afterwards
+Filename: "{app}\NekoRadar.exe"; Flags: nowait; Check: RelaunchAfterUpdate
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im NekoRadar.exe"; Flags: runhidden; RunOnceId: "StopApp"
@@ -68,8 +70,29 @@ begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im NekoRadar.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+function RelaunchAfterUpdate(): Boolean;
+begin
+  Result := WizardSilent() and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
+
+procedure WaitForApp();
+var
+  I: Integer;
+begin
+  { 下載並安裝: NekoRadar started this setup and is closing itself; give it up to 20 seconds
+    to save and let go of its single-instance mutex (nekoradar/gui/app.py) before taskkill }
+  for I := 1 to 40 do
+  begin
+    if not CheckForMutexes('Local\NekoRadar.SingleInstance') then
+      Exit;
+    Sleep(500);
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  if RelaunchAfterUpdate() then
+    WaitForApp();
   StopApp();  { NekoRadar keeps running in the tray: close it before replacing its files }
   Result := '';
 end;

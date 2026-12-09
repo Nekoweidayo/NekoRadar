@@ -378,8 +378,7 @@ async function openDeal(d) {
         } }, "不再顯示這款")),
       kvGrid([
         ["商店", `${STORE[d.store] || d.store} · ${KIND[d.kind] || d.kind}`],
-        d.included_count ? ["內容", `${d.included_count} 款` + (d.owned_count != null ? `，你已經有 ${d.owned_count} 款` : "")
-          + (d.owned_count && d.kind === "bundle" ? "。Steam 結帳時會扣掉你已經有的，實際價格可能更低" : "")] : null,
+        d.included_count ? ["內容", `${d.included_count} 款` + (d.owned_count != null ? `，你已經有 ${d.owned_count} 款` : "")] : null,
         d.extra?.bundle_discount_pct ? ["組合包折扣", `另外再折 ${d.extra.bundle_discount_pct}%（已算進價格）`] : null,
         d.upcoming ? ["開始", `${d.starts_text}（${later(d.starts_at)}）`] : null,
         d.ends_at ? ["結束", `${d.ends_text}（${left(d.ends_at)}）`] : null,
@@ -392,6 +391,9 @@ async function openDeal(d) {
         d.notified_rules.length ? ["已通知過", d.notified_rules.join("、")] : null,
         d.first_seen ? ["第一次看到", fmtTime(d.first_seen)] : null,
       ]),
+      // Only a real bundle (not a package) is priced down by what the account already owns.
+      d.owned_count && d.extra?.steam_bundleid ? h("div", { class: "help", style: { marginTop: "8px" } },
+        "Steam 結帳時會扣掉你已經有的，實際價格可能更低。") : null,
       d.tags.length ? h("div", { class: "tags" }, d.tags.map((t) => h("span", {}, t))) : null,
       h("h3", { class: "sub" }, "價格變化"),
       chart));

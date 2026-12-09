@@ -100,10 +100,13 @@ end;
 { 下載並安裝: if this silent update stops before the files are in place (cancelled, blocked, failed),
   NekoRadar has already closed itself, so open the old version again and let it say so. }
 var
+  InstallStarted: Boolean;  { from ssInstall on, [InstallDelete] has removed the old _internal folder }
   InstallDone: Boolean;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssInstall then
+    InstallStarted := True;
   if (CurStep = ssPostInstall) or (CurStep = ssDone) then
     InstallDone := True;
 end;
@@ -122,7 +125,7 @@ begin
       'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F3C2A51-8E4D-4B7A-9C1E-5D2B7A9F4E30}_is1', 'InstallLocation', Dir) then
     Exit;
   Dir := AddBackslash(Dir);
-  if FileExists(Dir + 'NekoRadar.exe') then
+  if FileExists(Dir + 'NekoRadar.exe') and DirExists(Dir + '_internal') then
     Result := Dir + 'NekoRadar.exe';
 end;
 
@@ -132,6 +135,10 @@ var
   Code: Integer;
 begin
   if InstallDone or not RelaunchAfterUpdate() then
+    Exit;
+  { stopped halfway through copying: the old files are partly gone, opening them would only show a
+    Python error. Leave it closed; running the installer again (or 前往下載) repairs it. }
+  if InstallStarted then
     Exit;
   Exe := InstalledExe();
   if Exe <> '' then

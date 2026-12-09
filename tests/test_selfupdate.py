@@ -423,12 +423,17 @@ class InstallTest(unittest.TestCase):
         self.assertIn("Sleep(500)", wait)
         step = self.pascal("CurStepChanged")
         self.assertIn("InstallDone := True", step)
+        self.assertRegex(step, r"if CurStep = ssInstall then\s+InstallStarted := True;")
         deinit = self.pascal("DeinitializeSetup")
         self.assertIn("if InstallDone or not RelaunchAfterUpdate() then", deinit)
+        # copying had begun ([InstallDelete] already removed _internal): never open the half-gone old version
+        self.assertRegex(deinit, r"if InstallStarted then\s+Exit;")
+        self.assertLess(deinit.index("if InstallStarted then"), deinit.index("Exec(Exe"))
         self.assertIn("Exec(Exe, '--update-failed'", deinit)
         exe = self.pascal("InstalledExe")
         self.assertIn("ExpandConstant('{app}')", exe)
         self.assertIn("'InstallLocation'", exe)
+        self.assertIn("DirExists(Dir + '_internal')", exe)
 
     def test_installer_iss_opens_the_old_version_when_it_stops_early(self):
         iss = (Path(__file__).resolve().parents[1] / "installer.iss").read_text(encoding="utf-8-sig")

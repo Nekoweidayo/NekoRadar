@@ -121,9 +121,19 @@ class SteamAccountTest(unittest.TestCase):
         r = Response(403, {}, b"<html><body><h2>Error</h2><p>You must own the base game.</p></body></html>")
         msg = self.acc._refusal(r, None)
         self.assertIn("HTTP 403", msg)
-        self.assertIn("You must own the base game.", msg)
+        self.assertNotIn("You must own", msg)                          # words from the code, not Steam's page
         self.assertIn("429", self.acc._refusal(Response(429, {}, b""), None))
         self.assertIn("需要主程式的 DLC", self.acc._refusal(Response(200, {}, b"[]"), []))
+
+    def test_refusal_never_repeats_steams_page(self):
+        """A signed-in Steam page shows the account's nickname: it must not reach the 紀錄 page."""
+        page = ("<html><head><title>Steam</title></head><body><span class='persona'>喵喵大王NekoNick</span>"
+                "<p>An error was encountered while processing your request.</p></body></html>").encode("utf-8")
+        for status in (200, 302, 403, 429, 500, 400):
+            msg = self.acc._refusal(Response(status, {}, page), None)
+            self.assertNotIn("NekoNick", msg, status)
+            self.assertNotIn("喵喵大王", msg, status)
+            self.assertNotIn("error was encountered", msg, status)
 
     def test_gzipped_refusal_is_readable(self):
         import gzip

@@ -16,8 +16,6 @@ from __future__ import annotations
 
 import base64
 import gzip
-import html
-import re
 import json
 import logging
 import secrets
@@ -488,13 +486,12 @@ class SteamAccount:
 
     @staticmethod
     def _refusal(r: Response, body: Any) -> str:
-        """Why Steam turned a free license down, in words, with what Steam itself said."""
+        """Why Steam turned a free license down, in words: from Steam's result code or the HTTP status.
+        Never Steam's page itself: a signed-in page can carry the account's nickname, and this goes
+        into the 紀錄 page and notifications."""
         if isinstance(body, dict) and "purchaseresultdetail" in body:
             code = int(body.get("purchaseresultdetail") or 0)
             return PURCHASE_RESULT.get(code) or f"Steam 拒絕了這次領取（錯誤代碼 {code}）"
-        text = re.sub(r"<(script|style)\b.*?</\1>", " ", r.body.decode("utf-8", "replace"), flags=re.S | re.I)
-        text = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text))).strip()
-        said = f"Steam 的回應：{text[:160]}" if text and not isinstance(body, list) else ""
         if r.status == 429:
             why = "Steam 暫時限制領取次數（HTTP 429），過一陣子再試"
         elif r.status in (401, 403) or r.status == 302:
@@ -506,7 +503,7 @@ class SteamAccount:
                    "這個地區不能領、活動已經結束，或帳號受限（例如還沒消費過的受限帳號）")
         else:
             why = f"Steam 拒絕了這次領取（HTTP {r.status}）"
-        return f"{why}。{said}" if said else why
+        return why
 
     def claim(self, packageid: int, appid: int | None = None) -> bool:
         """Add a free license. True = it is in the library now."""

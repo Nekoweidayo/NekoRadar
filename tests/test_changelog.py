@@ -175,5 +175,36 @@ class FirstWindowTest(unittest.TestCase):
             self.assertEqual(self.start(ui, wn=wn), ("none", ui))
 
 
+class NotesStayTextTest(unittest.TestCase):
+    """Release notes come from GitHub; the window must draw them as text, never as HTML."""
+    HTML_SINKS = ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "DOMParser")
+
+    def test_no_html_sinks_in_the_notes_windows(self):
+        for name in ("h", "notesEl", "showWhatsNew", "showUpdate"):
+            body = jsrun.function(name)
+            for sink in self.HTML_SINKS:
+                self.assertNotIn(sink, body, name)
+
+    @unittest.skipUnless(jsrun.NODE, "Node.js is not installed")
+    def test_markup_in_notes_ends_up_as_text_nodes(self):
+        fake_dom = """
+class Node { constructor(tag) { this.tag = tag; this.kids = []; this.attrs = {}; }
+  append(...k) { this.kids.push(...k); } setAttribute(k, v) { this.attrs[k] = v; }
+  addEventListener() {}
+  set innerHTML(v) { throw new Error("innerHTML used"); } }
+class Text extends Node { constructor(t) { super("#text"); this.text = t; } }
+const document = { createElement: (t) => new Node(t), createTextNode: (t) => new Text(t) };
+const dump = (n) => n.tag === "#text" ? n.text : { tag: n.tag, kids: n.kids.map(dump) };
+const notes = (blocks) => dump(notesEl(blocks));
+"""
+        evil = "<img src=x onerror=alert(1)>"
+        blocks = [{"type": "heading", "text": evil}, {"type": "list", "items": [evil]}, {"type": "para", "text": evil}]
+        tree = jsrun.call([fake_dom, jsrun.function("h"), jsrun.function("notesEl")], "notes", [[blocks]])[0]
+        self.assertEqual(tree, {"tag": "div", "kids": [
+            {"tag": "h4", "kids": [evil]},
+            {"tag": "ul", "kids": [{"tag": "li", "kids": [evil]}]},
+            {"tag": "p", "kids": [evil]}]})
+
+
 if __name__ == "__main__":
     unittest.main()

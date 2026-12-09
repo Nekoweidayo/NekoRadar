@@ -527,7 +527,7 @@ function openModal(title, body, buttons, opts = {}) {
   };
   state.close = close;
   dialog = state;
-  m.className = opts.wide ? "wide" : "";
+  m.className = [opts.wide ? "wide" : "", opts.cls || ""].join(" ").trim();  // cls: "notes" = the update windows
   m.replaceChildren(
     h("div", { class: "modal-head" }, h("span", { id: "modal-title" }, title),
       h("button", { class: "x", title: "關閉（Esc）", "aria-label": "關閉", onclick: tryClose }, icon("x"))),
@@ -1842,7 +1842,7 @@ async function showWhatsNew(wn = null, auto = false) {
   const close = openModal(`NekoRadar ${wn.version} 更新內容`, [
     auto ? h("div", { class: "help" }, whatsNewIntro(wn.version)) : null,
     wn.blocks?.length ? notesEl(wn.blocks, true) : h("div", { class: "help" }, "這個版本沒有更新說明。")],
-    [h("button", { class: "btn primary", onclick: () => close() }, "知道了")], { wide: true });
+    [h("button", { class: "btn primary", onclick: () => close() }, "知道了")], { cls: "notes" });
 }
 
 function showUpdate() {
@@ -1853,7 +1853,7 @@ function showUpdate() {
   ], [
     h("button", { class: "btn", onclick: () => close() }, "之後再說"),
     h("button", { class: "btn primary", onclick: () => { call("open_url", u.url); close(); } }, "前往下載"),
-  ]);
+  ], { cls: "notes" });
 }
 
 // What the first window after starting shows: the 快速上手 guide on a fresh install (and this version

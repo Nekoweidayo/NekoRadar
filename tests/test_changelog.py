@@ -1,3 +1,4 @@
+import re
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -229,6 +230,41 @@ function run(first, wn) {
         ui = {"seen_intro": True, "seen_changelog": "0.1.0"}
         for wn in ({"error": "讀不到 README"}, False):                    # an error answer, or the call threw
             self.assertEqual(self.start(ui, wn=wn), ("none", ui))
+
+
+class NotesWindowLayoutTest(unittest.TestCase):
+    """The 有新版 and 更新內容 windows grow with the app window and keep the notes readable.
+
+    0.1.0's 有新版 window was 500px wide with a 260px box: the 0.1.1 notes were four screens of
+    scrolling squeezed into it."""
+    CSS = (jsrun.APP_JS.parent / "style.css").read_text(encoding="utf-8")
+
+    def rule(self, selector: str) -> str:
+        m = re.search(r"^" + re.escape(selector) + r" \{([^}]*)\}", self.CSS, re.M)
+        self.assertIsNotNone(m, selector)
+        return m.group(1)
+
+    def test_both_windows_use_the_notes_size(self):
+        for name in ("showUpdate", "showWhatsNew"):
+            self.assertIn('{ cls: "notes" }', jsrun.function(name), name)
+        self.assertIn('opts.cls', jsrun.function("openModal"))
+
+    def test_size_follows_the_app_window(self):
+        r = self.rule("#modal.notes")
+        self.assertRegex(r, r"width: min\((7[0-9]{2}|[89][0-9]{2})px, 9[0-9]vw\)")  # 700px+ wide, or most of a narrow window
+        self.assertRegex(r, r"max-height: min\(8[0-9]vh")
+
+    def test_notes_box_scrolls_and_fills_instead_of_a_fixed_height(self):
+        box = self.rule(".release-notes")
+        self.assertIn("overflow: auto", box)
+        self.assertNotIn("max-height", box)
+        self.assertIn("flex: 1 1 auto", self.rule("#modal.notes .release-notes:not(.plain)"))
+
+    def test_readable_spacing(self):
+        box = self.rule(".release-notes")
+        self.assertGreaterEqual(float(re.search(r"line-height: ([\d.]+)", box).group(1)), 1.7)
+        self.assertGreaterEqual(int(re.search(r"font-size: (\d+)px", box).group(1)), 14)
+        self.assertGreaterEqual(int(re.search(r"margin: 0 0 (\d+)px", self.rule(".release-notes li")).group(1)), 8)
 
 
 class NotesStayTextTest(unittest.TestCase):

@@ -44,7 +44,7 @@ BUILTIN_SOURCES: dict[str, dict[str, Any]] = {
     "Steam 指定遊戲": {"type": "steam_terms",
                     "about": "「名稱包含」規則裡寫的遊戲，直接到 Steam 搜尋，排名再後面也找得到"},
     "Steam 願望清單": {"type": "steam_wishlist", "steamid": "auto",
-                    "about": "你願望清單裡正在特價的遊戲（需登入 Steam）"},
+                    "about": "你願望清單裡正在特價的遊戲（需登入 Steam，或這台電腦的 Steam 用戶端登入過）"},
 }
 LANG = {"tw": ("tchinese", "zh-Hant"), "hk": ("tchinese", "zh-Hant"), "cn": ("schinese", "zh-CN"),
         "jp": ("japanese", "ja"), "kr": ("koreana", "ko")}

@@ -146,5 +146,45 @@ class Detect(unittest.TestCase):
                 local_steam._read_file(Path("c:/steam/config") / name)
 
 
+class WishlistAuto(unittest.TestCase):
+    def source(self, store_values, steamid="auto"):
+        from nekoradar.sources.steam import SteamWishlist
+        http = helpers.FakeHttp({"https://api.steampowered.com/IWishlistService/GetWishlist/v1/":
+                                 {"response": {"items": [{"appid": 10}, {"appid": 20}]}}})
+        store = mock.Mock()
+        store.get.side_effect = lambda k, d=None: store_values.get(k, d)
+        src = SteamWishlist.__new__(SteamWishlist)
+        src.cfg = {"steamid": steamid}
+        src.ctx = mock.Mock(store=store, http=http)
+        src.log = mock.Mock()
+        return src, http
+
+    def test_uses_local_account_when_not_signed_in(self):
+        src, http = self.source({})
+        with mock.patch.object(local_steam, "detect", return_value={"steamid": B, "account_name": "x"}):
+            self.assertEqual(src.app_ids(), [10, 20])
+        self.assertEqual(http.gets[0][1], {"steamid": B})
+
+    def test_signed_in_account_wins(self):
+        src, http = self.source({"steam:account": {"steamid": A}})
+        with mock.patch.object(local_steam, "detect", return_value={"steamid": B, "account_name": "x"}) as d:
+            src.app_ids()
+        self.assertEqual(http.gets[0][1], {"steamid": A})
+        d.assert_not_called()
+
+    def test_nothing_found_is_not_an_error(self):
+        src, http = self.source({})
+        with mock.patch.object(local_steam, "detect", return_value=None):
+            self.assertEqual(src.app_ids(), [])
+        self.assertEqual(http.gets, [])
+
+    def test_explicit_steamid_ignores_local(self):
+        src, http = self.source({}, steamid=A)
+        with mock.patch.object(local_steam, "detect") as d:
+            src.app_ids()
+        self.assertEqual(http.gets[0][1], {"steamid": A})
+        d.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

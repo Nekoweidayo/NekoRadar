@@ -193,8 +193,10 @@ appids = [620]
     def test_wishlist_without_sign_in(self):
         from nekoradar.sources import Context
         from nekoradar.sources.steam import SteamWishlist
+        from unittest import mock
         w = SteamWishlist("w", {"steamid": "auto"}, Context(None, Store(":memory:"), {}))
-        self.assertEqual(w.app_ids(), [])
+        with mock.patch("nekoradar.local_steam.detect", return_value=None):  # nor a local Steam account
+            self.assertEqual(w.app_ids(), [])
 
     def _load(self, text):
         import tempfile

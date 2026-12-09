@@ -1163,11 +1163,12 @@ VIEWS.sources = () => {
         h("div", { class: "name" }, s.name, s.builtin ? null : h("span", { class: "tagline", style: { marginLeft: "8px" } }, "設定檔")),
         switchEl(on, (v) => toggle(s, v), `開啟／關閉「${s.name}」`)),
       h("div", { class: "desc" }, s.about || typeLabel("sources", s.type),
-        on && !noTerms && s.terms?.length ? h("div", { class: "terms" }, `搜尋：${s.terms.join("、")}`) : null,
-        on && wish ? h("div", { class: "terms" }, wish.via === "local"
-          ? `用這台電腦 Steam 用戶端的帳號${wish.name ? `「${wish.name}」` : ""}的公開願望清單`
-          : wish.via === "signed_in" ? `用登入的 Steam 帳號${wish.name ? `「${wish.name}」` : ""}的願望清單`
-          : "用設定檔裡指定的 SteamID 的願望清單") : null),
+        on && !noTerms && s.terms?.length ? h("div", { class: "terms" }, `搜尋：${s.terms.join("、")}`) : null),
+      // Outside the 2-line description, so the account is never cut off.
+      on && wish ? h("div", { class: "who" }, wish.via === "local"
+        ? `讀這台電腦 Steam 用戶端帳號${wish.name ? `「${wish.name}」` : ""}的公開願望清單`
+        : wish.via === "signed_in" ? `讀登入的 Steam 帳號${wish.name ? `「${wish.name}」` : ""}的願望清單`
+        : "讀設定檔裡指定的 SteamID 的願望清單") : null,
       h("div", { class: "foot" },
         h("span", { class: `dot ${dot}` }), h("span", {}, status),
         on && !needLogin && s.last_run ? h("span", { class: "chipline" }, `${s.count} 款`) : null,

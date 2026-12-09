@@ -316,7 +316,10 @@ def startup(update_failed: bool = False, temp: Path | None = None, now: float | 
 class Job:
     """One 下載並安裝 at a time. state(): {"stage", "done", "total", "error", "version"}.
 
-    stages: idle → downloading → installing (installer started, NekoRadar closes) | error | cancelled."""
+    stages: idle → preparing (the window asked; the release is being read again) → downloading →
+    installing (installer started, NekoRadar closes) | error | cancelled. A cancel that comes while
+    preparing wins: start() then never downloads."""
+    BUSY = ("preparing", "downloading", "installing")
 
     def __init__(self, on_ready: Callable[[Path, str], None]):
         self._on_ready = on_ready     # (installer, version): start the installer and close NekoRadar
@@ -333,13 +336,36 @@ class Job:
         with self._lock:
             self._state.update(kw)
 
-    def start(self, release: dict[str, Any]) -> dict[str, Any]:
+    def prepare(self) -> dict[str, Any] | None:
+        """Take the job before the slow release check. The current state when one already runs, else None."""
         with self._lock:
-            if self._state["stage"] in ("downloading", "installing"):
+            if self._state["stage"] in self.BUSY:
                 return dict(self._state)
-        p = plan(release)  # UpdateError goes back to the window before anything is downloaded
-        self._cancel = threading.Event()
+            self._cancel = threading.Event()
+            self._state = {"stage": "preparing", "done": 0, "total": 0, "error": "", "version": ""}
+            return None
+
+    def abandon(self) -> None:
+        """The release check failed: back to idle (unless a cancel already said so)."""
         with self._lock:
+            if self._state["stage"] == "preparing":
+                self._state = {"stage": "idle"}
+
+    def start(self, release: dict[str, Any], prepared: bool = False) -> dict[str, Any]:
+        """Check the release and start downloading, all under one lock. prepared: prepare() came first."""
+        with self._lock:
+            stage = self._state["stage"]
+            if stage in self.BUSY and not (prepared and stage == "preparing"):
+                return dict(self._state)
+            if prepared and stage == "cancelled":
+                return dict(self._state)          # closed while the release was being read
+            if not prepared:
+                self._cancel = threading.Event()
+            try:
+                p = plan(release)  # UpdateError goes back to the window before anything is downloaded
+            except UpdateError:
+                self._state = {"stage": "idle"}
+                raise
             self._state = {"stage": "downloading", "done": 0, "total": p["installer"]["size"], "error": "",
                            "version": p["version"]}
             self._thread = threading.Thread(target=self._run, args=(p, self._cancel), name="self-update", daemon=True)
@@ -347,8 +373,11 @@ class Job:
             return dict(self._state)
 
     def cancel(self) -> dict[str, Any]:
-        self._cancel.set()
-        return self.state()
+        with self._lock:
+            self._cancel.set()
+            if self._state["stage"] == "preparing":
+                self._state = {"stage": "cancelled", "done": 0, "total": 0, "error": "", "version": ""}
+            return dict(self._state)
 
     def wait(self, timeout: float | None = None) -> None:
         if self._thread:
@@ -357,6 +386,9 @@ class Job:
     def _run(self, p: dict[str, Any], cancel: threading.Event) -> None:
         try:
             exe = download(p, cancel, lambda done, total: self._set(done=done, total=total))
+            if cancel.is_set():   # cancelled right as the last bytes came in: nothing starts
+                shutil.rmtree(exe.parent, ignore_errors=True)
+                raise Cancelled()
             self._set(stage="installing")
             try:
                 self._on_ready(exe, p["version"])

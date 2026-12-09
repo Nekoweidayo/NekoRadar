@@ -493,6 +493,40 @@ class JobTest(unittest.TestCase):
         self.assertEqual(job.state()["stage"], "idle")
         self.assertEqual(list(tmp.iterdir()), [])
 
+    def test_cancel_while_preparing_wins(self):
+        job, started, tmp = self.job({BASE + "SHA256SUMS": sums(), BASE + EXE_NAME: EXE})
+        self.assertIsNone(job.prepare())
+        self.assertEqual(job.prepare()["stage"], "preparing")      # a second window click: already taken
+        self.assertEqual(job.cancel()["stage"], "cancelled")
+        with mock.patch.object(selfupdate, "download") as dl:
+            self.assertEqual(job.start(release(), prepared=True)["stage"], "cancelled")
+        dl.assert_not_called()
+        self.assertIsNone(job._thread)
+        self.assertEqual(started, [])
+
+    def test_cancel_right_after_the_download(self):
+        job, started, tmp = self.job({})
+        folder = tmp / "dl"
+        folder.mkdir()
+        (folder / EXE_NAME).write_bytes(EXE)
+
+        def finished_then_cancelled(p, cancel, progress=None, folder_=None):
+            job.cancel()
+            return folder / EXE_NAME
+        with mock.patch.object(selfupdate, "download", side_effect=finished_then_cancelled):
+            job.start(release())
+            job.wait(10)
+        self.assertEqual((job.state()["stage"], started), ("cancelled", []))
+        self.assertFalse(folder.exists())
+
+    def test_refused_release_frees_the_job(self):
+        job, started, tmp = self.job({})
+        job.prepare()
+        with self.assertRaises(UpdateError):
+            job.start(release(tag_name="v0.0.1"), prepared=True)
+        self.assertEqual(job.state()["stage"], "idle")
+        self.assertIsNone(job.prepare())
+
     def test_launch_failure_cleans_up(self):
         files = {BASE + "SHA256SUMS": sums(), BASE + EXE_NAME: EXE}
         job, _, tmp = self.job(files)

@@ -1,5 +1,5 @@
 ; NekoRadar installer (Inno Setup 7). Built by build.ps1:
-;   ISCC /DAppVersion=0.1.0 installer.iss  ->  dist\NekoRadar-0.1.0-setup.exe
+;   ISCC /DAppVersion=0.1.1 installer.iss  ->  dist\NekoRadar-0.1.1-setup.exe
 ; Installs for the current user only (no administrator rights needed).
 
 #ifndef AppVersion

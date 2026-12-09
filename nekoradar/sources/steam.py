@@ -13,6 +13,7 @@ from typing import Any, Iterable
 
 from ..models import Deal
 from ..registry import source
+from ..rules import KIND_RULES_ONLY
 from . import Source
 
 SEARCH = "https://store.steampowered.com/search/results/"
@@ -171,6 +172,9 @@ def item_to_deal(item: dict[str, Any], tag_names: dict[int, str], source_name: s
              "steam_parent_appid": (item.get("related_items") or {}).get("parent_appid")}
     if group:
         extra["steam_included_appids"] = [int(a) for a in item.get("included_appids") or []]
+        # Review counts of a bundle add up every game inside, so "top 10 by reviews" would be
+        # all bundles: they only reach rules that ask for a type, unless they're a giveaway.
+        extra[KIND_RULES_ONLY] = not (discount == 100 and original > 0)
     if group == "bundle":
         extra["steam_bundleid"] = gid
         extra["bundle_discount_pct"] = int(opt.get("bundle_discount_pct") or 0)

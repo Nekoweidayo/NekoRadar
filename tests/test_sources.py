@@ -196,8 +196,31 @@ class SteamBundles(unittest.TestCase):
         self.assertFalse(plain.matches(d))
         self.assertTrue(typed.matches(d))
         self.assertTrue(expr.matches(d))
-        d.free_to_keep = True                                                    # a free bundle still reaches everyone
-        self.assertTrue(plain.matches(d))
+        self.assertFalse(plain.matches(item_to_deal(SUB, {}, "s")))              # packages too
+        free = json.loads(json.dumps(SALE_BUNDLE))
+        free["best_purchase_option"].update(final_price_in_cents="0", combined_discount_pct=100)
+        self.assertTrue(plain.matches(item_to_deal(free, {}, "s")))              # a free bundle still reaches everyone
+
+    def test_only_a_real_kind_name_counts(self):
+        from nekoradar.rules import Rule
+        d = item_to_deal(SALE_BUNDLE, {}, "s")
+        for text in ("title == 'kind'", "'kind' in title", "has(tags, 'kind of fun')", "discount_pct > 5"):
+            r = Rule.from_config({"name": "x", "expr": text})
+            self.assertFalse(r.mentions_kind, text)
+            self.assertFalse(r.matches(d), text)
+        for text in ("kind != 'dlc'", "kind in ['bundle', 'game'] or discount_pct > 50"):
+            self.assertTrue(Rule.from_config({"name": "y", "expr": text}).mentions_kind, text)
+        self.assertTrue(Rule.from_config({"name": "z", "conditions": [
+            {"field": "kind", "op": "in", "value": ["bundle"]}]}).mentions_kind)
+
+    def test_other_stores_can_use_the_same_flag(self):
+        from nekoradar.models import Deal
+        from nekoradar.rules import KIND_RULES_ONLY, Rule
+        plain = Rule.from_config({"name": "a", "conditions": [{"field": "discount_pct", "op": ">=", "value": 5}]})
+        d = Deal(store="epic", id="x", title="Pack", kind="bundle", discount_pct=50)
+        self.assertTrue(plain.matches(d))                                        # nothing special about the name "bundle"
+        d.extra[KIND_RULES_ONLY] = True
+        self.assertFalse(plain.matches(d))
 
 
 if __name__ == "__main__":

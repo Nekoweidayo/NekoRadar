@@ -395,6 +395,12 @@ class InstallTest(unittest.TestCase):
         app = (Path(__file__).resolve().parents[1] / "nekoradar" / "gui" / "app.py").read_text(encoding="utf-8")
         self.assertIn('"Local\\\\NekoRadar.SingleInstance"', app)   # the same mutex the installer waits for
 
+    def test_app_id_matches_installer_iss(self):
+        iss = (Path(__file__).resolve().parents[1] / "installer.iss").read_text(encoding="utf-8-sig")
+        app_id = __import__("re").search(r"^AppId=\{(\{[0-9A-F-]+\})$", iss, __import__("re").M).group(1)
+        self.assertEqual(selfupdate.APP_ID, app_id)                  # 「{{…}」 in Inno is the literal 「{…}」
+        self.assertIn(f"Uninstall\\{app_id}_is1'", iss)              # installer.iss's own lookup, too
+
     def test_only_the_installed_copy_installs(self):
         where = Path(tempfile.gettempdir()) / "NekoRadarInstalled"
         exe = str(where / "NekoRadar.exe")

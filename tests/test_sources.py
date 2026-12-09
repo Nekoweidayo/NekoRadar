@@ -78,6 +78,23 @@ class SteamParsing(unittest.TestCase):
             self.assertIsNone(d.review_pct)
 
 
+class ItemInfo(unittest.TestCase):
+    def info(self, answer):
+        from nekoradar.sources.steam import item_info
+        http = FakeHttp()
+        http.get_json = lambda url, params=None, **kw: answer() if callable(answer) else answer
+        return item_info(http, 10)
+
+    def test_found_unknown_and_unreachable(self):
+        from nekoradar.net import HttpError
+        ok = {"response": {"store_items": [{"success": 1, "name": "G", "is_free": True,
+                                            "related_items": {"parent_appid": 5}}]}}
+        self.assertEqual(self.info(ok), {"name": "G", "parent_appid": 5, "is_free": True})
+        self.assertEqual(self.info({"response": {"store_items": [{"success": 2}]}}), {})   # Steam doesn't know it
+        self.assertEqual(self.info({"response": {}}), {})
+        self.assertIsNone(self.info(lambda: (_ for _ in ()).throw(HttpError("u", 503, "x"))))  # can't ask
+
+
 class SteamSources(unittest.TestCase):
     def ctx(self, http):
         return Context(http, Store(":memory:"), {})

@@ -25,29 +25,32 @@ def parent_appid(http: Any, appid: int, region: str) -> int | None:
     return int(parent) if parent else None
 
 
-def message(name: str, free: bool | None) -> str:
-    """What to do about a DLC whose base game is missing. free=None: Steam couldn't be asked."""
+def message(name: str, free: bool | None, auto_claim: bool = False) -> str:
+    """What to do about a DLC whose base game is missing. free=None: Steam couldn't be asked, or
+    didn't know the base game. auto_claim: whether NekoRadar will look again by itself."""
     if free is None:
-        return (f"這是 DLC，要先有主程式（{name}）才能領。現在連不上 Steam，查不到主程式是不是免費。"
-                "如果是免費遊戲，按「先加入主程式」，Steam 會打開它，按「安裝」或「開始遊戲」就會加入收藏庫；"
-                "不是免費的話，買了之後就能領。NekoRadar 下次檢查時會再查一次")
+        return (f"這是 DLC，要先有主程式（{name}）才能領，但現在連不上 Steam 或查不到資料，不知道主程式是不是免費。"
+                "可以按「查看主程式」打開它的商店頁面：免費的話，按「先加入主程式」讓 Steam 用戶端加入收藏庫；"
+                "不是免費的話，買了之後就能領"
+                + ("。NekoRadar 下次檢查時會再查一次" if auto_claim else ""))
     if free:
         return (f"這是《{name}》的 DLC，要先有主程式才能領。《{name}》是免費遊戲，但 Steam 只讓 Steam 用戶端加入："
-                "按「先加入主程式」，到 Steam 視窗按「安裝」或「開始遊戲」。主程式進了收藏庫，"
-                "再按一次領取；開著自動領取的話，NekoRadar 下次檢查時會自己領")
-    return f"這是《{name}》的 DLC，你的收藏庫裡沒有主程式，Steam 不讓你領。主程式要付費，買了之後就能領"
+                "按「先加入主程式」，到 Steam 視窗按「安裝」或「開始遊戲」。主程式進了收藏庫，再按一次領取"
+                + ("；開著自動領取，NekoRadar 下次檢查時會自己領" if auto_claim else ""))
+    return (f"這是《{name}》的 DLC，你的收藏庫裡沒有主程式，Steam 不讓你領。主程式要付費："
+            "按「查看主程式」打開它的商店頁面，買了之後就能領")
 
 
-def lookup(http: Any, parent: int, region: str) -> dict[str, Any]:
-    """{appid, name, free (None = Steam couldn't be reached), url, message} of a base game."""
+def lookup(http: Any, parent: int, region: str, auto_claim: bool = False) -> dict[str, Any]:
+    """{appid, name, free, url, message} of a base game. free is None when Steam couldn't be
+    reached or doesn't know the item: neither means "it costs money"."""
     info = _item_info(http, parent, region)
-    known = info is not None
     name = (info or {}).get("name") or f"AppID {parent}"
-    free = bool(info.get("is_free")) if known else None
+    free = bool(info.get("is_free")) if info else None
     return {"appid": int(parent), "name": name, "free": free, "url": STORE_APP.format(int(parent)),
-            "message": message(name, free)}
+            "message": message(name, free, auto_claim)}
 
 
-def needs_base_error(http: Any, parent: int, region: str) -> NeedsBaseGame:
-    b = lookup(http, parent, region)
+def needs_base_error(http: Any, parent: int, region: str, auto_claim: bool = False) -> NeedsBaseGame:
+    b = lookup(http, parent, region, auto_claim)
     return NeedsBaseGame(b["message"], b["appid"], b["name"], b["free"])

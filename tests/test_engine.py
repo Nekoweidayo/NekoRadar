@@ -331,10 +331,28 @@ class AutoClaimTest(EngineTest):
                 app.claim_one(self._dlc())
         self.assertIsNone(cm.exception.free)
 
-    def test_unknown_item_is_not_an_outage(self):
+    def test_an_item_steam_does_not_know_is_not_called_paid(self):
         app = self.make()
-        app.http = type("H", (), {"get_json": lambda self, url, params=None: {"response": {"store_items": []}}})()
-        self.assertIs(app.base_game(self._dlc())["free"], False)      # Steam answered: not a free game
+        app.steam = FakeAccount()
+        for answer in ({"response": {"store_items": []}}, {"response": {"store_items": [{"success": 2}]}}):
+            app.http = type("H", (), {"get_json": lambda self, url, params=None, a=answer: a})()
+            b = app.base_game(self._dlc())
+            self.assertIsNone(b["free"])                                # unknown, not "costs money"
+            self.assertNotIn("要付費", b["message"])
+
+    def test_base_game_words_follow_auto_claim(self):
+        from nekoradar import steam_dlc
+        self.assertIn("下次檢查時會再查一次", steam_dlc.message("X", None, auto_claim=True))
+        self.assertNotIn("下次檢查", steam_dlc.message("X", None, auto_claim=False))
+        self.assertIn("會自己領", steam_dlc.message("X", True, auto_claim=True))
+        self.assertNotIn("會自己領", steam_dlc.message("X", True, auto_claim=False))
+        self.assertIn("查看主程式", steam_dlc.message("X", False))
+        app = self.make(CONFIG.replace('quiet_hours = ""', "auto_claim_steam = true"))
+        app.steam = FakeAccount()
+        app.http = self._down_http(503)
+        self.assertIn("下次檢查時會再查一次", app.base_game(self._dlc())["message"])
+        app.steam.logged_in = False                                     # auto-claim needs a sign-in
+        self.assertNotIn("下次檢查", app.base_game(self._dlc())["message"])
 
     def test_auto_claim_corrects_the_notice_after_an_outage(self):
         from nekoradar.engine import ScanReport

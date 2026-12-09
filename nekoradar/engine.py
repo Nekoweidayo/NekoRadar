@@ -170,10 +170,13 @@ class App:
             # The user may have just added it in the Steam client: look again before refusing.
             if int(parent) not in self.steam.owned(refresh=True)["apps"]:
                 self._owned = (0.0, None)
-                raise steam_dlc.needs_base_error(self.http, int(parent), self._region())
+                raise steam_dlc.needs_base_error(self.http, int(parent), self._region(), self._auto_claim())
         ok = self.steam.claim(int(deal.extra["steam_packageid"]), int(appid) if appid else None)
         self._owned = (0.0, None)
         return ok
+
+    def _auto_claim(self) -> bool:
+        return bool(self.config.settings.get("auto_claim_steam")) and self.steam.logged_in
 
     def _region(self) -> str:
         return str(self.config.settings.get("region") or "tw")
@@ -182,7 +185,7 @@ class App:
         """The missing base game of a DLC, for the drawer: {appid, name, free, url, message};
         free is None when Steam couldn't be asked."""
         parent = deal.extra.get("steam_parent_appid")
-        return steam_dlc.lookup(self.http, int(parent), self._region()) if parent else None
+        return steam_dlc.lookup(self.http, int(parent), self._region(), self._auto_claim()) if parent else None
 
     def auto_claim(self, report: ScanReport, held: bool, now: float | None = None) -> set[str]:
         """Add every free-to-keep Steam giveaway to the signed-in account."""

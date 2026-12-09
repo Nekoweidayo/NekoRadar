@@ -1461,45 +1461,33 @@ function claimBox(d) {
 
 // A DLC whose base game isn't in the library. Steam won't let the web add even a free
 // base game, so the user adds it in the Steam client and comes back (or auto-claim does).
-// The lookup can fail, return null (no parent known), or return free: null when Steam
-// didn't answer; each case still ends with an explanation and buttons, never a spinner.
-// The explanation itself comes from the backend (steam_dlc.message, shared with notifications);
-// the texts here are only a fallback for an older backend.
+// The explanation always comes from the backend (steam_dlc.message, the same words the
+// notifications use); this only picks the buttons. Lookup failures end with an explanation
+// and a retry, never a spinner, and show an error toast once per DLC, not on every retry.
+const baseGameErrorShown = new Set();
 function baseGameBox(d) {
   const box = h("div", { class: "preview", "aria-live": "polite" }, "這是 DLC，你的收藏庫裡還沒有主程式。正在查主程式…");
   const claim = () => h("button", { class: "btn", onclick: (e) => claimNow(d, e.currentTarget) }, "領取到 Steam 收藏庫");
-  const after = S.steam?.auto_claim ? "，或等 NekoRadar 下次檢查時自動領取。" : "。";
   const row = (...btns) => h("div", { class: "btns", style: { marginTop: "10px" } }, ...btns);
   const addBtn = (b, primary) => h("button", { class: `btn ${primary ? "primary" : ""}`, onclick: () => call("steam_open_base_game", d.key)
     .then(() => toast(`已請 Steam 打開《${b.name}》`, "ok", 6000)).catch(() => {}) }, "先加入主程式");
   const viewBtn = (b) => h("button", { class: "btn", onclick: () => call("open_url", b.url) }, icon("ext"), "查看主程式");
-  const failed = () => box.replaceChildren(
-    h("div", {}, "這是 DLC，要先有主程式才能領，但現在查不到主程式的資料（可能是 Steam 暫時連不上）。"
-      + "可以打開這款 DLC 的商店頁面，從那裡找到主程式；或稍後再試。"),
-    row(h("button", { class: "btn", onclick: () => call("open_url", d.url) }, icon("ext"), "打開商店頁面"),
-      h("button", { class: "btn plain", onclick: () => box.replaceWith(baseGameBox(d)) }, icon("refresh"), "再查一次"),
-      claim()));
-  call("steam_base_game", d.key).then((b) => {
-    if (!b || !b.appid) return failed();
-    const name = b.name || `AppID ${b.appid}`;
-    b = { ...b, name, url: b.url || `https://store.steampowered.com/app/${b.appid}/` };
-    if (b.free === true) {
-      box.replaceChildren(
-        h("div", {}, b.message || `這是《${name}》的 DLC，要先有主程式才能領。《${name}》是免費遊戲：按「先加入主程式」，`
-          + "Steam 會打開這款遊戲，按「安裝」或「開始遊戲」就會加入收藏庫。加好之後回來按「領取到 Steam 收藏庫」" + after),
-        row(addBtn(b, true), claim()));
-    } else if (b.free === false) {
-      box.replaceChildren(
-        h("div", {}, b.message || `這是《${name}》的 DLC，要先有主程式才能領。主程式要付費，買了之後就能領。`),
-        row(viewBtn(b), claim()));
-    } else {
-      box.replaceChildren(
-        h("div", {}, b.message || `這是《${name}》的 DLC，要先有主程式才能領。現在查不到《${name}》是不是免費（可能是 Steam 暫時連不上）。`
-          + "如果是免費遊戲，按「先加入主程式」，Steam 會打開它，按「安裝」或「開始遊戲」就會加入收藏庫；"
-          + "如果要付費，按「查看主程式」到商店頁面購買。加好之後回來按「領取到 Steam 收藏庫」" + after),
-        row(addBtn(b, true), viewBtn(b), claim()));
-    }
-  }).catch(failed);
+  const failed = (why) => {
+    if (why && !baseGameErrorShown.has(d.key)) { baseGameErrorShown.add(d.key); toast(why, "error", 8000); }
+    box.replaceChildren(
+      h("div", {}, "這是 DLC，要先有主程式才能領，但現在查不到主程式的資料（Steam 可能暫時連不上）。"
+        + "可以用下面的「打開商店頁面」從這款 DLC 的頁面找到主程式，或稍後再查一次。"),
+      row(h("button", { class: "btn plain", onclick: () => box.replaceWith(baseGameBox(d)) }, icon("refresh"), "再查一次"),
+        claim()));
+  };
+  Promise.resolve().then(() => window.pywebview.api.steam_base_game(d.key)).then((b) => {
+    if (b && b.error) return failed(b.error);
+    if (!b || !b.appid || !b.message) return failed();
+    box.replaceChildren(h("div", {}, b.message),
+      b.free === true ? row(addBtn(b, true), claim())
+      : b.free === false ? row(viewBtn(b), claim())
+      : row(viewBtn(b), addBtn(b, false), claim()));   // unknown: no button is "the" answer
+  }).catch(() => failed());   // the app itself failed to answer: the box explains, no technical toast
   return box;
 }
 

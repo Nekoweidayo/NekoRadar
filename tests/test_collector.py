@@ -1,4 +1,5 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -31,3 +32,18 @@ class PatientHttpTest(unittest.TestCase):
             with self.assertRaises(HttpError):
                 h.get_json("u")
             self.assertEqual(m.call_count, 1)
+
+
+class RecordTest(unittest.TestCase):
+    def test_bundles_and_packages_are_skipped(self):
+        from nekoradar.models import Deal
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            for deal_id in ("bundle98115", "sub1686532"):
+                deal = Deal(store="steam", id=deal_id, title="B", price_final=10, price_original=20,
+                            discount_pct=50, extra={"steam_appid": None})
+                self.assertFalse(price_collector.record(folder, deal, 1))
+            game = Deal(store="steam", id="10", title="G", price_final=5, price_original=10, discount_pct=50,
+                        extra={"steam_appid": 10})
+            self.assertTrue(price_collector.record(folder, game, 1))
+            self.assertEqual([p.name for p in folder.iterdir()], ["10.json"])

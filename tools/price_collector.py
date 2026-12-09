@@ -58,7 +58,10 @@ def load(path: Path) -> dict:
 
 def record(folder: Path, deal, now: int) -> bool:
     """Append a point if the price changed. True when the file was written."""
-    appid = int(deal.extra.get("steam_appid") or deal.id)
+    appid = str(deal.extra.get("steam_appid") or deal.id)
+    if not appid.isdigit():
+        return False  # a package or bundle: the shared data is per game
+    appid = int(appid)
     path = folder / f"{appid}.json"
     data = load(path) or {"format": FORMAT, "appid": appid, "points": []}
     point = [now, deal.price_final, deal.price_original, deal.discount_pct]
@@ -90,7 +93,9 @@ def main(argv: list[str] | None = None) -> int:
     cfg = {"cc": args.cc, "language": "english", "params": {"specials": 1},
            "pages": args.max_pages, "page_size": 100, "only_discounted": True,
            "bundles": False}  # the shared data is per app id; bundles have none
-    on_sale = SteamSearch("collector", cfg, ctx).fetch()
+    # Only games: the shared data is per app id, so packages and bundles ("sub1", "bundle2") are left out
+    # even if the source ever returns them.
+    on_sale = [d for d in SteamSearch("collector", cfg, ctx).fetch() if d.extra.get("steam_appid")]
     if not on_sale:
         log.error("Steam returned no discounted games; not touching the data")
         return 1

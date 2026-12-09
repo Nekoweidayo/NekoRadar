@@ -1814,8 +1814,8 @@ function showUpdatePill() {
 }
 
 // Release notes and README's 更新紀錄 arrive as plain blocks (nekoradar/changelog.py), drawn as text.
-function notesEl(blocks) {
-  return h("div", { class: "release-notes", tabindex: "0" }, (blocks || []).map((b) =>
+function notesEl(blocks, plain = false) {  // plain: the notes are all the window shows, no frame of their own
+  return h("div", { class: plain ? "release-notes plain" : "release-notes", tabindex: plain ? null : "0" }, (blocks || []).map((b) =>
     b.type === "heading" ? h("h4", {}, b.text)
       : b.type === "list" ? h("ul", {}, b.items.map((t) => h("li", {}, t)))
         : h("p", {}, b.text)));
@@ -1824,7 +1824,7 @@ function notesEl(blocks) {
 async function showWhatsNew(wn = null) {
   try { wn = wn || await call("whats_new"); } catch { return; }
   const close = openModal(`NekoRadar ${wn.version} 更新內容`,
-    wn.blocks?.length ? notesEl(wn.blocks) : h("div", { class: "help" }, "這個版本沒有更新說明。"),
+    wn.blocks?.length ? notesEl(wn.blocks, true) : h("div", { class: "help" }, "這個版本沒有更新說明。"),
     [h("button", { class: "btn primary", onclick: () => close() }, "知道了")], { wide: true });
 }
 

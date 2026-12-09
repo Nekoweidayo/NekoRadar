@@ -492,7 +492,10 @@ h3.sub { margin: 6px 0 0; font: 700 15px/1.3 var(--display); }
 .release-notes { max-height: min(56vh, 460px); overflow: auto; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-m);
   padding: 4px 16px 12px; font-size: 13px; line-height: 1.65; margin: 12px 0 0; overflow-wrap: anywhere; }
 .modal-body > .release-notes:first-child { margin-top: 0; }
-.release-notes h4 { font-size: 13.5px; font-weight: 600; margin: 12px 0 4px; }
+.release-notes h4 { font-size: 15px; font-weight: 700; margin: 16px 0 4px; }
+/* The 更新內容 window holds only the notes: no box inside the box, the dialog itself scrolls. */
+.release-notes.plain { max-height: none; overflow: visible; background: none; border: 0; border-radius: 0; padding: 0; }
+.release-notes.plain > h4:first-child { margin-top: 4px; }
 .release-notes ul { margin: 0; padding-left: 20px; }
 .release-notes li { margin: 3px 0; }
 .release-notes li::marker { color: var(--muted); }

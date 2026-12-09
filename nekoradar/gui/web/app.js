@@ -1898,7 +1898,7 @@ function showUpdate() {
   }
   const close = openModal(`NekoRadar ${u.latest} 可以下載了`, [
     h("div", { class: "help" }, u.can_install
-      ? `你現在用的是 ${u.current}。按「下載並安裝」會從 GitHub 下載安裝檔，核對 SHA-256 無誤後關閉 NekoRadar 並安裝，設定和資料都會保留，裝好後自動重新開啟。安裝檔沒有數位簽章，Windows 可能會跳出安全提醒。`
+      ? `你現在用的是 ${u.current}。按「下載並安裝」會下載並核對檔案，接著自動安裝並重新開啟，設定和資料都會保留。安裝檔沒有數位簽章，會直接安裝、不會再詢問。`
       : `你現在用的是 ${u.current}。下載新版的安裝檔執行就好，設定和資料都會保留；用 zip 版的話，解壓縮後覆蓋原本的程式資料夾。`),
     u.notes_blocks?.length ? notesEl(u.notes_blocks) : null,
     u.can_install ? progress : null,

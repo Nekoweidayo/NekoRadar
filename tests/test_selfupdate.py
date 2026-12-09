@@ -552,6 +552,12 @@ class WindowTest(unittest.TestCase):
                   "u.can_install", "數位簽章"):
             self.assertIn(s, f)
 
+    def test_says_plainly_what_happens(self):
+        f = jsrun.function("showUpdate")
+        self.assertIn("安裝檔沒有數位簽章，會直接安裝、不會再詢問。", f)   # what really happens: no prompt at all
+        self.assertNotIn("安全提醒", f)
+        self.assertNotIn("SHA-256", f)
+
     def test_only_cancel_while_busy(self):
         f = jsrun.function("showUpdate")
         self.assertIn("later.hidden = page.hidden = busy", f)

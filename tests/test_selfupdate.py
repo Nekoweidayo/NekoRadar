@@ -726,6 +726,8 @@ async function main() {
         out = jsrun.call([jsrun.function("updateStatusText")], "updateStatusText", cases)
         self.assertEqual(out[0], "正在下載 1.0 / 18.0 MB。關閉這個視窗會取消下載。")
         self.assertIn("自動重新開啟", out[1])
+        prep = jsrun.call([jsrun.function("updateStatusText")], "updateStatusText", [[{"stage": "preparing"}]])[0]
+        self.assertEqual(prep, "準備中：正在向 GitHub 確認新版。關閉這個視窗會取消下載。")
         self.assertIn("已刪除", out[2])
         self.assertIn("對不上", out[3])
         self.assertIn("前往下載", out[3])

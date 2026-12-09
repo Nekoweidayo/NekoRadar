@@ -1848,7 +1848,7 @@ async function showWhatsNew(wn = null, auto = false) {
 // What the 有新版 window says while 下載並安裝 runs (state from api.update_status, nekoradar/selfupdate.py).
 function updateStatusText(st) {
   const mb = (n) => (n / 1048576).toFixed(1);
-  if (st.stage === "preparing") return "準備中：正在向 GitHub 確認新版…關閉這個視窗會取消下載。";
+  if (st.stage === "preparing") return "準備中：正在向 GitHub 確認新版。關閉這個視窗會取消下載。";
   if (st.stage === "downloading") return `${st.total ? `正在下載 ${mb(st.done || 0)} / ${mb(st.total)} MB` : `正在下載 ${mb(st.done || 0)} MB`}。關閉這個視窗會取消下載。`;
   if (st.stage === "installing") return "安裝檔核對無誤。NekoRadar 會先關閉，再開始安裝；裝好後會自動重新開啟。";
   if (st.stage === "cancelled") return "已取消，下載到一半的檔案已刪除。";

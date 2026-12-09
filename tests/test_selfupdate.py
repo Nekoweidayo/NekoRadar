@@ -367,6 +367,16 @@ class InstallTest(unittest.TestCase):
         pending = __import__("json").loads((self.dir / selfupdate.PENDING).read_text(encoding="utf-8"))
         self.assertEqual(pending["to"], NEW)
 
+    def test_installer_runs_on_its_own(self):
+        """DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: the installer outlives NekoRadar, no console, no Ctrl+C."""
+        popen = mock.Mock(return_value=self.proc())
+        with mock.patch.object(selfupdate.sys, "platform", "win32"):
+            selfupdate.launch(self.exe, NEW, popen=popen, sleep=lambda s: None)
+        flags = popen.call_args.kwargs["creationflags"]
+        self.assertEqual(flags & 0x00000008, 0x00000008)    # DETACHED_PROCESS
+        self.assertEqual(flags & 0x00000200, 0x00000200)    # CREATE_NEW_PROCESS_GROUP
+        self.assertTrue(popen.call_args.kwargs["close_fds"])
+
     def test_installer_that_ends_at_once_keeps_nekoradar_open(self):
         popen = mock.Mock(return_value=self.proc(exits_after=2))
         with self.assertRaisesRegex(UpdateError, "防毒"):

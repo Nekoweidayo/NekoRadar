@@ -221,6 +221,56 @@ class DownloadTest(unittest.TestCase):
                          sorted([fresh.name, unmarked.name, other.name]))
 
 
+class PlainWordsTest(unittest.TestCase):
+    """The window shows plain Chinese and what to do next; exception text goes to the log only."""
+
+    def setUp(self):
+        self.p = selfupdate.plan(release(), current="0.1.1")
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+
+    def fetch_error(self, opener):
+        with mock.patch.object(selfupdate, "_open", opener), self.assertLogs("nekoradar.selfupdate", "WARNING") as logs:
+            with self.assertRaises(UpdateError) as cm:
+                selfupdate._fetch(BASE + EXE_NAME, self.tmp / "x", 10 ** 9, threading.Event())
+        return str(cm.exception), "\n".join(logs.output)
+
+    def test_network_errors(self):
+        import urllib.error
+        msg, logged = self.fetch_error(mock.Mock(side_effect=urllib.error.URLError(OSError("[WinError 10061] refused"))))
+        self.assertNotIn("WinError", msg)
+        self.assertIn("網路", msg)
+        self.assertIn("WinError 10061", logged)
+        msg, logged = self.fetch_error(mock.Mock(side_effect=urllib.error.HTTPError(BASE, 503, "Service Unavailable", {}, None)))
+        self.assertNotIn("503", msg)
+        self.assertNotIn("Service", msg)
+        self.assertIn("503", logged)
+
+    def test_broken_read(self):
+        resp = FakeResp(b"x" * 10, BASE + EXE_NAME)
+        resp.read = mock.Mock(side_effect=ConnectionResetError("[WinError 10054] reset by peer"))
+        msg, logged = self.fetch_error(mock.Mock(return_value=resp))
+        self.assertNotIn("WinError", msg)
+        self.assertIn("中斷", msg)
+        self.assertIn("10054", logged)
+
+    def test_unexpected_error_in_the_job(self):
+        job = selfupdate.Job(lambda exe, v: None)
+        with mock.patch.object(selfupdate, "download", side_effect=KeyError("assets")), \
+                self.assertLogs("nekoradar.selfupdate", "ERROR"):
+            job.start(release())
+            job.wait(10)
+        st = job.state()
+        self.assertEqual(st["stage"], "error")
+        self.assertNotIn("KeyError", st["error"])
+        self.assertNotIn("assets", st["error"])
+
+    def test_window_never_shows_exception_text(self):
+        f = jsrun.function("showUpdate")
+        self.assertNotIn("e?.message", f)
+        self.assertNotIn("String(e", f)
+
+
 class InstallTest(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())

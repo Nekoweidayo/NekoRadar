@@ -193,6 +193,9 @@ class Api:
             return self._update.start(updates.latest_release())
         except selfupdate.UpdateError as e:
             raise ValueError(str(e)) from None
+        except Exception:
+            log.exception("start_update")   # no English exception text in the window
+            raise ValueError("沒辦法開始下載，詳細情形記在 NekoRadar 的紀錄檔裡") from None
 
     @safe
     def update_status(self) -> dict[str, Any]:

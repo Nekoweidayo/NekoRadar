@@ -1893,7 +1893,7 @@ function showUpdate() {
         draw(st);
         if (st.stage !== "downloading") polling = false;
       }
-    } catch (e) { draw({ stage: "error", error: String(e?.message || e) }); }
+    } catch { draw({ stage: "error", error: "NekoRadar 沒有回應" }); }  // plain words only, never the exception text
     finally { go.disabled = false; }
   }
   const close = openModal(`NekoRadar ${u.latest} 可以下載了`, [

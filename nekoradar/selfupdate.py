@@ -135,9 +135,11 @@ def _fetch(url: str, dest: Path, limit: int, cancel: threading.Event,
     try:
         resp = _open(url)
     except urllib.error.HTTPError as e:
-        raise UpdateError(f"下載失敗（GitHub 回應 {e.code}）") from None
+        log.warning("download %s: HTTP %s", url.rsplit("/", 1)[-1], e.code)
+        raise UpdateError("GitHub 暫時沒辦法提供這個檔案，請稍後再試") from None
     except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-        raise UpdateError(f"下載失敗：{getattr(e, 'reason', e)}") from None
+        log.warning("download %s: %s", url.rsplit("/", 1)[-1], getattr(e, "reason", e))
+        raise UpdateError("連不上 GitHub，請確認網路後再試") from None
     with resp, open(dest, "xb") as f:
         total = int(resp.headers.get("Content-Length") or 0) or size
         if total > limit:
@@ -148,7 +150,8 @@ def _fetch(url: str, dest: Path, limit: int, cancel: threading.Event,
             try:
                 chunk = resp.read(64 * 1024)
             except (TimeoutError, ConnectionError, OSError) as e:
-                raise UpdateError(f"下載中斷：{e}") from None
+                log.warning("download %s interrupted: %s", url.rsplit("/", 1)[-1], e)
+                raise UpdateError("下載到一半中斷了，請確認網路後再試") from None
             if not chunk:
                 break
             done += len(chunk)
@@ -368,6 +371,6 @@ class Job:
             self._set(stage="cancelled")
         except UpdateError as e:
             self._set(stage="error", error=str(e))
-        except Exception as e:
-            log.exception("self-update")
-            self._set(stage="error", error=f"{type(e).__name__}: {e}")
+        except Exception:
+            log.exception("self-update")   # the details go to the log, the window gets plain words
+            self._set(stage="error", error="下載時發生意外的問題，詳細情形記在 NekoRadar 的紀錄檔裡")

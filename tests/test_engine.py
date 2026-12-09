@@ -410,6 +410,28 @@ class AutoClaimTest(EngineTest):
             self.assertEqual(len(self.sent()), notices)
             app.store.close()
 
+    def test_a_0_1_0_wait_during_an_outage_never_says_paid_again(self):
+        """A 0.1.0 record already said "paid": an outage, then a "paid" answer, must stay quiet."""
+        from nekoradar.engine import ScanReport
+        for final, notices in ((False, 0), (True, 1)):
+            app = self.make(CONFIG.replace('quiet_hours = ""', "auto_claim_steam = true"))
+            (self.dir / "out.jsonl").unlink(missing_ok=True)
+            app.steam = FakeAccount()
+            dlc = self._dlc()
+            app.claimable = lambda: [dlc]
+            app.store.put("claim:steam:3", {"done": False, "tries": 0, "ts": 500, "ends_at": None, "wait_base": 99})
+            app.http = self._down_http(503)
+            app.auto_claim(ScanReport(), held=False, now=1000)
+            self.assertEqual(app.store.get("claim:steam:3")["told"], "legacy_unknown")
+            self.assertEqual(len(self.sent()), 0)                          # an outage is no news
+            app.auto_claim(ScanReport(), held=False, now=1500)
+            self.assertEqual(app.store.get("claim:steam:3")["told"], "legacy_unknown")
+            app.http = self._base_http(final)
+            app.auto_claim(ScanReport(), held=False, now=2000)
+            self.assertEqual(len(self.sent()), notices, final)             # only "free" is a correction
+            self.assertEqual(app.store.get("claim:steam:3")["told"], "free" if final else "paid")
+            app.store.close()
+
     def test_waiting_for_the_base_game_is_not_a_failed_try(self):
         from nekoradar.engine import ScanReport
         app = self.make(CONFIG.replace('quiet_hours = ""', "auto_claim_steam = true"))

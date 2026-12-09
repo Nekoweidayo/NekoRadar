@@ -1821,10 +1821,15 @@ function notesEl(blocks, plain = false) {  // plain: the notes are all the windo
         : h("p", {}, b.text)));
 }
 
-async function showWhatsNew(wn = null) {
+// auto: opened by itself after an update (not from 設定), so say it won't again and where to find it.
+function whatsNewIntro(version) {
+  return `NekoRadar 已更新到 ${version}。這個說明只會自動顯示一次，之後可以在「設定」最下面的「查看更新內容」再打開。`;
+}
+async function showWhatsNew(wn = null, auto = false) {
   try { wn = wn || await call("whats_new"); } catch { return; }
-  const close = openModal(`NekoRadar ${wn.version} 更新內容`,
-    wn.blocks?.length ? notesEl(wn.blocks, true) : h("div", { class: "help" }, "這個版本沒有更新說明。"),
+  const close = openModal(`NekoRadar ${wn.version} 更新內容`, [
+    auto ? h("div", { class: "help" }, whatsNewIntro(wn.version)) : null,
+    wn.blocks?.length ? notesEl(wn.blocks, true) : h("div", { class: "help" }, "這個版本沒有更新說明。")],
     [h("button", { class: "btn primary", onclick: () => close() }, "知道了")], { wide: true });
 }
 
@@ -1871,7 +1876,7 @@ async function boot() {
   try { wn = await window.pywebview.api.whats_new(); } catch {}
   const first = whatsNewAction(S.ui, wn, S.info.version);
   if (first.show === "guide") showGuide("start");
-  else if (first.show === "notes") showWhatsNew(wn);
+  else if (first.show === "notes") showWhatsNew(wn, true);
   if (first.save) saveUi(first.save).catch(() => {});
   setTimeout(() => checkUpdate(), 4000);
 }

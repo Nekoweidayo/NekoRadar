@@ -169,6 +169,15 @@ class FirstWindowTest(unittest.TestCase):
         ui = {"seen_intro": True, "seen_changelog": "9.0.0"}
         self.assertEqual(self.start(ui), ("none", ui))                   # and seen_changelog is not lowered
 
+    def test_the_intro_line_only_when_it_opens_by_itself(self):
+        src = jsrun.source()
+        intro = jsrun.call([jsrun.function("whatsNewIntro")], "whatsNewIntro", [["0.1.1"]])[0]
+        self.assertEqual(intro, "NekoRadar 已更新到 0.1.1。這個說明只會自動顯示一次，"
+                                "之後可以在「設定」最下面的「查看更新內容」再打開。")
+        self.assertIn('first.show === "notes") showWhatsNew(wn, true)', src)          # after an update: with it
+        self.assertIn('onclick: () => showWhatsNew() }, "查看更新內容"', src)          # from 設定: without it
+        self.assertIn("auto ? h(", jsrun.function("showWhatsNew"))
+
     def test_whats_new_failing_shows_nothing_and_saves_nothing(self):
         ui = {"seen_intro": True, "seen_changelog": "0.1.0"}
         for wn in ({"error": "讀不到 README"}, False):                    # an error answer, or the call threw

@@ -41,6 +41,12 @@ class ProgressText(unittest.TestCase):
         self.assertEqual(m["what"], "連不上 Steam（可能是網路問題）。NekoRadar 會在 5 秒後自動重試（第 1/3 次），"
                                     "如果一直連不上，請檢查這台電腦的網路")
 
+    def test_connection_timed_out_asks_to_check_the_network(self):
+        m = self.one({"note": "Steam 一直沒有接受連線（可能是網路或防火牆問題）", "detail": "建立連線逾時",
+                      "advice": "如果一直這樣，請檢查這台電腦的網路", "attempt": 1, "tries": 3, "until": 1018})
+        self.assertEqual(m["what"], "Steam 一直沒有接受連線（可能是網路或防火牆問題）。NekoRadar 會在 8 秒後自動重試"
+                                    "（第 1/3 次），如果一直這樣，請檢查這台電腦的網路")
+
     def test_slow_answer_after_retries(self):
         m = self.one({"note": "Steam 回應很慢（超過 25 秒沒有回應）", "detail": "連線逾時", "advice": "不用做任何事",
                       "attempt": 3, "tries": 3, "until": 1005}, t=1040)

@@ -126,12 +126,16 @@ class ScanProgress(unittest.TestCase):
             self.assertEqual(_wait_reason(steam, HttpError("u", code, "x")), "Steam 伺服器暫時出錯")
         self.assertEqual(_wait_reason(steam, HttpError("u", None, "timed out", kind="timeout", after=25)),
                          "Steam 回應很慢（超過 25 秒沒有回應）")
+        self.assertEqual(_wait_reason(steam, HttpError("u", None, "10060", kind="connect_timeout", after=25)),
+                         "Steam 一直沒有接受連線（可能是網路或防火牆問題）")
         self.assertEqual(_wait_reason(steam, HttpError("u", None, "getaddrinfo failed")),
                          "連不上 Steam（可能是網路問題）")
 
     def test_advice_asks_for_action_only_when_it_may_be_the_network(self):
         from nekoradar.engine import http_advice
         self.assertEqual(http_advice(HttpError("u", None, "getaddrinfo failed")), "如果一直連不上，請檢查這台電腦的網路")
+        self.assertEqual(http_advice(HttpError("u", None, "10060", kind="connect_timeout", after=25)),
+                         "如果一直這樣，請檢查這台電腦的網路")
         for err in (HttpError("u", None, "timed out", kind="timeout", after=25), HttpError("u", 429, "x"),
                     HttpError("u", 503, "x")):
             self.assertEqual(http_advice(err), "不用做任何事", err)
@@ -156,11 +160,13 @@ class ScanProgress(unittest.TestCase):
             self.assertEqual(http_detail(err), f"HTTP {code}")
         self.assertEqual(http_reason(HttpError("u", 503, "x")), "商店伺服器忙線中")   # unknown host
         self.assertEqual(http_detail(HttpError("u", None, "x", kind="timeout")), "連線逾時")
+        self.assertEqual(http_detail(HttpError("u", None, "x", kind="connect_timeout")), "建立連線逾時")
 
     def test_timeouts_and_failed_connections_are_told_apart(self):
         import socket
-        cases = [(urllib.error.URLError(socket.timeout("timed out")), "timeout"),
-                 (TimeoutError("timed out"), "timeout"),
+        cases = [(urllib.error.URLError(socket.timeout("timed out")), "connect_timeout"),
+                 (urllib.error.URLError(TimeoutError(10060, "連線嘗試失敗")), "connect_timeout"),  # WinError 10060
+                 (TimeoutError("timed out"), "timeout"),                                     # waiting for the answer
                  (urllib.error.URLError("[Errno 11001] getaddrinfo failed"), "connect"),
                  (ConnectionResetError("reset"), "connect")]
         for exc, kind in cases:

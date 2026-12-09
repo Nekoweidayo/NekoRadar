@@ -40,7 +40,9 @@ ON_WAIT: contextvars.ContextVar[Callable[[str, float, int, int, Exception], None
 
 class HttpError(Exception):
     """status is the HTTP status, or None when no answer came back. Then kind says why:
-    "timeout" (no answer within `after` seconds) or "connect" (could not reach the host)."""
+    "timeout" (connected, but no answer within `after` seconds), "connect_timeout" (the connection
+    itself timed out, e.g. WinError 10060: mostly this computer's network or firewall) or
+    "connect" (could not reach the host)."""
 
     def __init__(self, url: str, status: int | None, message: str, kind: str = "",
                  after: float | None = None):
@@ -51,9 +53,14 @@ class HttpError(Exception):
         self.after = after
 
 
-def _timed_out(e: BaseException) -> bool:
+def _failure_kind(e: BaseException) -> str:
+    """urllib wraps what fails while connecting and sending in URLError; a timeout while waiting
+    for the answer comes through bare."""
     reason = getattr(e, "reason", e)
-    return isinstance(e, TimeoutError) or isinstance(reason, TimeoutError) or "timed out" in str(reason)
+    timed_out = isinstance(reason, TimeoutError) or "timed out" in str(reason)
+    if isinstance(e, urllib.error.URLError):
+        return "connect_timeout" if timed_out else "connect"
+    return "timeout" if timed_out else "connect"
 
 
 class Http:
@@ -98,7 +105,7 @@ class Http:
                 delay = min(60.0, float(retry_after)) if retry_after and retry_after.isdigit() else 0
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
                 last_err = HttpError(url, None, str(getattr(e, "reason", e)),
-                                     kind="timeout" if _timed_out(e) else "connect", after=self.timeout)
+                                     kind=_failure_kind(e), after=self.timeout)
                 delay = 0
             if attempt < self.retries:
                 delay = max(delay, 2 ** (attempt + 1) + random.random())

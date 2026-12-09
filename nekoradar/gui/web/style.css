@@ -27,7 +27,7 @@
   --side: #eceef3; --panel: #ffffff; --panel-2: #f7f8fa; --panel-3: #eef0f4; --raise: #ffffff;
   --line: #e3e6ec; --line-strong: #d2d6de; --edge: rgba(255,255,255,.6);
   --text: #171a21; --muted: #5b6372; --faint: #8b93a3;
-  --good: #11934a; --warn: #a76b00; --bad: #d63b3b;
+  --good: #11934a; --warn: #8a5800; --bad: #d63b3b;  /* warn is only used for text: #8a5800 keeps 5:1 on the page background (WCAG AA) */
   --sale: #16a34a; --on-sale: #fff; --gold: #d99a00;
   --hover: rgba(0,0,0,.035); --press: rgba(0,0,0,.06);
   --shadow: 0 16px 40px rgba(20,25,40,.16); --shadow-s: 0 1px 3px rgba(20,25,40,.08);

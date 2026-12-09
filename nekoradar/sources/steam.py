@@ -54,16 +54,20 @@ class SteamSource(Source):
     def app_ids(self) -> list[int]:
         raise NotImplementedError
 
+    def targets(self) -> tuple[list[int], list[tuple[str, int]]]:
+        """App ids, plus ("packageid" | "bundleid", id) rows found on the way (search pages list
+        packages, e.g. a game + its DLC). Sources that only know app ids keep app_ids()."""
+        return self.app_ids(), []
+
     def fetch(self) -> list[Deal]:
-        # Search pages also list packages ("sub", e.g. a game + its DLC); they are kept here.
-        self.others: list[tuple[str, int]] = []
         # Progress: the search pages are the first 30 % of the work, game details most of the rest.
         self.step("搜尋中", 0.0)
-        ids = self.app_ids()
+        ids, others = self.targets()
         bundles = self.cfg.get("bundles", True)
-        deals = self.details(ids, find_bundles=bundles, label="讀取遊戲資料", span=(0.3, 0.85 if bundles else 1.0))
+        deals, found = self._details(ids, find_bundles=bundles, label="讀取遊戲資料",
+                                     span=(0.3, 0.85 if bundles else 1.0))
         if bundles:
-            deals += self.details(others=self.others + self._found_bundles, label="讀取組合包", span=(0.85, 1.0))
+            deals += self.details(others=others + found, label="讀取組合包", span=(0.85, 1.0))
         if self.cfg.get("only_discounted"):
             # A bundle's own fixed discount (always there) is not a sale; its games being on sale is.
             deals = [d for d in deals if d.discount_pct > 0 and d.extra.get("on_sale", True)]
@@ -85,15 +89,19 @@ class SteamSource(Source):
         return {int(k): v for k, v in cached.items()}
 
     def details(self, app_ids: Iterable[int] = (), others: Iterable[tuple[str, int]] = (),
-                find_bundles: bool = False, label: str = "", span: tuple[float, float] = (0.0, 1.0)) -> list[Deal]:
-        """Deals for app ids, and for ("packageid" | "bundleid", id) pairs. With find_bundles,
-        bundles on sale that contain these apps (from their purchase options) are collected
-        in self._found_bundles."""
+                label: str = "", span: tuple[float, float] = (0.0, 1.0)) -> list[Deal]:
+        """Deals for app ids, and for ("packageid" | "bundleid", id) pairs."""
+        return self._details(app_ids, others, label=label, span=span)[0]
+
+    def _details(self, app_ids: Iterable[int] = (), others: Iterable[tuple[str, int]] = (),
+                 find_bundles: bool = False, label: str = "",
+                 span: tuple[float, float] = (0.0, 1.0)) -> tuple[list[Deal], list[tuple[str, int]]]:
+        """details(), and with find_bundles also the bundles on sale that contain these apps
+        (from their purchase options), biggest discount first."""
         ids = [("appid", int(a)) for a in dict.fromkeys(app_ids)] \
             + list(dict.fromkeys((k, int(v)) for k, v in others))
-        self._found_bundles: list[tuple[str, int]] = []
         if not ids:
-            return []
+            return [], []
         tags = self.tag_names()
         deals: list[Deal] = []
         found: dict[int, int] = {}  # bundle id -> best combined discount seen
@@ -112,7 +120,11 @@ class SteamSource(Source):
             }
             data = self.ctx.http.get_json(GET_ITEMS, {"input_json": json.dumps(payload)})
             for item in (data.get("response") or {}).get("store_items") or []:
-                deal = item_to_deal(item, tags, self.name, self.cfg["review_scope"])
+                try:
+                    deal = item_to_deal(item, tags, self.name, self.cfg["review_scope"])
+                except (KeyError, TypeError, ValueError) as e:  # one odd item must not fail the whole scan
+                    self.log.warning("skipped a store item Steam described oddly: %s", e)
+                    continue
                 if deal:
                     deals.append(deal)
                 if not find_bundles:
@@ -125,8 +137,7 @@ class SteamSource(Source):
                         found[int(b)] = max(found.get(int(b), 0), pct)
         # A hundred games on sale can be in 300+ bundles: keep the biggest discounts.
         best = sorted(found, key=lambda b: -found[b])[:MAX_BUNDLES]
-        self._found_bundles = [("bundleid", b) for b in best]
-        return deals
+        return deals, [("bundleid", b) for b in best]
 
 
 def item_to_deal(item: dict[str, Any], tag_names: dict[int, str], source_name: str,
@@ -137,6 +148,8 @@ def item_to_deal(item: dict[str, Any], tag_names: dict[int, str], source_name: s
     if not opt and not item.get("is_free"):
         return None  # not purchasable in this region
     group = {1: "sub", 2: "bundle"}.get(item.get("item_type") or 0)  # 0 = app
+    if group and not str(item.get("id") or "").isdigit():
+        return None  # a package or bundle without its id: nothing to link to or remember
     appid = None if group else item.get("appid") or item.get("id")
     final = int(opt.get("final_price_in_cents") or 0) / 100
     original = int(opt.get("price_before_bundle_discount") or opt.get("original_price_in_cents")
@@ -277,8 +290,9 @@ class SteamSearch(SteamSource):
         {"key": "pages", "label": "抓幾頁（每頁 50 款）", "type": "number"},
     ] + SteamSource.schema
 
-    def app_ids(self) -> list[int]:
+    def targets(self) -> tuple[list[int], list[tuple[str, int]]]:
         ids: list[int] = []
+        others: list[tuple[str, int]] = []
         size = int(self.cfg["page_size"])
         pages = int(self.cfg["pages"])
         for page in range(pages):
@@ -288,13 +302,16 @@ class SteamSearch(SteamSource):
             data = self.ctx.http.get_json(SEARCH, params)
             rows = parse_search_html(data.get("results_html", ""))
             ids += [r["appid"] for r in rows]
-            self.others = getattr(self, "others", []) + parse_search_others(data.get("results_html", ""))
+            others += parse_search_others(data.get("results_html", ""))
             if (page + 1) * size >= int(data.get("total_count") or 0) or not rows:
                 break
             total = int(data.get("total_count") or 0)
             if total:  # fewer specials than asked for: the page count shown shrinks to the real one
                 pages = min(pages, (total + size - 1) // size)
-        return ids
+        return ids, others
+
+    def app_ids(self) -> list[int]:
+        return self.targets()[0]
 
 
 @source("steam_terms")
@@ -306,8 +323,9 @@ class SteamTerms(SteamSource):
     defaults = {**SteamSource.defaults, "terms": [], "per_term": 25}
     schema = [{"key": "terms", "label": "名稱", "type": "list"}] + SteamSource.schema
 
-    def app_ids(self) -> list[int]:
+    def targets(self) -> tuple[list[int], list[tuple[str, int]]]:
         ids: list[int] = []
+        others: list[tuple[str, int]] = []
         terms = self.cfg.get("terms") or []
         for n, term in enumerate(terms):
             self.step(f"搜尋「{term}」（{n + 1}/{len(terms)}）", 0.3 * n / len(terms))
@@ -315,8 +333,11 @@ class SteamTerms(SteamSource):
                       "infinite": 1, "json": 1, "start": 0, "count": int(self.cfg["per_term"])}
             data = self.ctx.http.get_json(SEARCH, params)
             ids += [r["appid"] for r in parse_search_html(data.get("results_html", ""))]
-            self.others = getattr(self, "others", []) + parse_search_others(data.get("results_html", ""))
-        return ids
+            others += parse_search_others(data.get("results_html", ""))
+        return ids, others
+
+    def app_ids(self) -> list[int]:
+        return self.targets()[0]
 
 
 @source("steam_wishlist")

@@ -1,5 +1,6 @@
 import json
 import unittest
+from unittest import mock
 
 from helpers import FakeHttp, fixture
 
@@ -186,6 +187,66 @@ class SteamBundles(unittest.TestCase):
     def test_bundles_can_be_turned_off(self):
         src = SteamSearch("s", {"pages": 1, "bundles": False}, Context(self.http(), Store(":memory:"), {}))
         self.assertEqual([d.id for d in src.fetch()], ["10"])
+
+    def test_a_bundle_without_id_is_skipped_not_fatal(self):
+        broken = {k: v for k, v in SALE_BUNDLE.items() if k != "id"}
+        self.assertIsNone(item_to_deal(broken, {}, "s"))
+        odd = {**SUB, "best_purchase_option": {**SUB["best_purchase_option"], "final_price_in_cents": "x"}}
+        http = self.http()
+        http.get_json = lambda url, params=None, **kw: (
+            {"response": {"store_items": [odd, SALE_BUNDLE]}} if "GetItems" in url else FakeHttp.get_json(http, url, params))
+        src = SteamApps("a", {"appids": [10], "bundles": False, "only_discounted": False},
+                        Context(http, Store(":memory:"), {}))
+        self.assertEqual([d.id for d in src.fetch()], ["bundle98115"])           # the odd item alone is left out
+
+    def test_only_discounted_drops_a_bundle_whose_games_are_not_on_sale(self):
+        # The game lists bundle 232 as on sale, but the bundle's own answer has only its fixed discount.
+        app = _app(10, [{"packageid": 1, "final_price_in_cents": "500", "original_price_in_cents": "1000",
+                         "discount_pct": 50}, {"bundleid": 232, "discount_pct": 4}])
+        http = FakeHttp()
+        http.routes["https://api.steampowered.com/IStoreBrowseService/GetItems/v1/"] = {
+            "response": {"store_items": [app, FIXED_BUNDLE]}}
+
+        def ids(only):
+            src = SteamApps("a", {"appids": [10], "only_discounted": only}, Context(http, Store(":memory:"), {}))
+            return sorted(d.id for d in src.fetch())
+        self.assertEqual(ids(False), ["10", "bundle232"])
+        self.assertEqual(ids(True), ["10"])
+
+    def test_a_bundle_seen_from_two_games_keeps_its_biggest_discount(self):
+        a = _app(10, [{"packageid": 1, "final_price_in_cents": "500", "original_price_in_cents": "1000",
+                       "discount_pct": 50}, {"bundleid": 7, "discount_pct": 5, "combined_discount_pct": 9}])
+        b = _app(20, [{"packageid": 2, "final_price_in_cents": "500", "original_price_in_cents": "1000",
+                       "discount_pct": 50}, {"bundleid": 7, "discount_pct": 30, "combined_discount_pct": 35},
+                      {"bundleid": 8, "discount_pct": 10, "combined_discount_pct": 12}])
+        http = FakeHttp()
+        http.routes["https://api.steampowered.com/IStoreBrowseService/GetItems/v1/"] = {"response": {"store_items": [a, b]}}
+        src = SteamApps("a", {"appids": [10, 20]}, Context(http, Store(":memory:"), {}))
+        with mock.patch("nekoradar.sources.steam.MAX_BUNDLES", 1):
+            deals, found = src._details([10, 20], find_bundles=True)
+        self.assertEqual(found, [("bundleid", 7)])                               # 35 % beats 12 %; capped at 1
+
+    def test_search_pages_shrink_to_what_steam_has(self):
+        http = self.http()
+        steps = []
+        ctx = Context(http, Store(":memory:"), {})
+        src = SteamSearch("s", {"pages": 5, "page_size": 50, "bundles": False}, ctx)
+        src.step = lambda text, frac=None: steps.append(text)
+        src.fetch()
+        self.assertEqual(sum("search" in u for u, _ in http.gets), 1)            # total_count 3: one page is all
+        self.assertTrue(any(t.startswith("搜尋特價 第 1/5 頁") for t in steps), steps)
+
+    def test_name_search_finds_packages(self):
+        from nekoradar.sources.steam import SteamTerms
+        src = SteamTerms("t", {"terms": ["Game"]}, Context(self.http(), Store(":memory:"), {}))
+        ids, others = src.targets()
+        self.assertEqual((set(ids), others), ({10}, [("packageid", 1686532)]))
+        self.assertIn("sub1686532", [d.id for d in src.fetch()])
+
+    def test_no_bundle_state_left_on_the_source(self):
+        src = SteamSearch("s", {"pages": 1}, Context(self.http(), Store(":memory:"), {}))
+        src.fetch()
+        self.assertFalse(hasattr(src, "others") or hasattr(src, "_found_bundles"))
 
     def test_rules_skip_bundles_unless_they_ask(self):
         from nekoradar.rules import Rule

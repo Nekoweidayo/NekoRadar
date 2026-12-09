@@ -134,6 +134,24 @@ class ProgressShape(unittest.TestCase):
         self.assertEqual(Progress(started=0, index=3, count=4, fraction=1.0).percent, 100)
         self.assertEqual(Progress(started=0, count=2).as_dict()["percent"], 0)
 
+    def test_percent_stays_within_0_and_100(self):
+        self.assertEqual(Progress(started=0, index=5, count=4, fraction=1.0).percent, 100)   # past the last source
+        self.assertEqual(Progress(started=0, index=3, count=4, fraction=3.0).percent, 100)   # a source overshooting
+        self.assertEqual(Progress(started=0, index=-1, count=4, fraction=0.0).percent, 0)
+        self.assertEqual(Progress(started=0, index=0, count=4, fraction=-2.0).percent, 0)
+
+    def test_a_source_step_fraction_stays_within_0_and_1(self):
+        from nekoradar.sources import Source
+        seen = []
+        src = Source.__new__(Source)
+        token = PROGRESS.set(lambda text, frac: seen.append(frac))
+        try:
+            for f in (-0.5, 0.25, 1.7, None):
+                src.step("x", f)
+        finally:
+            PROGRESS.reset(token)
+        self.assertEqual(seen, [0.0, 0.25, 1.0, None])
+
     def test_wait_counts_down_and_the_next_step_clears_it(self):
         p = Progress(started=100)
         where = {"name": "steam", "index": 0, "count": 2, "estimate": None}

@@ -213,7 +213,7 @@ function heroCard(d, main) {
     : d.upcoming ? `${fmtTime(d.starts_at)} 開始`
     : d.ends_at ? `免費到 ${fmtTime(d.ends_at)}（${left(d.ends_at)}）` : "現在免費";
   const act = d.owned || d.upcoming || over ? null
-    : canClaim(d) && S.steam?.logged_in && d.needs_base ? ["需要主程式", () => openDeal(d)]
+    : canClaim(d) && S.steam?.logged_in && d.needs_base ? ["先加入主程式", () => openDeal(d)]
     : canClaim(d) && S.steam?.logged_in ? ["一鍵領取", (b) => claimNow(d, b)]
     : [d.store === "epic" ? "去 Epic 領取" : "去商店領取", () => call("open_url", d.url)];
   return h("div", { class: `hero-card ${main ? "main" : ""}`, tabindex: 0, "data-click": "", onclick: () => openDeal(d),
@@ -279,7 +279,7 @@ VIEWS.deals = () => {
     heroSection(frees),
     h("div", { class: "section-title" }, "特價中", h("small", { id: "deal-count" }), h("span", { class: "grow" }),
       h("span", { class: "title-tools" },
-        select(f.kind, [["game", "只看遊戲"], ["dlc", "只看 DLC"], ["bundle", "只看組合包"], ["other", "其他"], ["all", "全部類型"]],
+        select(f.kind, [["game", "只看遊戲"], ["dlc", "只看 DLC"], ["bundle", "只看組合包"], ["other", "只看其他類型"], ["all", "全部類型"]],
           (v) => { f.kind = v; fillGrid(); }),
         select(f.sort, SORTS, (v) => { f.sort = v; S.deals = sortDeals(S.deals, v); fillGrid(); }))),
     h("div", { class: "filters" },
@@ -814,7 +814,7 @@ const TEMPLATES = [
     rule: { conditions: [C.price(100), C.rev(80)] } },
   { icon: "down", name: "史低提醒", about: "價格是這台電腦記錄到的最低時通知",
     rule: { conditions: [{ field: "at_history_low", op: "==", value: true }, C.disc(1)] } },
-  { icon: "gift", name: "組合包特價", about: "裡面的遊戲正在特價的 Steam 組合包",
+  { icon: "gift", name: "組合包特價", about: "正在特價、你還沒全部擁有的 Steam 組合包",
     rule: { conditions: [{ field: "kind", op: "==", value: "bundle" }, C.disc(50), C.notOwned] } },
   { icon: "search", name: "指定遊戲", about: "等某款遊戲打折：直接到 Steam 搜尋它",
     rule: { conditions: [{ field: "title", op: "contains", value: "" }] } },

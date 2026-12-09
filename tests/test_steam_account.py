@@ -323,8 +323,11 @@ class LoginLostTest(unittest.TestCase):
         st = self.acc.store.get(steam_account.KV_KEY)
         st["refresh"] = secret.protect(jwt({"sub": "76561190000000001", "exp": time.time() - 60}))
         self.acc.store.put(steam_account.KV_KEY, st)
-        self.assertIn("過期", self.acc.check_login())
+        reason = self.acc.check_login()
+        self.assertIn("過期", reason)
         self.assertFalse(self.acc.logged_in)
+        # The app shows 「Steam 登入已失效：{reason}。」: the reason must not say "Steam 登入" again.
+        self.assertFalse(reason.startswith("Steam 登入"), reason)
 
     def test_unreadable_under_another_windows_account(self):
         from unittest import mock
@@ -396,6 +399,21 @@ class LoginLostNoticeTest(unittest.TestCase):
         for t in (1000 + 13 * 3600, 1000 + 30 * 3600):
             self.assertEqual(self.app.check_steam_login(now=t), "")
         self.assertEqual(len(self.notices()), 1)                            # once
+
+    def test_the_reason_does_not_repeat_the_heading(self):
+        from nekoradar.engine import ScanReport
+        st = self.app.store.get(steam_account.KV_KEY)
+        st["refresh"] = secret.protect(jwt({"sub": "76561190000000001", "exp": time.time() - 60}))
+        self.app.store.put(steam_account.KV_KEY, st)
+        rep = ScanReport()
+        reason = self.app.check_steam_login(rep, now=10 ** 9)
+        self.assertIn("過期", reason)
+        for text in (f"Steam 登入已失效：{rep.steam_lost}。", rep.errors["steam"]):
+            self.assertNotIn("：Steam 登入", text)
+        self.app.store.put("steam:lost", {"reason": ""})                # no reason given
+        rep = ScanReport()
+        self.app.check_steam_login(rep, now=10 ** 9 + 1)
+        self.assertNotIn("：Steam 登入", rep.errors["steam"])
 
     def test_the_notice_never_carries_the_account_name(self):
         """Notifications can go to Discord or a webhook; the Steam account name stays on this PC."""

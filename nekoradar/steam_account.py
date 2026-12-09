@@ -400,7 +400,7 @@ class SteamAccount:
             # Encrypted for another Windows account (or PC): this token can never be used here again.
             raise self._lose("讀不到 Steam 登入資料（可能換了電腦或 Windows 帳號）", st["refresh"]) from None
         if jwt_claims(refresh).get("exp", time.time() + 1) < time.time():
-            raise self._lose("Steam 登入已過期", st["refresh"])
+            raise self._lose("儲存的登入資料已過期", st["refresh"])   # shown after 「Steam 登入已失效：」, so no "Steam 登入" here
         value = self._finalize_login(refresh, st) or self._access_token_cookie(refresh, st)
         self._remember_cookie(value)
         return value

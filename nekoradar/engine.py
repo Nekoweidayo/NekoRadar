@@ -285,7 +285,7 @@ class App:
         lost = self.steam.lost()
         if not lost or lost.get("told"):
             return ""
-        reason = str(lost.get("reason") or "Steam 登入失效")
+        reason = str(lost.get("reason") or "Steam 沒有說明原因")       # follows 「Steam 登入失效：」
         who = lost.get("account_name") or ""
         self.store.put("steam:lost", {**lost, "told": int(now)})
         self.store.log_event("error", "steam", f"Steam 登入失效{f'（{who}）' if who else ''}：{reason}，請重新掃 QR Code 登入")

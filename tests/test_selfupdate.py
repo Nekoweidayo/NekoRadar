@@ -223,7 +223,7 @@ class DownloadTest(unittest.TestCase):
 
     def test_sums_without_the_installer_is_refused(self):
         files = {BASE + "SHA256SUMS": sums(name="NekoRadar-9.0.0-other.exe"), BASE + EXE_NAME: EXE}
-        with self.assertRaisesRegex(UpdateError, "SHA256SUMS 裡沒有"):
+        with self.assertRaisesRegex(UpdateError, "官方核對檔（SHA256SUMS）裡沒有"):
             self.run_download(files)
         self.assertFalse((self.tmp / "dl").exists())
 
@@ -280,6 +280,19 @@ class DownloadTest(unittest.TestCase):
 
 class PlainWordsTest(unittest.TestCase):
     """The window shows plain Chinese and what to do next; exception text goes to the log only."""
+
+    def test_reasons_only(self):
+        """The window already says 「沒有安裝：」, so the reasons never repeat it; SHA256SUMS is 「官方核對檔」."""
+        import re
+        src = Path(selfupdate.__file__).read_text(encoding="utf-8")
+        msgs = re.findall(r'(?:UpdateError\(f?|error=)"([^"]*)"', src)
+        self.assertGreater(len(msgs), 10)
+        for m in msgs:
+            self.assertNotIn("不會安裝", m)
+            self.assertNotIn("不會自動安裝", m)
+            self.assertNotIn("不需要安裝", m)
+            self.assertEqual(m.count("SHA256SUMS"), m.count("官方核對檔（SHA256SUMS）"), m)
+            self.assertNotIn("SHA-256", m)
 
     def setUp(self):
         self.p = selfupdate.plan(release(), current="0.1.1")

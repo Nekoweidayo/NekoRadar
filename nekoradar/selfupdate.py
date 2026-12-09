@@ -69,7 +69,7 @@ def plan(release: dict[str, Any], current: str = __version__) -> dict[str, Any]:
         raise UpdateError(f"看不懂新版的版本號「{tag[:40]}」")
     version = ".".join(m.groups())
     if version_tuple(version) <= version_tuple(current):
-        raise UpdateError(f"{version} 沒有比目前的 {current} 新，不需要安裝")
+        raise UpdateError(f"{version} 沒有比目前的 {current} 新")
     if release.get("draft") or release.get("prerelease"):
         raise UpdateError("這個版本還沒正式發布")
     want = {f"NekoRadar-{version}-setup.exe": "installer", SUMS: "sums"}
@@ -85,9 +85,9 @@ def plan(release: dict[str, Any], current: str = __version__) -> dict[str, Any]:
     if "installer" not in found:
         raise UpdateError(f"這個版本沒有附安裝檔 NekoRadar-{version}-setup.exe")
     if "sums" not in found:
-        raise UpdateError("這個版本沒有附 SHA256SUMS，沒辦法確認安裝檔完整，所以不會自動安裝")
+        raise UpdateError("這個版本沒有附官方核對檔（SHA256SUMS），沒辦法確認安裝檔完整")
     if found["installer"]["size"] > MAX_INSTALLER:
-        raise UpdateError("安裝檔大小不對勁，不會自動安裝")
+        raise UpdateError("安裝檔大小不對勁")
     return {"version": version, "tag": tag, **found}
 
 
@@ -184,11 +184,11 @@ def download(p: dict[str, Any], cancel: threading.Event,
         _fetch(p["sums"]["url"], sums_path, MAX_SUMS, cancel, size=p["sums"].get("size") or 0)
         want = parse_sums(sums_path.read_text(encoding="utf-8", errors="replace")).get(p["installer"]["name"])
         if not want:
-            raise UpdateError(f"SHA256SUMS 裡沒有 {p['installer']['name']}，沒辦法確認安裝檔完整，所以不會安裝")
+            raise UpdateError("官方核對檔（SHA256SUMS）裡沒有這個安裝檔，沒辦法確認它完整")
         exe = folder / p["installer"]["name"]
         got = _fetch(p["installer"]["url"], exe, MAX_INSTALLER, cancel, progress, p["installer"].get("size") or 0)
         if got != want:
-            raise UpdateError("下載的安裝檔和 SHA256SUMS 對不上（檔案可能損壞或被改過），已刪除，不會安裝")
+            raise UpdateError("下載的安裝檔和官方核對檔對不上，檔案可能損壞或被改過，已經刪除")
         return exe
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)

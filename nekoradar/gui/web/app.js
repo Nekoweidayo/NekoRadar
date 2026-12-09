@@ -1853,6 +1853,14 @@ function whatsNewAction(ui, wn, version) {
   return { show: "none", save: null };
 }
 
+// Carries out whatsNewAction: opens what it says and stores the patch. The window functions come in
+// as arguments only so tests can count the calls.
+function openFirstWindow(first, wn, ui = { showGuide, showWhatsNew, saveUi }) {
+  if (first.show === "guide") ui.showGuide("start");
+  else if (first.show === "notes") ui.showWhatsNew(wn, true);
+  if (first.save) Promise.resolve(ui.saveUi(first.save)).catch(() => {});
+}
+
 // ------------------------------------------------------------------ start
 async function boot() {
   $$("[data-icon]").forEach((i) => i.append(icon(i.dataset.icon)));
@@ -1874,10 +1882,7 @@ async function boot() {
   // First run: the guide. After an update: this version's notes, once (changelog.should_show).
   let wn = null;
   try { wn = await window.pywebview.api.whats_new(); } catch {}
-  const first = whatsNewAction(S.ui, wn, S.info.version);
-  if (first.show === "guide") showGuide("start");
-  else if (first.show === "notes") showWhatsNew(wn, true);
-  if (first.save) saveUi(first.save).catch(() => {});
+  openFirstWindow(whatsNewAction(S.ui, wn, S.info.version), wn);
   setTimeout(() => checkUpdate(), 4000);
 }
 window.addEventListener("pywebviewready", boot);

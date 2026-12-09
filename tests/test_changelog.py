@@ -186,12 +186,42 @@ class FirstWindowTest(unittest.TestCase):
         ui = {"seen_intro": True, "seen_changelog": "9.0.0"}
         self.assertEqual(self.start(ui), ("none", ui))                   # and seen_changelog is not lowered
 
+    def opened(self, first, wn=None):
+        """openFirstWindow(first, wn) with recording window functions: the calls it made."""
+        rec = """
+function run(first, wn) {
+  const calls = [];
+  const rec = (name) => (...args) => { calls.push([name, ...args]); };
+  openFirstWindow(first, wn, { showGuide: rec("showGuide"), showWhatsNew: rec("showWhatsNew"), saveUi: rec("saveUi") });
+  return calls;
+}"""
+        return jsrun.call([jsrun.function("openFirstWindow"), rec], "run", [[first, wn]])[0]
+
+    def test_boot_carries_out_the_action(self):
+        self.assertIn("openFirstWindow(whatsNewAction(S.ui, wn, S.info.version), wn);", jsrun.function("boot"))
+        save = {"seen_intro": True, "seen_changelog": "0.1.1"}
+        self.assertEqual(self.opened({"show": "guide", "save": save}),
+                         [["showGuide", "start"], ["saveUi", save]])
+        wn = {"version": "0.1.1", "auto": True, "blocks": []}
+        self.assertEqual(self.opened({"show": "notes", "save": {"seen_changelog": "0.1.1"}}, wn),
+                         [["showWhatsNew", wn, True], ["saveUi", {"seen_changelog": "0.1.1"}]])
+        self.assertEqual(self.opened({"show": "none", "save": None}, wn), [])
+
+    def test_a_start_after_an_update_opens_the_notes_once_and_saves(self):
+        """whatsNewAction and openFirstWindow together, with the real Api.whats_new."""
+        ui = {"seen_intro": True}
+        wn = Api(mock.Mock(ui=dict(ui))).whats_new()
+        first = jsrun.call([jsrun.function("whatsNewAction")], "whatsNewAction", [[ui, wn, __version__]])[0]
+        calls = self.opened(first, wn)
+        self.assertEqual([c[0] for c in calls], ["showWhatsNew", "saveUi"])
+        self.assertEqual(calls[1][1], {"seen_changelog": __version__})
+
     def test_the_intro_line_only_when_it_opens_by_itself(self):
         src = jsrun.source()
         intro = jsrun.call([jsrun.function("whatsNewIntro")], "whatsNewIntro", [["0.1.1"]])[0]
         self.assertEqual(intro, "NekoRadar 已更新到 0.1.1。這個說明只會自動顯示一次，"
                                 "之後可以在「設定」最下面的「查看更新內容」再打開。")
-        self.assertIn('first.show === "notes") showWhatsNew(wn, true)', src)          # after an update: with it
+        self.assertIn('ui.showWhatsNew(wn, true)', jsrun.function("openFirstWindow"))  # after an update: with it
         self.assertIn('onclick: () => showWhatsNew() }, "查看更新內容"', src)          # from 設定: without it
         self.assertIn("auto ? h(", jsrun.function("showWhatsNew"))
 

@@ -383,11 +383,26 @@ class LoginLostNoticeTest(unittest.TestCase):
         self.assertIn("不再接受", reason)
         self.assertEqual(rep.steam_lost, reason)
         self.assertEqual(len(self.notices()), 1)
-        self.assertEqual(self.notices()[0]["title"], "Steam 登入失效：tester")
+        self.assertEqual(self.notices()[0]["title"], "Steam 登入已失效")
         self.assertTrue(any("重新掃 QR Code" in e["message"] for e in self.app.store.events(20)))
         for t in (1000 + 13 * 3600, 1000 + 30 * 3600):
             self.assertEqual(self.app.check_steam_login(now=t), "")
         self.assertEqual(len(self.notices()), 1)                            # once
+
+    def test_the_notice_never_carries_the_account_name(self):
+        """Notifications can go to Discord or a webhook; the Steam account name stays on this PC."""
+        import json as _json
+        from nekoradar.notifiers import render
+        self.fake.mode = "revoked"
+        self.app.check_steam_login(now=10 ** 9)
+        sent = self.notices()
+        self.assertEqual(len(sent), 1)
+        self.assertNotIn("tester", _json.dumps(sent, ensure_ascii=False))
+        self.assertNotIn("76561190000000001", _json.dumps(sent, ensure_ascii=False))
+        text = render(self.app.LOGIN_NOTICE, sent[0])
+        self.assertIn("Steam 登入已失效，請打開 NekoRadar", text)
+        self.assertNotIn("tester", text)
+        self.assertEqual(self.app.steam.status()["lost"]["account_name"], "tester")   # still shown in the app
 
     def test_a_scan_finds_it_before_any_claim_fails(self):
         self.fake.mode = "revoked"

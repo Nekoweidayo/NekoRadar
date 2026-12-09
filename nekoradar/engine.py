@@ -266,8 +266,8 @@ class App:
 
     # ------------------------------------------------------------ Steam sign-in health
     LOGIN_CHECK_EVERY = 6 * 3600
-    LOGIN_NOTICE = ("{reason}。打開 NekoRadar →「設定」→「Steam 帳號與自動領取」按「重新登入」，"
-                    "用手機 Steam App 重新掃 QR Code。在那之前不會自動領取限時免費遊戲。")
+    LOGIN_NOTICE = ("Steam 登入已失效，請打開 NekoRadar →「設定」→「Steam 帳號與自動領取」按「重新登入」，"
+                    "用手機 Steam App 重新掃 QR Code。在那之前不會自動領取限時免費遊戲。（{reason}）")
 
     def check_steam_login(self, report: ScanReport | None = None, held: bool = False,
                           now: float | None = None) -> str:
@@ -285,8 +285,10 @@ class App:
         who = lost.get("account_name") or ""
         self.store.put("steam:lost", {**lost, "told": int(now)})
         self.store.log_event("error", "steam", f"Steam 登入失效{f'（{who}）' if who else ''}：{reason}，請重新掃 QR Code 登入")
-        item = {"key": "steam:login", "rule": "Steam 登入失效", "store": "steam", "title": "Steam 登入失效" + (f"：{who}" if who else ""),
-                "url": "https://store.steampowered.com/", "reason": reason, "account_name": who,
+        # Notifications can leave this PC (Discord, webhooks): no account name in them.
+        # The name stays in the local activity log and the app's Settings page.
+        item = {"key": "steam:login", "rule": "Steam 登入失效", "store": "steam", "title": "Steam 登入已失效",
+                "url": "https://store.steampowered.com/", "reason": reason,
                 "off_text": "", "price_text": "", "original_text": "", "ends_hint": ""}
         self._announce("Steam 登入失效", [item], self.LOGIN_NOTICE, held)
         if report is not None:

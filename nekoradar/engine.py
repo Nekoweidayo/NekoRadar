@@ -198,22 +198,26 @@ class App:
                 if mark.get("ends_at") != d.ends_at:
                     mark = {}
                 elif not mark.get("done"):  # retry after 12 h, but keep "waiting for the base game"
-                    mark = {k: mark[k] for k in ("wait_base", "ends_at") if k in mark}
+                    mark = {k: mark[k] for k in ("wait_base", "told", "ends_at") if k in mark}
             if mark.get("done") or mark.get("tries", 0) >= 3:
                 continue
             wait = mark.get("wait_base")
-            if wait and int(wait) not in own["apps"]:
+            told = mark.get("told")  # what the user was told about the base game: free / paid / unknown
+            if wait and int(wait) not in own["apps"] and told != "unknown":
                 continue  # still waiting for the user to add the base game; nothing to ask Steam
             try:
                 ok = self.claim_one(d)
                 err = ""
             except NeedsBaseGame as e:
                 # Not a failed try: it works as soon as the base game is in the library.
+                answer = "unknown" if e.free is None else "free" if e.free else "paid"
                 self.store.put(f"claim:{d.key}", {"done": False, "tries": mark.get("tries", 0),
                                                   "ts": mark.get("ts") or now, "ends_at": d.ends_at,
-                                                  "wait_base": e.appid})
+                                                  "wait_base": e.appid, "told": answer})
                 report.errors[f"claim:{d.title}"] = str(e)
-                if not wait:  # say so once; then wait quietly
+                # Say so once, then wait quietly. If Steam couldn't be asked the first time,
+                # the real answer (free or paid) follows as soon as Steam answers.
+                if not wait or (told == "unknown" and answer != "unknown"):
                     self.store.log_event("error", "claim", f"自動領取「{d.title}」：{e}")
                     failed.append({**self.values(d), "rule": "自動領取失敗", "claim_error": str(e)})
                 continue

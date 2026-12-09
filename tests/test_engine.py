@@ -288,6 +288,96 @@ class AutoClaimTest(EngineTest):
         self.assertEqual(acc.claimed, [7])
         self.assertEqual(self.sent()[-1]["rule"], "自動領取")
 
+    def _down_http(self, status=503):
+        from nekoradar.net import HttpError
+
+        def get_json(_self, url, params=None):
+            raise HttpError(url, status, "Service Unavailable" if status else "timed out")
+        return type("H", (), {"get_json": get_json})()
+
+    def test_steam_503_is_not_called_paid(self):
+        from nekoradar.steam_account import NeedsBaseGame
+        app = self.make()
+        app.steam = FakeAccount()
+        app.http = self._down_http(503)
+        with self.assertRaises(NeedsBaseGame) as cm:
+            app.claim_one(self._dlc())
+        self.assertIsNone(cm.exception.free)
+        self.assertNotIn("要付費", str(cm.exception))
+        self.assertIn("連不上 Steam", str(cm.exception))
+        b = app.base_game(self._dlc())
+        self.assertIsNone(b["free"])
+        self.assertEqual(b["name"], "AppID 99")
+        self.assertEqual(app.steam.claimed, [])
+
+    def test_steam_timeout_is_not_called_paid(self):
+        """The real HTTP client, every try timing out."""
+        import urllib.error
+        from unittest import mock
+        from nekoradar.net import Http
+        from nekoradar.steam_account import NeedsBaseGame
+        app = self.make()
+        app.steam = FakeAccount()
+        app.http = Http(min_interval=0, retries=1)
+        with mock.patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")), mock.patch("time.sleep"):
+            with self.assertRaises(NeedsBaseGame) as cm:
+                app.claim_one(self._dlc())
+            self.assertIsNone(app.base_game(self._dlc())["free"])
+        self.assertIsNone(cm.exception.free)
+        self.assertNotIn("要付費", str(cm.exception))
+        err = urllib.error.HTTPError("u", 503, "Service Unavailable", {}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=err), mock.patch("time.sleep"):
+            with self.assertRaises(NeedsBaseGame) as cm:
+                app.claim_one(self._dlc())
+        self.assertIsNone(cm.exception.free)
+
+    def test_unknown_item_is_not_an_outage(self):
+        app = self.make()
+        app.http = type("H", (), {"get_json": lambda self, url, params=None: {"response": {"store_items": []}}})()
+        self.assertIs(app.base_game(self._dlc())["free"], False)      # Steam answered: not a free game
+
+    def test_auto_claim_corrects_the_notice_after_an_outage(self):
+        from nekoradar.engine import ScanReport
+        app = self.make(CONFIG.replace('quiet_hours = ""', "auto_claim_steam = true"))
+        acc = FakeAccount()
+        app.steam = acc
+        dlc = self._dlc()
+        app.claimable = lambda: [dlc]
+        app.http = self._down_http(503)
+        self.assertEqual(app.auto_claim(ScanReport(), held=False, now=1000), set())
+        self.assertEqual(len(self.sent()), 1)
+        self.assertNotIn("要付費", self.sent()[0]["claim_error"])
+        mark = app.store.get("claim:steam:3")
+        self.assertEqual((mark["tries"], mark["told"], mark["wait_base"]), (0, "unknown", 99))  # not a failed try
+        app.auto_claim(ScanReport(), held=False, now=2000)            # Steam still down: no second notice
+        self.assertEqual(len(self.sent()), 1)
+        calls = []
+        app.http = self._base_http(True, calls)                       # Steam is back: the real answer
+        app.auto_claim(ScanReport(), held=False, now=1000 + 13 * 3600)  # also past the 12 h reset
+        self.assertEqual(len(self.sent()), 2)
+        self.assertIn("先加入主程式", self.sent()[1]["claim_error"])
+        self.assertEqual(app.store.get("claim:steam:3")["told"], "free")
+        asked = len(calls)
+        for t in (1000 + 14 * 3600, 1000 + 30 * 3600):
+            app.auto_claim(ScanReport(), held=False, now=t)
+        self.assertEqual(len(self.sent()), 2)                          # told once more, then quiet
+        self.assertEqual(len(calls), asked)
+        self.assertEqual(app.store.get("claim:steam:3")["tries"], 0)
+        self.assertEqual(acc.claimed, [])
+
+    def test_waiting_for_the_base_game_is_not_a_failed_try(self):
+        from nekoradar.engine import ScanReport
+        app = self.make(CONFIG.replace('quiet_hours = ""', "auto_claim_steam = true"))
+        app.steam = FakeAccount()
+        app.http = self._base_http(False)
+        dlc = self._dlc()
+        app.claimable = lambda: [dlc]
+        for t in range(5):                                             # more than the 3 tries a failure gets
+            app.auto_claim(ScanReport(), held=False, now=1000 + t * 13 * 3600)
+        self.assertEqual(app.store.get("claim:steam:3")["tries"], 0)
+        self.assertEqual(len(self.sent()), 1)
+        self.assertIn("要付費", self.sent()[0]["claim_error"])
+
     def test_off_by_default(self):
         app = self.make()
         app.steam = FakeAccount()

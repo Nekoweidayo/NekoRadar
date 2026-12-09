@@ -689,6 +689,26 @@ class ApiTest(unittest.TestCase):
         with mock.patch.object(selfupdate, "can_install", return_value=False):
             self.assertIn("前往下載", api.start_update()["error"])
 
+    def test_reads_the_release_again_first(self):
+        """Never the release from an earlier check: it may have been replaced since (like v0.1.1 was)."""
+        from nekoradar import updates
+        from nekoradar.gui.api import Api
+        api = Api(mock.Mock())
+        order = []
+        fresh = {"v": release(tag_name="v0.0.1")}          # what an old check left behind: refused
+
+        def check(force=False):
+            order.append(("check", force))
+            fresh["v"] = release()                          # GitHub now: the newer release
+        with mock.patch.object(selfupdate, "can_install", return_value=True), \
+                mock.patch.object(updates, "check", side_effect=check), \
+                mock.patch.object(updates, "latest_release", side_effect=lambda: order.append("read") or fresh["v"]), \
+                mock.patch.object(selfupdate, "download", side_effect=Cancelled()):
+            r = api.start_update()
+            api._update.wait(5)
+        self.assertEqual(order, [("check", True), "read"])
+        self.assertEqual(r["version"], NEW)
+
     def test_closed_while_github_is_asked(self):
         """The window closes (cancel_update) while start_update still reads the release: nothing downloads."""
         from nekoradar import updates

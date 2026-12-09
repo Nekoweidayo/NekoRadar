@@ -140,10 +140,36 @@ class Detect(unittest.TestCase):
         self.assertEqual({n for _, n in r.calls}, {"SteamPath", "ActiveUser"})
         self.assertTrue(all(p.name == "loginusers.vdf" for p in f.opened))
 
-    def test_real_reader_refuses_other_files(self):
-        for name in ("local.vdf", "config.vdf", "ssfn123"):
-            with self.subTest(name=name), self.assertRaises(OSError):
-                local_steam._read_file(Path("c:/steam/config") / name)
+    def test_real_reader_refuses_other_files_without_opening_them(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("local.vdf", "config.vdf", "ssfn123"):
+                path = Path(d) / name
+                path.write_text('"ConnectCache" { "x" "secret" }', encoding="utf-8")   # exists, readable
+                with self.subTest(name=name), mock.patch("builtins.open", side_effect=AssertionError("opened")) as o:
+                    with self.assertRaises(OSError):
+                        local_steam._read_file(path)
+                    o.assert_not_called()                                         # refused before opening
+
+    def test_real_reader_refuses_a_huge_file(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "loginusers.vdf"
+            path.write_bytes(b" " * (local_steam.MAX_BYTES + 1))
+            with self.assertRaises(OSError):
+                local_steam._read_file(path)
+            path.write_text(TWO_USERS, encoding="utf-8")
+            self.assertIn("neko_main", local_steam._read_file(path))
+
+    def test_ids_that_are_not_steamid64_are_ignored(self):
+        text = TWO_USERS.replace(B, "12345678901234567")                       # 17 digits, wrong prefix
+        self.assertEqual(local_steam.detect(reg(STEAM), files(text))["steamid"], A)
+
+    def test_active_user_out_of_range_is_ignored(self):
+        for bad in (-1, -12345, 1 << 32, (1 << 32) + 5):
+            active = {**STEAM, (local_steam.ACTIVE_KEY, "ActiveUser"): bad}
+            with self.subTest(bad=bad):
+                self.assertEqual(local_steam.detect(reg(active), files(TWO_USERS))["steamid"], B)
 
 
 class WishlistAuto(unittest.TestCase):

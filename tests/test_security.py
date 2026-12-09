@@ -79,7 +79,13 @@ class OpenBaseGameTest(unittest.TestCase):
                     discount_pct=100, free_to_keep=True, ends_at=4_000_000_000, extra={"steam_parent_appid": 99})
         paid = Deal(store="steam", id="9", title="Paid DLC", kind="dlc", price_final=50, price_original=100,
                     discount_pct=50, ends_at=4_000_000_000, extra={"steam_appid": 9, "steam_parent_appid": 99})
-        self.store.save_deals("s", [dlc, game, zero, negative, paid], 1)
+        zero_text = Deal(store="steam", id="10", title="Zero text", kind="dlc", price_final=0, price_original=100,
+                         discount_pct=100, free_to_keep=True, ends_at=4_000_000_000,
+                         extra={"steam_appid": 10, "steam_packageid": 11, "steam_parent_appid": "0"})
+        not_zero = Deal(store="steam", id="12", title="Odd price", kind="dlc", price_final=5, price_original=100,
+                        discount_pct=95, free_to_keep=True, ends_at=4_000_000_000,
+                        extra={"steam_appid": 12, "steam_packageid": 13, "steam_parent_appid": 99})
+        self.store.save_deals("s", [dlc, game, zero, negative, paid, zero_text, not_zero], 1)
         self.store.save_deals("e", [epic], 1)
         app = mock.Mock(store=self.store)
         self.api = Api(mock.Mock(require_app=lambda: app))
@@ -97,7 +103,8 @@ class OpenBaseGameTest(unittest.TestCase):
 
     def test_anything_else_opens_nothing(self):
         for key in ("steam:5", "steam:404", "steam://run/1", 99, None,
-                    "steam:6", "steam:7", "epic:x", "steam:9"):   # appid 0 / negative, other store, not a giveaway
+                    "steam:6", "steam:7", "epic:x", "steam:9",    # appid 0 / negative, other store, not a giveaway
+                    "steam:10", "steam:12"):                     # parent "0" as text; free_to_keep but not price 0
             self.assertIn("error", self.api.steam_open_base_game(key))
         self.assertEqual(self.opened, [])
         self.assertFalse(hasattr(self.api, "steam_open_game"))       # no way to pass a raw app id

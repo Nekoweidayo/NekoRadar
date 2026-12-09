@@ -29,6 +29,7 @@ class Source:
     label = ""
     description = ""
     defaults: dict[str, Any] = {}
+    hosts: dict[str, str] = {}          # host it asks -> store name the user knows, for "Steam 沒有回應"
     schema: list[dict[str, Any]] = []   # form fields for the UI
 
     def __init__(self, name: str, cfg: dict[str, Any], ctx: Context):

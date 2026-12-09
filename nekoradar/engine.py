@@ -39,12 +39,21 @@ def friendly_error(e: Exception) -> str:
     return str(e) or type(e).__name__
 
 
-STORE_HOSTS = {"steampowered.com": "Steam", "epicgames.com": "Epic", "github": "GitHub"}
+# Hosts the engine itself asks during a scan (shared price history); stores come from Source.hosts.
+_ENGINE_HOSTS = {"githubusercontent.com": "GitHub", "github.com": "GitHub"}
+
+
+def store_name(host: str) -> str:
+    """"Steam" for store.steampowered.com: from what each source type declares it talks to."""
+    hosts = {k: v for cls in registry.SOURCES.values() for k, v in getattr(cls, "hosts", {}).items()}
+    hosts.update(_ENGINE_HOSTS)
+    h = host.split(":")[0].lower()
+    return next((v for k, v in hosts.items() if h == k or h.endswith("." + k)), host)
 
 
 def _wait_text(host: str, secs: float, attempt: int, tries: int, err: Exception) -> str:
     """What a retry wait looks like to the user: "Steam 沒有回應，5 秒後重試（第 1/3 次）"."""
-    who = next((v for k, v in STORE_HOSTS.items() if k in host), host)
+    who = store_name(host)
     status = getattr(err, "status", None)
     why = ("沒有回應" if status is None else "限制了連線次數" if status == 429
            else f"暫時有問題（HTTP {status}）")

@@ -9,7 +9,7 @@ from unittest import mock
 from helpers import FakeHttp
 
 from nekoradar.config import load
-from nekoradar.engine import App, _wait_text
+from nekoradar.engine import App, _wait_text, store_name
 from nekoradar.gui.app import overall_percent
 from nekoradar import net
 from nekoradar.net import Http, HttpError
@@ -115,6 +115,13 @@ class ScanProgress(unittest.TestCase):
                          "Steam 限制了連線次數，2 秒後重試（第 1/3 次）")
         self.assertIn("Epic 暫時有問題（HTTP 503）",
                       _wait_text("store-site-backend-static.ak.epicgames.com", 8, 3, 3, HttpError("u", 503, "x")))
+
+    def test_store_names_come_from_the_sources(self):
+        self.assertEqual(store_name("store.steampowered.com"), "Steam")
+        self.assertEqual(store_name("steamcommunity.com"), "Steam")
+        self.assertEqual(store_name("store-site-backend-static.ak.epicgames.com"), "Epic")
+        self.assertEqual(store_name("raw.githubusercontent.com"), "GitHub")
+        self.assertEqual(store_name("notsteampowered.com.example"), "notsteampowered.com.example")
 
     def test_overall_percent(self):
         self.assertIsNone(overall_percent({"text": "準備中…"}))

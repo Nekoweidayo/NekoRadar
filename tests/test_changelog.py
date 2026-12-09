@@ -271,6 +271,22 @@ class ReleaseNotesFor010Test(unittest.TestCase):
         self.assertEqual(sum(map(len, lists[:2])), self.section.count("\n- ") + self.section.startswith("- "))
         self.assertEqual(lists[2][0], f"NekoRadar-{__version__}-setup.exe 833181d5de3d6bc3a1216aa93d69a7c96ecd3c7aa57c64f62ec70fcb9fa8535b")
 
+    def test_same_parser_as_the_app(self):
+        import release_notes
+        src = (ROOT / "tools" / "release_notes.py").read_text(encoding="utf-8")
+        self.assertIn("selfupdate.parse_sums(", src)
+        self.assertNotIn("def sums_lines", src)
+        with mock.patch.object(release_notes.selfupdate, "parse_sums", return_value={"x.exe": "ab" * 32}):
+            self.assertIn("- x.exe\n  " + "ab" * 32, release_notes.body(__version__, self.readme, "anything"))
+
+    def test_build_writes_sha256sums(self):
+        ps = (ROOT / "build.ps1").read_text(encoding="utf-8")
+        self.assertIn("Get-FileHash -Algorithm SHA256", ps)
+        self.assertIn('"dist\\SHA256SUMS"', ps)
+        self.assertIn("@($setup, $zip)", ps)
+        self.assertIn('"{0}  {1}"', ps)          # sha256sum format: hash, two spaces, file name
+        self.assertIn(".Hash.ToLower()", ps)
+
     def test_body_is_section_plus_hashes(self):
         self.assertTrue(self.body.startswith(self.section + "\n\n檔案 SHA-256\n- "))
 

@@ -163,7 +163,7 @@ function filteredDeals() {
   const f = S.f, q = f.q.trim().toLowerCase();
   return S.deals.filter((d) => !d.free_to_keep
     && (f.store === "all" || d.store === f.store)
-    && (f.kind === "all" || (f.kind === "game" ? d.kind === "game" : d.kind !== "game"))
+    && (f.kind === "all" || (f.kind === "other" ? !["game", "dlc", "bundle"].includes(d.kind) : d.kind === f.kind))
     && d.discount_pct >= f.min
     && (!f.matched || d.matched_rules.length)
     && (!f.hideOwned || !d.owned)
@@ -279,7 +279,8 @@ VIEWS.deals = () => {
     heroSection(frees),
     h("div", { class: "section-title" }, "特價中", h("small", { id: "deal-count" }), h("span", { class: "grow" }),
       h("span", { class: "title-tools" },
-        select(f.kind, [["game", "只看遊戲"], ["other", "DLC 和其他"], ["all", "全部類型"]], (v) => { f.kind = v; fillGrid(); }),
+        select(f.kind, [["game", "只看遊戲"], ["dlc", "只看 DLC"], ["bundle", "只看組合包"], ["other", "其他"], ["all", "全部類型"]],
+          (v) => { f.kind = v; fillGrid(); }),
         select(f.sort, SORTS, (v) => { f.sort = v; S.deals = sortDeals(S.deals, v); fillGrid(); }))),
     h("div", { class: "filters" },
       h("div", { class: "search" }, icon("search"), search),
@@ -377,6 +378,9 @@ async function openDeal(d) {
         } }, "不再顯示這款")),
       kvGrid([
         ["商店", `${STORE[d.store] || d.store} · ${KIND[d.kind] || d.kind}`],
+        d.included_count ? ["內容", `${d.included_count} 款` + (d.owned_count != null ? `，你已經有 ${d.owned_count} 款` : "")
+          + (d.owned_count && d.kind === "bundle" ? "。Steam 結帳時會扣掉你已經有的，實際價格可能更低" : "")] : null,
+        d.extra?.bundle_discount_pct ? ["組合包折扣", `另外再折 ${d.extra.bundle_discount_pct}%（已算進價格）`] : null,
         d.upcoming ? ["開始", `${d.starts_text}（${later(d.starts_at)}）`] : null,
         d.ends_at ? ["結束", `${d.ends_text}（${left(d.ends_at)}）`] : null,
         d.review_pct != null ? ["評價", `${d.review_label || ""} ${d.review_pct}%，${d.review_count.toLocaleString()} 則評論`] : null,
@@ -662,6 +666,8 @@ const SIMPLE = [
   { id: "title", text: "名稱包含", field: "title", op: "contains", text_value: true, ph: "例如：Hollow Knight", hint: "會直接到 Steam 搜尋這個名稱" },
   { id: "low", text: "現在是這台電腦記錄到的最低價", cond: { field: "at_history_low", op: "==", value: true } },
   { id: "owned", text: "不要通知我已經擁有的（需登入 Steam）", cond: { field: "owned", op: "!=", value: true } },
+  { id: "bundle", text: "只看組合包", cond: { field: "kind", op: "==", value: "bundle" },
+    hint: "沒勾的規則不會通知 Steam 組合包" },
 ];
 const isTrue = (c) => (c.op === "==" && c.value === true) || (c.op === "!=" && c.value === false);
 
@@ -675,7 +681,8 @@ function parseSimple(conds, match, expr) {
     const s = SIMPLE.find((x) => x.cond ? x.cond.field === c.field : x.field === c.field && x.op === c.op);
     if (!s || out[s.id] !== undefined) return null;
     if (s.cond) {
-      if (s.id === "owned" ? !(c.op === "!=" && c.value === true) : !isTrue(c)) return null;
+      const same = s.cond.value === true ? isTrue(c) : c.op === s.cond.op && c.value === s.cond.value;
+      if (s.id === "owned" ? !(c.op === "!=" && c.value === true) : !same) return null;
       out[s.id] = true;
     } else {
       out[s.id] = s.tags ? [].concat(c.value) : c.value;
@@ -805,6 +812,8 @@ const TEMPLATES = [
     rule: { conditions: [C.price(100), C.rev(80)] } },
   { icon: "down", name: "史低提醒", about: "價格是這台電腦記錄到的最低時通知",
     rule: { conditions: [{ field: "at_history_low", op: "==", value: true }, C.disc(1)] } },
+  { icon: "gift", name: "組合包特價", about: "裡面的遊戲正在特價的 Steam 組合包",
+    rule: { conditions: [{ field: "kind", op: "==", value: "bundle" }, C.disc(50), C.notOwned] } },
   { icon: "search", name: "指定遊戲", about: "等某款遊戲打折：直接到 Steam 搜尋它",
     rule: { conditions: [{ field: "title", op: "contains", value: "" }] } },
   { icon: "plus", name: "從空白開始", about: "自己勾選要哪些條件", rule: { conditions: [] } },

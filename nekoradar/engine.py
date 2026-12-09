@@ -111,6 +111,12 @@ class App:
         owned = self.owned_apps() if deal.store == "steam" else None
         appid = deal.extra.get("steam_appid")
         v["owned"] = None if owned is None or not appid else int(appid) in owned
+        inside = deal.extra.get("steam_included_appids")
+        if inside:  # a package or bundle: how many of its games are already in the library
+            v["included_count"] = len(inside)
+            v["owned_count"] = None if owned is None else sum(1 for a in inside if int(a) in owned)
+            if owned is not None:
+                v["owned"] = v["owned_count"] == len(inside)
         parent = deal.extra.get("steam_parent_appid")
         # A DLC whose base game the signed-in account lacks: the app offers "add the base game first".
         v["needs_base"] = int(parent) if parent and owned is not None and int(parent) not in owned else None

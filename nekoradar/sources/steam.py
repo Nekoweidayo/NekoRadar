@@ -25,14 +25,19 @@ APP_TYPES = {0: "game", 1: "demo", 2: "mod", 3: "video", 4: "dlc", 5: "guide", 6
              7: "video", 8: "series", 9: "episode", 10: "hardware", 11: "music", 12: "beta",
              13: "tool", 14: "advertising"}
 
+STORE_URL = "https://store.steampowered.com/"
+MAX_BUNDLES = 300  # bundles found through the games' purchase options, per scan
+
 _ROW = re.compile(r'<a [^>]*?data-ds-appid="(\d+)"[^>]*>(.*?)</a>', re.S)
+_OTHER_ROW = re.compile(r'<a [^>]*?data-ds-(package|bundle)id="(\d+)"', re.S)
 _DISCOUNT = re.compile(r'data-discount="(\d+)"')
 _FINAL = re.compile(r'data-price-final="(\d+)"')
 _TITLE = re.compile(r'<span class="title">(.*?)</span>', re.S)
 
 
 class SteamSource(Source):
-    defaults = {"cc": "tw", "language": "tchinese", "review_scope": "all", "only_discounted": True}
+    defaults = {"cc": "tw", "language": "tchinese", "review_scope": "all", "only_discounted": True,
+                "bundles": True}
     schema = [
         {"key": "cc", "label": "地區", "type": "text", "help": "Steam 國家代碼，例如 tw、hk、us、jp"},
         {"key": "language", "label": "語言", "type": "select", "options": [
@@ -40,6 +45,8 @@ class SteamSource(Source):
         {"key": "review_scope", "label": "好評率怎麼算", "type": "select",
          "options": [["all", "所有語言的評價"], ["language", "只算上面這個語言的評價"]]},
         {"key": "only_discounted", "label": "只保留有打折的", "type": "bool"},
+        {"key": "bundles", "label": "也找組合包特價", "type": "bool", "advanced": True,
+         "help": "包含這些遊戲、而且正在特價的組合包"},
         {"key": "interval_minutes", "label": "檢查間隔（分鐘）", "type": "number", "help": "留空＝用「設定」裡的預設值"},
     ]
 
@@ -47,10 +54,16 @@ class SteamSource(Source):
         raise NotImplementedError
 
     def fetch(self) -> list[Deal]:
+        # Search pages also list packages ("sub", e.g. a game + its DLC); they are kept here.
+        self.others: list[tuple[str, int]] = []
         ids = self.app_ids()
-        deals = self.details(ids)
+        bundles = self.cfg.get("bundles", True)
+        deals = self.details(ids, find_bundles=bundles)
+        if bundles:
+            deals += self.details(others=self.others + self._found_bundles)
         if self.cfg.get("only_discounted"):
-            deals = [d for d in deals if d.discount_pct > 0]
+            # A bundle's own fixed discount (always there) is not a sale; its games being on sale is.
+            deals = [d for d in deals if d.discount_pct > 0 and d.extra.get("on_sale", True)]
         return deals
 
     # ---------------------------------------------------------------- helpers
@@ -68,26 +81,44 @@ class SteamSource(Source):
                 cached = self.ctx.store.get(key) or {}
         return {int(k): v for k, v in cached.items()}
 
-    def details(self, app_ids: Iterable[int]) -> list[Deal]:
-        ids = list(dict.fromkeys(int(a) for a in app_ids))
+    def details(self, app_ids: Iterable[int] = (), others: Iterable[tuple[str, int]] = (),
+                find_bundles: bool = False) -> list[Deal]:
+        """Deals for app ids, and for ("packageid" | "bundleid", id) pairs. With find_bundles,
+        bundles on sale that contain these apps (from their purchase options) are collected
+        in self._found_bundles."""
+        ids = [("appid", int(a)) for a in dict.fromkeys(app_ids)] \
+            + list(dict.fromkeys((k, int(v)) for k, v in others))
+        self._found_bundles: list[tuple[str, int]] = []
         if not ids:
             return []
         tags = self.tag_names()
         deals: list[Deal] = []
+        found: dict[int, int] = {}  # bundle id -> best combined discount seen
         for i in range(0, len(ids), 50):
             chunk = ids[i:i + 50]
             payload = {
-                "ids": [{"appid": a} for a in chunk],
+                "ids": [{k: v} for k, v in chunk],
                 "context": {"language": self.cfg["language"], "country_code": self.cfg["cc"].upper()},
                 "data_request": {"include_basic_info": True, "include_tag_count": 20,
                                  "include_reviews": True, "include_assets": True,
-                                 "include_all_purchase_options": True},
+                                 "include_all_purchase_options": True, "include_included_items": True},
             }
             data = self.ctx.http.get_json(GET_ITEMS, {"input_json": json.dumps(payload)})
             for item in (data.get("response") or {}).get("store_items") or []:
                 deal = item_to_deal(item, tags, self.name, self.cfg["review_scope"])
                 if deal:
                     deals.append(deal)
+                if not find_bundles:
+                    continue
+                for o in item.get("purchase_options") or []:
+                    b = o.get("bundleid")
+                    # discount_pct is the games' sale; bundle_discount_pct (always on) is not counted
+                    if b and int(o.get("discount_pct") or 0) > 0:
+                        pct = int(o.get("combined_discount_pct") or o.get("discount_pct") or 0)
+                        found[int(b)] = max(found.get(int(b), 0), pct)
+        # A hundred games on sale can be in 300+ bundles: keep the biggest discounts.
+        best = sorted(found, key=lambda b: -found[b])[:MAX_BUNDLES]
+        self._found_bundles = [("bundleid", b) for b in best]
         return deals
 
 
@@ -98,12 +129,19 @@ def item_to_deal(item: dict[str, Any], tag_names: dict[int, str], source_name: s
     opt = item.get("best_purchase_option") or {}
     if not opt and not item.get("is_free"):
         return None  # not purchasable in this region
-    appid = item.get("appid") or item.get("id")
+    group = {1: "sub", 2: "bundle"}.get(item.get("item_type") or 0)  # 0 = app
+    appid = None if group else item.get("appid") or item.get("id")
     final = int(opt.get("final_price_in_cents") or 0) / 100
-    original = int(opt.get("original_price_in_cents") or opt.get("final_price_in_cents") or 0) / 100
-    discount = int(opt.get("discount_pct") or 0)
+    original = int(opt.get("price_before_bundle_discount") or opt.get("original_price_in_cents")
+                   or opt.get("final_price_in_cents") or 0) / 100
+    discount = int(opt.get("combined_discount_pct") or opt.get("discount_pct") or 0)
     if not discount and original > final > 0:
         discount = round(100 - final * 100 / original)
+    if group:
+        gid = int(item["id"])
+        deal_id, url = f"{group}{gid}", STORE_URL + (item.get("store_url_path") or f"{group}/{gid}/")
+    else:
+        deal_id, url = str(appid), f"{STORE_URL}app/{appid}/"
     ends = [d.get("discount_end_date") for d in opt.get("active_discounts") or [] if d.get("discount_end_date")]
     reviews = item.get("reviews") or {}
     summary = (reviews.get("summary_language_specific") if review_scope == "language" else None) \
@@ -120,13 +158,21 @@ def item_to_deal(item: dict[str, Any], tag_names: dict[int, str], source_name: s
     basic = item.get("basic_info") or {}
     tag_ids = [t.get("tagid") for t in item.get("tags") or []] or item.get("tagids") or []
     currency = _currency(opt.get("formatted_final_price", ""))
+    extra = {"steam_appid": appid, "steam_packageid": opt.get("packageid"),
+             "steam_parent_appid": (item.get("related_items") or {}).get("parent_appid")}
+    if group:
+        extra["steam_included_appids"] = [int(a) for a in item.get("included_appids") or []]
+    if group == "bundle":
+        extra["steam_bundleid"] = gid
+        extra["bundle_discount_pct"] = int(opt.get("bundle_discount_pct") or 0)
+        extra["on_sale"] = int(opt.get("discount_pct") or 0) > 0  # the games in it are on sale
     return Deal(
         store="steam",
-        id=str(appid),
+        id=deal_id,
         title=item.get("name") or f"App {appid}",
-        url=f"https://store.steampowered.com/app/{appid}/",
+        url=url,
         image=image,
-        kind=APP_TYPES.get(item.get("type", 0), "other"),
+        kind="bundle" if group else APP_TYPES.get(item.get("type", 0), "other"),
         currency=currency,
         price_final=final,
         price_original=original,
@@ -140,8 +186,7 @@ def item_to_deal(item: dict[str, Any], tag_names: dict[int, str], source_name: s
         developers=[d["name"] for d in basic.get("developers") or [] if d.get("name")],
         publishers=[d["name"] for d in basic.get("publishers") or [] if d.get("name")],
         source=source_name,
-        extra={"steam_appid": appid, "steam_packageid": opt.get("packageid"),
-               "steam_parent_appid": (item.get("related_items") or {}).get("parent_appid")},
+        extra=extra,
     )
 
 
@@ -189,6 +234,21 @@ def parse_search_html(text: str) -> list[dict[str, Any]]:
     return rows
 
 
+def parse_search_others(text: str) -> list[tuple[str, int]]:
+    """Package and bundle rows of a search results page, as ("packageid" | "bundleid", id).
+    A package of one single app is left out: that row is the app itself."""
+    out = []
+    for m in re.finditer(r'<a [^>]*?>', text):
+        tag = m.group(0)
+        hit = _OTHER_ROW.match(tag)
+        if not hit:
+            continue
+        if re.search(r'data-ds-appid="\d+"', tag):
+            continue
+        out.append((f"{hit.group(1)}id", int(hit.group(2))))
+    return out
+
+
 @source("steam_search")
 class SteamSearch(SteamSource):
     """Any Steam store search. `params` are passed to the search as-is, so
@@ -212,6 +272,7 @@ class SteamSearch(SteamSource):
             data = self.ctx.http.get_json(SEARCH, params)
             rows = parse_search_html(data.get("results_html", ""))
             ids += [r["appid"] for r in rows]
+            self.others = getattr(self, "others", []) + parse_search_others(data.get("results_html", ""))
             if (page + 1) * size >= int(data.get("total_count") or 0) or not rows:
                 break
         return ids
@@ -233,6 +294,7 @@ class SteamTerms(SteamSource):
                       "infinite": 1, "json": 1, "start": 0, "count": int(self.cfg["per_term"])}
             data = self.ctx.http.get_json(SEARCH, params)
             ids += [r["appid"] for r in parse_search_html(data.get("results_html", ""))]
+            self.others = getattr(self, "others", []) + parse_search_others(data.get("results_html", ""))
         return ids
 
 

@@ -286,8 +286,16 @@ class Rule:
             return False
         return True
 
+    @property
+    def mentions_kind(self) -> bool:
+        return any(c.field == "kind" for c in self.conditions) or bool(re.search(r"\bkind\b", self.expr or ""))
+
     def matches(self, deal: Deal, values: dict[str, Any] | None = None) -> bool:
         if not self.enabled or not self.applies_to(deal):
+            return False
+        # Steam bundles and packages on sale only reach rules that ask for a type: their review
+        # counts are the sum of every game inside, so "top 10 by reviews" would be all bundles.
+        if deal.store == "steam" and deal.kind == "bundle" and not deal.free_to_keep and not self.mentions_kind:
             return False
         values = deal.fields() if values is None else values
         if self.conditions:

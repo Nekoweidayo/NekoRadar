@@ -116,5 +116,88 @@ class SteamSources(unittest.TestCase):
         self.assertEqual([d.id for d in deals], ["1361210"])
 
 
+def _app(appid, options):
+    best = options[0]
+    return {"item_type": 0, "id": appid, "appid": appid, "success": 1, "visible": True, "name": f"Game {appid}",
+            "type": 0, "best_purchase_option": best, "purchase_options": options}
+
+
+SALE_BUNDLE = {"item_type": 2, "id": 98115, "success": 1, "visible": True, "name": "Edge Collection",
+               "store_url_path": "bundle/98115/Edge_Collection", "included_appids": [10, 20, 30],
+               "reviews": {"summary_filtered": {"review_count": 500000, "percent_positive": 90}},
+               "best_purchase_option": {"bundleid": 98115, "final_price_in_cents": "107400",
+                                        "original_price_in_cents": "114700", "discount_pct": 6,
+                                        "bundle_discount_pct": 5, "price_before_bundle_discount": "120800",
+                                        "combined_discount_pct": 11, "formatted_final_price": "NT$ 1,074.00"}}
+FIXED_BUNDLE = {"item_type": 2, "id": 232, "success": 1, "visible": True, "name": "Complete Pack",
+                "store_url_path": "bundle/232/Complete_Pack", "included_appids": [10, 40],
+                "best_purchase_option": {"bundleid": 232, "final_price_in_cents": "236200", "bundle_discount_pct": 10,
+                                         "price_before_bundle_discount": "262800", "combined_discount_pct": 10,
+                                         "formatted_final_price": "NT$ 2,362.00"}}
+SUB = {"item_type": 1, "id": 1686532, "success": 1, "visible": True, "name": "Game + DLC",
+       "store_url_path": "sub/1686532/", "included_appids": [10, 11],
+       "best_purchase_option": {"packageid": 1686532, "final_price_in_cents": "116000",
+                                "original_price_in_cents": "145000", "discount_pct": 20,
+                                "active_discounts": [{"discount_end_date": 1797530400}],
+                                "formatted_final_price": "NT$ 1,160.00"}}
+
+
+class SteamBundles(unittest.TestCase):
+    def http(self):
+        app = _app(10, [{"packageid": 1, "final_price_in_cents": "500", "original_price_in_cents": "1000",
+                         "discount_pct": 50, "formatted_final_price": "NT$ 5"},
+                        {"bundleid": 98115, "discount_pct": 6, "bundle_discount_pct": 5},
+                        {"bundleid": 232, "bundle_discount_pct": 10}])        # fixed discount only: not a sale
+        http = FakeHttp()
+        http.routes["https://api.steampowered.com/IStoreBrowseService/GetItems/v1/"] = {
+            "response": {"store_items": [app, SALE_BUNDLE, FIXED_BUNDLE, SUB]}}
+        rows = ('<a href="x" data-ds-appid="10" data-ds-itemkey="App_10"><span class="title">Game</span></a>'
+                '<a href="y" data-ds-packageid="1686532" data-ds-appid="10,11" data-ds-itemkey="Sub_1686532"></a>'
+                '<a href="z" data-ds-packageid="777" data-ds-appid="10" data-ds-itemkey="Sub_777"></a>')
+        http.routes["https://store.steampowered.com/search/results/"] = {"results_html": rows, "total_count": 3}
+        return http
+
+    def test_search_rows_with_packages(self):
+        from nekoradar.sources.steam import parse_search_others
+        rows = self.http().routes["https://store.steampowered.com/search/results/"]["results_html"]
+        self.assertEqual(parse_search_others(rows), [("packageid", 1686532)])   # a one-game package is the game
+        self.assertEqual(parse_search_others('<a data-ds-bundleid="5" data-ds-appid="1,2">'), [("bundleid", 5)])
+
+    def test_bundle_prices(self):
+        d = item_to_deal(SALE_BUNDLE, {}, "s")
+        self.assertEqual((d.id, d.kind, d.url), ("bundle98115", "bundle",
+                                                 "https://store.steampowered.com/bundle/98115/Edge_Collection"))
+        self.assertEqual((d.price_final, d.price_original, d.discount_pct), (1074.0, 1208.0, 11))
+        self.assertTrue(d.extra["on_sale"])
+        self.assertEqual(d.extra["bundle_discount_pct"], 5)
+        self.assertIsNone(d.extra["steam_appid"])
+        self.assertIsNone(d.extra["steam_packageid"])                           # never auto-claimed
+        self.assertFalse(item_to_deal(FIXED_BUNDLE, {}, "s").extra["on_sale"])
+        s = item_to_deal(SUB, {}, "s")
+        self.assertEqual((s.id, s.kind, s.discount_pct, s.extra["steam_packageid"]), ("sub1686532", "bundle", 20, 1686532))
+        self.assertEqual(s.extra["steam_included_appids"], [10, 11])
+
+    def test_search_finds_packages_and_bundles_on_sale(self):
+        src = SteamSearch("s", {"pages": 1}, Context(self.http(), Store(":memory:"), {}))
+        ids = sorted(d.id for d in src.fetch())
+        self.assertEqual(ids, ["10", "bundle98115", "sub1686532"])               # not the fixed-discount bundle
+
+    def test_bundles_can_be_turned_off(self):
+        src = SteamSearch("s", {"pages": 1, "bundles": False}, Context(self.http(), Store(":memory:"), {}))
+        self.assertEqual([d.id for d in src.fetch()], ["10"])
+
+    def test_rules_skip_bundles_unless_they_ask(self):
+        from nekoradar.rules import Rule
+        d = item_to_deal(SALE_BUNDLE, {}, "s")
+        plain = Rule.from_config({"name": "a", "conditions": [{"field": "discount_pct", "op": ">=", "value": 5}]})
+        typed = Rule.from_config({"name": "b", "conditions": [{"field": "kind", "op": "==", "value": "bundle"}]})
+        expr = Rule.from_config({"name": "c", "expr": "kind == 'bundle' and discount_pct > 5"})
+        self.assertFalse(plain.matches(d))
+        self.assertTrue(typed.matches(d))
+        self.assertTrue(expr.matches(d))
+        d.free_to_keep = True                                                    # a free bundle still reaches everyone
+        self.assertTrue(plain.matches(d))
+
+
 if __name__ == "__main__":
     unittest.main()

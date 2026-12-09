@@ -88,7 +88,8 @@ def main(argv: list[str] | None = None) -> int:
 
     ctx = Context(PatientHttp(), Store(":memory:"), {})
     cfg = {"cc": args.cc, "language": "english", "params": {"specials": 1},
-           "pages": args.max_pages, "page_size": 100, "only_discounted": True}
+           "pages": args.max_pages, "page_size": 100, "only_discounted": True,
+           "bundles": False}  # the shared data is per app id; bundles have none
     on_sale = SteamSearch("collector", cfg, ctx).fetch()
     if not on_sale:
         log.error("Steam returned no discounted games; not touching the data")

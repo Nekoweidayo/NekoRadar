@@ -224,6 +224,16 @@ class AutoClaimTest(EngineTest):
         self.assertTrue(app.claim_one(self._dlc()))                  # stale cache, but a fresh read has it
         self.assertEqual(acc.claimed, [7])
 
+    def test_bundle_counts_owned_games(self):
+        app = self.make()
+        app.steam = FakeAccount()                                     # owns app 1
+        b = Deal(store="steam", id="bundle5", title="B", kind="bundle", price_final=10, price_original=20,
+                 discount_pct=50, extra={"steam_appid": None, "steam_included_appids": [1, 2, 3]})
+        v = app.values(b)
+        self.assertEqual((v["included_count"], v["owned_count"], v["owned"]), (3, 1, False))
+        b.extra["steam_included_appids"] = [1]
+        self.assertTrue(app.values(b)["owned"])
+
     def test_needs_base_flag(self):
         app = self.make()
         app.steam = FakeAccount()

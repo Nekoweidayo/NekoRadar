@@ -1863,6 +1863,7 @@ const UPDATE_BUSY = ["preparing", "downloading", "installing"];
 function showUpdate() {
   const u = S.update;
   const api = window.pywebview.api;
+  let closing = false;   // installing: the bridge may go away as NekoRadar quits, that is no error
   let alive = true;   // the window is open: once closed, nothing goes on (the Steam sign-in window does the same)
   const bar = h("i", {}), line = h("div", { class: "what", role: "status" }, "");
   const progress = h("div", { class: "update-progress", hidden: true }, h("div", { class: "bar" }, bar), line);
@@ -1891,14 +1892,20 @@ function showUpdate() {
       if (r?.error) { draw({ stage: "error", error: r.error }); return; }
       draw(r);
       let st = r;
-      while (alive && (st.stage === "preparing" || st.stage === "downloading")) {
+      // installing too: the installer must still run 3 seconds later before NekoRadar closes, and if it
+      // ended at once (an antivirus, say) the job turns to error, which the window has to show
+      while (alive && UPDATE_BUSY.includes(st.stage)) {
+        closing = st.stage === "installing";
         await new Promise((res) => setTimeout(res, 400));
         if (!alive) break;
         st = await api.update_status();
         if (!st?.stage) break;
+        closing = false;
         draw(st);
       }
-    } catch { if (alive) draw({ stage: "error", error: "NekoRadar 沒有回應" }); }  // plain words only, never the exception text
+    } catch {  // plain words only, never the exception text; while installing, NekoRadar is closing itself
+      if (alive && !closing) draw({ stage: "error", error: "NekoRadar 沒有回應" });
+    }
     finally { go.disabled = false; }
   }
   const close = openModal(`NekoRadar ${u.latest} 可以下載了`, [

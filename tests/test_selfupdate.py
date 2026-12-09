@@ -627,7 +627,7 @@ const realTimeout = setTimeout;
 setTimeout = (f, ms) => realTimeout(f, 0);                 // the window polls every 400 ms: make it instant
 const tick = (ms = 5) => new Promise((r) => realTimeout(r, ms));
 let modal = null;
-function openModal(title, body, buttons, opts) { modal = { buttons, opts, open: true };
+function openModal(title, body, buttons, opts) { modal = { body, buttons, opts, open: true };
   return () => { if (modal.open) { modal.open = false; opts.onClose?.(); } }; }
 const notesEl = () => new Node("div"); const call = async () => {}; const toast = () => {};
 const counts = { start: 0, status: 0, cancel: 0 };
@@ -639,7 +639,7 @@ const window = { pywebview: { api: {
 const S = { update: { latest: "0.1.2", current: "0.1.1", url: "https://x", can_install: true, notes_blocks: [] } };
 const look = () => { const [later, page, cancel, go] = modal.buttons;
   return { later: !later.hidden, page: !page.hidden, cancel: !cancel.hidden, go: !go.hidden, goDisabled: go.disabled,
-           cancelLabel: label(cancel) }; };
+           cancelLabel: label(cancel), goLabel: go.textContent || label(go), text: modal.body[2].kids[1].textContent }; };
 const dl = (done) => ({ stage: "downloading", done, total: 100 });
 async function main() {
   const out = {};
@@ -659,12 +659,21 @@ async function main() {
   modal.open = false; modal.opts.onClose();
   const polled = counts.status; await tick(30);
   out.b = { polledMore: counts.status - polled, cancels: counts.cancel };
-  // C: download finished: installing hides everything but the text
+  // C: download finished: installing hides everything but the text, and keeps asking
   for (const k in counts) counts[k] = 0;
   showUpdate(); modal.buttons[3].click(); await tick();
   statusAnswers = [{ stage: "installing", done: 100, total: 100 }];
   startAnswer(dl(10)); await tick(30);
   out.installing = look(); out.c = { ...counts };
+  modal.open = false; modal.opts.onClose(); await tick(10);
+  // D: the installer ended at once: installing turns to error, which the window must show
+  for (const k in counts) counts[k] = 0;
+  showUpdate(); modal.buttons[3].click(); await tick();
+  const inst = { stage: "installing", done: 100, total: 100 };
+  statusAnswers = [inst, inst, { stage: "error", done: 100, total: 100, error: "安裝程式一啟動就結束了（可能被防毒軟體擋下）" }];
+  startAnswer(dl(10)); await tick(40);
+  out.failed = look(); out.d = { ...counts };
+  modal.open = false; modal.opts.onClose(); await tick(10);
   process.stdout.write(JSON.stringify(out));
 }
 """
@@ -693,10 +702,16 @@ async function main() {
         self.assertEqual({k: out["downloading"][k] for k in only_cancel}, only_cancel)
         self.assertGreaterEqual(out["b"]["cancels"], 1)
         self.assertEqual(out["b"]["polledMore"], 0)
-        # installing: no buttons to press, the polling ends by itself
+        # installing: no buttons to press, and it keeps asking (the job may still turn to error)
         self.assertEqual({k: out["installing"][k] for k in only_cancel},
                          {"later": False, "page": False, "cancel": False, "go": False})
-        self.assertEqual(out["c"]["status"], 1)
+        self.assertGreater(out["c"]["status"], 1)
+        # the installer ended at once: the error and 再試一次 show up, the polling stops
+        self.assertIn("沒有安裝：安裝程式一啟動就結束了", out["failed"]["text"])
+        self.assertEqual({k: out["failed"][k] for k in only_cancel},
+                         {"later": True, "page": True, "cancel": False, "go": True})
+        self.assertEqual(out["failed"]["goLabel"], "再試一次")
+        self.assertEqual(out["d"]["status"], 3)
 
     @unittest.skipUnless(jsrun.NODE, "Node.js is not installed")
     def test_status_lines(self):

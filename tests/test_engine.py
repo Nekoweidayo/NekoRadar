@@ -507,6 +507,18 @@ class StoreTest(unittest.TestCase):
         self.assertFalse(plain.matches(s.deal("steam:bundle5")))
         s.close()
 
+    def test_loading_keeps_a_flag_already_saved(self):
+        from nekoradar.rules import KIND_RULES_ONLY
+        s = Store(":memory:")
+        # Saved by 0.1.1 with an explicit value that differs from what _load would guess.
+        flagged = Deal(store="steam", id="bundle8", title="B", kind="bundle", price_final=10, price_original=20,
+                       discount_pct=50, ends_at=4_000_000_000,
+                       extra={"steam_appid": None, "steam_included_appids": [1], KIND_RULES_ONLY: False})
+        s.save_deals("s", [flagged], 1)
+        self.assertIs(s.deal("steam:bundle8").extra[KIND_RULES_ONLY], False)
+        self.assertIs(s.active_deals()[0].extra[KIND_RULES_ONLY], False)
+        s.close()
+
     def test_renotify_modes(self):
         s = Store(":memory:")
         d = Deal(store="steam", id="1", title="x", price_final=100, discount_pct=50, ends_at=1000)

@@ -245,6 +245,26 @@ class AutoClaimTest(EngineTest):
         self.assertEqual(events[2][1], "手動領取《Free A》（Steam）：失敗。Steam 拒絕存取")
         self.assert_no_account(app)
 
+    def test_claim_page_tells_new_lines_from_0_1_0_ones(self):
+        """The 紀錄 page shows 「打開商店頁面」 only for one-claim lines; 0.1.0's batch line keeps its game names."""
+        import jsrun
+        if not jsrun.NODE:
+            self.skipTest("Node.js is not installed")
+        from nekoradar.engine import ScanReport
+        app = self.claim_app()
+        app.claimable = lambda: [self.free("2", "Free A")]
+        app.auto_claim(ScanReport(), held=False, now=1000)
+        new = next(e for e in app.store.events() if e["kind"] == "claim")
+        old = {"kind": "claim", "level": "info", "message": "已自動領取 2 款到 Steam 收藏庫",
+               "data": [{"key": "steam:1", "title": "A", "url": "u1", "discount_pct": 100, "price_text": "免費"},
+                        {"key": "steam:2", "title": "B", "url": "u2", "discount_pct": 100, "price_text": "免費"}]}
+        other = {"kind": "notify", "data": [{"key": "k", "title": "C", "result": "x"}]}
+        half = {"kind": "claim", "data": [new["data"][0], old["data"][0]]}
+        got = jsrun.call([jsrun.function("isClaimLine")], "isClaimLine",
+                         [[new], [old], [other], [half], [{"kind": "claim", "data": None}]])
+        self.assertEqual(got, [True, False, False, False, False])
+        self.assertIn("const items = (e) => isClaimLine(e) ?", jsrun.source())
+
     def test_dlc_needs_the_base_game(self):
         app = self.make()
         app.steam = FakeAccount()

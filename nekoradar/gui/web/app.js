@@ -1223,6 +1223,11 @@ VIEWS.notifiers = () => {
 };
 
 // ------------------------------------------------------------------ activity
+// One claim, one line (App.log_claim, 0.1.1): the line names the game, every data item has a result.
+// 0.1.0's 「已自動領取 N 款」 lists its games in data without one: those still show their names.
+function isClaimLine(e) {
+  return e?.kind === "claim" && Array.isArray(e.data) && e.data.length > 0 && e.data.every((d) => d && d.result);
+}
 VIEWS.activity = () => {
   const box = h("div", { class: "log" }, h("div", { class: "muted" }, "讀取中…"));
   const item = (d) => {
@@ -1234,7 +1239,7 @@ VIEWS.activity = () => {
     let evs;
     try { evs = await call("events", 300); } catch { box.replaceChildren(h("div", { class: "muted" }, "讀不到紀錄")); return; }
     // A claim line already names the game: its item is just the way to the store page.
-    const items = (e) => e.kind === "claim" ? e.data.filter((d) => d.url).map((d) =>
+    const items = (e) => isClaimLine(e) ? e.data.filter((d) => d.url).map((d) =>
       h("button", { type: "button", class: "linkish", onclick: () => call("open_url", d.url).catch(() => {}) }, "打開商店頁面"))
       : e.data.map(item);
     box.replaceChildren(...(evs.length ? evs.map((e) => h("div", { class: `ev ${["error", "warn"].includes(e.level) ? e.level : ""}` },

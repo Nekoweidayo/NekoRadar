@@ -2,38 +2,17 @@
 
 Every state says who is slow or refusing, why, what NekoRadar does about it and whether the user
 needs to do anything; never the vague 「還在等」 the old wording used."""
-import json
-import re
-import shutil
-import subprocess
 import unittest
-from pathlib import Path
 
-APP_JS = Path(__file__).resolve().parents[1] / "nekoradar" / "gui" / "web" / "app.js"
-NODE = shutil.which("node")
+import jsrun
 
-
-def _function(src: str, start: str) -> str:
-    i = src.index(start)
-    depth, j = 0, src.index("{", i)
-    for j in range(j, len(src)):
-        depth += {"{": 1, "}": -1}.get(src[j], 0)
-        if depth == 0:
-            return src[i:j + 1]
-    raise ValueError(start)
+APP_JS = jsrun.APP_JS
+NODE = jsrun.NODE
 
 
 def messages(cases: list[tuple[dict, float]]) -> list[dict]:
-    src = APP_JS.read_text(encoding="utf-8")
-    code = "\n".join([
-        re.search(r"^const pad = .*$", src, re.M).group(0),
-        re.search(r"^const dur = .*$", src, re.M).group(0),
-        _function(src, "function progressMessage("),
-        f"const cases = {json.dumps(cases, ensure_ascii=False)};",
-        "process.stdout.write(JSON.stringify(cases.map(([p, t]) => progressMessage(p, t))));",
-    ])
-    out = subprocess.run([NODE, "-e", code], capture_output=True, check=True)
-    return json.loads(out.stdout.decode("utf-8"))
+    pieces = [jsrun.const("pad"), jsrun.const("dur"), jsrun.function("progressMessage")]
+    return jsrun.call(pieces, "progressMessage", [list(c) for c in cases])
 
 
 STEAM = {"name": "Steam 特價", "index": 0, "count": 2, "store": "Steam", "started": 1000, "updated": 1000}

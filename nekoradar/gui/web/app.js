@@ -1833,6 +1833,15 @@ function showUpdate() {
   ]);
 }
 
+// What the first window after starting shows: the 快速上手 guide on a fresh install (and this version
+// counts as seen, so its notes never pop up later), this version's notes once after an update
+// (api.whats_new decides with changelog.should_show), or nothing. save: the ui.json patch to store.
+function whatsNewAction(ui, wn, version) {
+  if (!ui?.seen_intro) return { show: "guide", save: { seen_intro: true, seen_changelog: version } };
+  if (wn && !wn.error && wn.auto && wn.version) return { show: "notes", save: { seen_changelog: wn.version } };
+  return { show: "none", save: null };
+}
+
 // ------------------------------------------------------------------ start
 async function boot() {
   $$("[data-icon]").forEach((i) => i.append(icon(i.dataset.icon)));
@@ -1854,8 +1863,10 @@ async function boot() {
   // First run: the guide. After an update: this version's notes, once (changelog.should_show).
   let wn = null;
   try { wn = await window.pywebview.api.whats_new(); } catch {}
-  if (!S.ui.seen_intro) { showGuide("start"); saveUi({ seen_intro: true, seen_changelog: S.info.version }).catch(() => {}); }
-  else if (wn && !wn.error && wn.auto) { showWhatsNew(wn); saveUi({ seen_changelog: wn.version }).catch(() => {}); }
+  const first = whatsNewAction(S.ui, wn, S.info.version);
+  if (first.show === "guide") showGuide("start");
+  else if (first.show === "notes") showWhatsNew(wn);
+  if (first.save) saveUi(first.save).catch(() => {});
   setTimeout(() => checkUpdate(), 4000);
 }
 window.addEventListener("pywebviewready", boot);

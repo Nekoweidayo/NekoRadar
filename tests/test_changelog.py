@@ -5,6 +5,8 @@ from unittest import mock
 from nekoradar import __version__, changelog
 from nekoradar.gui.api import Api
 
+import jsrun
+
 ROOT = Path(__file__).resolve().parents[1]
 
 README = """# NekoRadar
@@ -133,6 +135,44 @@ class ApiTest(unittest.TestCase):
             r = Api(mock.Mock()).check_update(True)
         self.assertEqual(r["notes_blocks"], [{"type": "heading", "text": "新功能"},
                                              {"type": "list", "items": ["很棒"]}])
+
+
+@unittest.skipUnless(jsrun.NODE, "Node.js is not installed")
+class FirstWindowTest(unittest.TestCase):
+    """app.js whatsNewAction with the real Api.whats_new: what opens after starting, and what is saved."""
+
+    def start(self, ui, version=__version__, wn=None):
+        """One start of the window: returns (what it shows, ui.json afterwards)."""
+        if wn is None:
+            with mock.patch("nekoradar.gui.api.__version__", version):
+                wn = Api(mock.Mock(ui=dict(ui))).whats_new()
+        r = jsrun.call([jsrun.function("whatsNewAction")], "whatsNewAction", [[ui, wn, version]])[0]
+        return r["show"], {**ui, **(r["save"] or {})}
+
+    def test_fresh_install_gets_the_guide_and_never_the_notes(self):
+        show, ui = self.start({})
+        self.assertEqual(show, "guide")
+        self.assertEqual(ui, {"seen_intro": True, "seen_changelog": __version__})
+        self.assertEqual(self.start(ui)[0], "none")
+
+    def test_updated_from_0_1_0_shows_the_notes_once(self):
+        show, ui = self.start({"seen_intro": True, "theme": "dark"})      # 0.1.0 never wrote seen_changelog
+        self.assertEqual(show, "notes")
+        self.assertEqual(ui, {"seen_intro": True, "theme": "dark", "seen_changelog": __version__})
+        self.assertEqual(self.start(ui), ("none", ui))                   # the next start stays quiet
+
+    def test_already_seen(self):
+        ui = {"seen_intro": True, "seen_changelog": __version__}
+        self.assertEqual(self.start(ui), ("none", ui))
+
+    def test_going_back_to_an_older_version_stays_quiet(self):
+        ui = {"seen_intro": True, "seen_changelog": "9.0.0"}
+        self.assertEqual(self.start(ui), ("none", ui))                   # and seen_changelog is not lowered
+
+    def test_whats_new_failing_shows_nothing_and_saves_nothing(self):
+        ui = {"seen_intro": True, "seen_changelog": "0.1.0"}
+        for wn in ({"error": "讀不到 README"}, False):                    # an error answer, or the call threw
+            self.assertEqual(self.start(ui, wn=wn), ("none", ui))
 
 
 if __name__ == "__main__":

@@ -1743,15 +1743,17 @@ window.nd = {
       const sent = Object.values(data.sent || {}).reduce((a, b) => a + b, 0);
       const fetched = Object.values(data.fetched || {}).reduce((a, b) => a + b, 0);
       const errs = Object.entries(data.errors || {}).filter(([k]) => !(data.steam_lost && k === "steam"));
-      if (data.steam_lost) {
-        toast(`Steam 登入失效：${data.steam_lost}。\n到「設定」→「Steam 帳號與自動領取」按「重新登入」，重新掃 QR Code。`, "error", 15000);
-        refreshSteam().then(() => { if (S.view === "settings") rerender(); }).catch(() => {});
-      }
+      const summary = Object.keys(data.fetched || {}).length
+        ? `檢查完成，找到 ${fetched} 款${sent ? `，送出 ${sent} 則通知` : ""}${data.held ? "。現在是勿擾時段，結束後再通知" : ""}` : "";
       if (data.claimed?.length) toast(`已自動領取到 Steam 收藏庫：\n${data.claimed.join("\n")}`, "ok", 9000);
-      if (errs.length) toast(`有些項目失敗：\n${errs.map(([k, v]) => `${k.replace(/^claim:/, "領取 ")}：${v}`).join("\n")}`, "error", 9000);
-      else if (Object.keys(data.fetched || {}).length) {
-        toast(`檢查完成，找到 ${fetched} 款${sent ? `，送出 ${sent} 則通知` : ""}${data.held ? "。現在是勿擾時段，結束後再通知" : ""}`);
-      }
+      if (data.steam_lost) {
+        // One toast: the sign-in problem, with the scan summary under it instead of a second toast.
+        toast(`Steam 登入已失效：${data.steam_lost}。\n到「設定」→「Steam 帳號與自動領取」按「重新登入」，重新掃 QR Code。`
+          + (errs.length ? `\n其他失敗：${errs.map(([k, v]) => `${k.replace(/^claim:/, "領取 ")}：${v}`).join("；")}` : summary ? `\n${summary}` : ""),
+          "error", 15000);
+        refreshSteam().then(() => { if (S.view === "settings") rerender(); }).catch(() => {});
+      } else if (errs.length) toast(`有些項目失敗：\n${errs.map(([k, v]) => `${k.replace(/^claim:/, "領取 ")}：${v}`).join("\n")}`, "error", 9000);
+      else if (summary) toast(summary);
       (async () => {
         await refreshState(); await reloadDeals();
         if (S.view === "activity" || S.view === "sources") rerender();

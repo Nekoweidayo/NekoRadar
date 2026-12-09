@@ -1169,7 +1169,7 @@ VIEWS.sources = () => {
       // Outside the 2-line description, so the account is never cut off.
       on && wish ? h("div", { class: "who" }, wish.via === "local"
         ? `讀這台電腦 Steam 用戶端帳號${wish.name ? `「${wish.name}」` : ""}的公開願望清單`
-        : wish.via === "signed_in" ? `讀登入的 Steam 帳號${wish.name ? `「${wish.name}」` : ""}的願望清單`
+        : wish.via === "signed_in" ? `讀登入的 Steam 帳號${wish.name ? `「${wish.name}」` : ""}的公開願望清單`
         : wish.via === "config" ? "讀設定檔裡指定的 SteamID 的公開願望清單" : null) : null,
       h("div", { class: "foot" },
         h("span", { class: `dot ${dot}` }), h("span", {}, status),

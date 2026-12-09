@@ -1613,7 +1613,6 @@ function setBusy(on, text) {
 // Scan progress: which source, what step, how far, how long, and why it waits (Steam not answering).
 let progTimer = null;
 const dur = (s) => { s = Math.max(0, Math.round(s)); const m = Math.floor(s / 60); return m ? `${m} 分 ${pad(s % 60)} 秒` : `${s} 秒`; };
-const overallPct = (p) => (p.count ? Math.min(100, Math.floor(100 * ((p.index || 0) + (p.fraction || 0)) / p.count)) : null);
 function showProgress(p) {
   S.progress = p;
   setBusy(true);
@@ -1628,17 +1627,23 @@ function hideProgress() {
 function drawProgress() {
   const p = S.progress;
   if (!p) return;
-  const t = now(), elapsed = t - (p.started || t), quiet = t - (p.updated || t);
-  const pct = overallPct(p);
+  const t = now(), elapsed = t - (p.started || t);
+  const pct = p.percent ?? null;  // computed once, in Python (progress.ScanProgress)
   const box = $("#scan-progress");
   $(".bar i", box).style.width = `${pct ?? 2}%`;
   $(".bar", box).setAttribute("aria-valuenow", String(pct ?? 0));
   const where = p.name ? `「${p.name}」${p.count > 1 ? `（${p.index + 1}/${p.count}）` : ""}` : "";
-  const slow = !p.note && quiet > 20;
-  const what = p.note ? `${where} ${p.note}`.trim()
-    : [where, p.text].filter(Boolean).join(" · ") + (slow ? `　${dur(quiet)}沒有新進度，商店回應比較慢，還在等` : "");
+  // A retry wait counts down to p.until and then goes away; the retried request starts then,
+  // so "no news for a while" counts from there too.
+  const wait = p.note && p.until ? p.until - t : 0;
+  const quiet = t - Math.max(p.updated || t, p.until || 0);
+  const slow = wait <= 0 && quiet > 20;
+  const retry = p.retry ? `（${p.retry}）` : "";
+  const why = p.note ? `${p.note}，已經重試${retry}，還在等` : "商店回應比較慢，還在等";
+  const what = wait > 0 ? `${where} ${p.note}，${Math.max(1, Math.ceil(wait))} 秒後重試${retry}`.trim()
+    : [where, p.text].filter(Boolean).join(" · ") + (slow ? `　${dur(quiet)}沒有新進度，${why}` : "");
   const w = $(".what", box);
-  w.textContent = what || "檢查中…"; w.title = what; w.classList.toggle("waiting", !!p.note || slow);
+  w.textContent = what || "檢查中…"; w.title = what; w.classList.toggle("waiting", wait > 0 || slow);
   // Time left: from how far along it is, or early on from how long the same sources took last time.
   let left = null;
   if (pct != null && pct >= 15 && pct < 100) left = elapsed * (100 - pct) / pct;

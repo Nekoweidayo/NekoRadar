@@ -51,13 +51,12 @@ def store_name(host: str) -> str:
     return next((v for k, v in hosts.items() if h == k or h.endswith("." + k)), host)
 
 
-def _wait_text(host: str, secs: float, attempt: int, tries: int, err: Exception) -> str:
-    """What a retry wait looks like to the user: "Steam 沒有回應，5 秒後重試（第 1/3 次）"."""
-    who = store_name(host)
+def _wait_reason(host: str, err: Exception) -> str:
+    """Why a retry waits, in the user's words: "Steam 沒有回應". The UI adds the countdown."""
     status = getattr(err, "status", None)
     why = ("沒有回應" if status is None else "限制了連線次數" if status == 429
            else f"暫時有問題（HTTP {status}）")
-    return f"{who} {why}，{max(1, round(secs))} 秒後重試（第 {attempt}/{tries} 次）"
+    return f"{store_name(host)} {why}"
 
 
 @dataclass
@@ -327,7 +326,8 @@ class App:
             hooks = (PROGRESS.set(lambda text, frac, where=where: progress(
                          "step", {**where, "text": text, "fraction": frac})),
                      net.ON_WAIT.set(lambda host, secs, attempt, tries, err, where=where: progress(
-                         "wait", {**where, "text": _wait_text(host, secs, attempt, tries, err)})))
+                         "wait", {**where, "reason": _wait_reason(host, err), "secs": secs,
+                                  "attempt": attempt, "tries": tries})))
             started = time.monotonic()
             try:
                 deals = src.fetch()

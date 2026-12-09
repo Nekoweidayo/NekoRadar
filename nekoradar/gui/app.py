@@ -18,6 +18,7 @@ from typing import Any
 from .. import paths
 from ..config import ConfigError, load
 from ..engine import App
+from ..progress import ScanProgress
 from ..steam_account import SteamAccount
 from ..store import Store
 from .api import UI_DEFAULTS, Api, backup, dump, validate_text
@@ -26,14 +27,6 @@ log = logging.getLogger("nekoradar.gui")
 WEB = Path(__file__).resolve().parent / "web"
 TITLE = "NekoRadar"
 SHOW_EVENT = "Local\\NekoRadar.Show"   # a second launch sets this to bring the window back
-
-
-def overall_percent(p: dict[str, Any]) -> int | None:
-    """Whole-scan progress 0..100 from {index, count, fraction}; None before the first source."""
-    count = p.get("count")
-    if not count:
-        return None
-    return int(100 * (p.get("index", 0) + (p.get("fraction") or 0)) / count)
 
 
 class Controller:
@@ -52,7 +45,7 @@ class Controller:
         self.tray = None
         self.quitting = False
         self.scanning = False
-        self.progress: dict[str, Any] = {}  # see run_scan
+        self.progress: dict[str, Any] = {}  # ScanProgress.as_dict() while scanning
         self.last_scan: dict[str, Any] | None = None
         self._lock = threading.RLock()
         self._wake = threading.Event()
@@ -169,29 +162,17 @@ class Controller:
         if only_due and not stored_only and not any(app.due(n, time.time()) for n in app.sources):
             return
         self.scanning = True
-        # name / index / count: which source of how many; text: what it does now; fraction: of that
-        # source; note: why it is waiting (a retry); estimate: seconds the same sources took last time.
-        self.progress = {"started": time.time(), "updated": time.time(), "text": "準備中…"}
+        prog = ScanProgress(started=time.time())
+        self.progress = prog.as_dict()
         self.push("scan_start", self.progress)
 
         def progress(stage: str, info: dict) -> None:
-            p = dict(self.progress)
-            if stage in ("source", "step"):
-                frac = info.get("fraction")
-                p.update({k: v for k, v in info.items() if k != "fraction"}, note="")
-                if frac is not None:
-                    p["fraction"] = frac
-            elif stage == "wait":
-                p["note"] = info["text"]
-            elif stage == "finish":
-                p.update(text=info["text"], note="", fraction=1.0, index=max(0, p.get("count", 1) - 1))
-            else:
+            if not prog.apply(stage, info, time.time()):
                 return
-            p["updated"] = time.time()
-            self.progress = p
-            self.push("scan_progress", p)
+            self.progress = prog.as_dict()
+            self.push("scan_progress", self.progress)
             if self.tray:
-                pct = overall_percent(p)
+                pct = prog.percent
                 self.tray.title = "NekoRadar：正在檢查特價…" + (f" {pct}%" if pct is not None else "")
 
         try:

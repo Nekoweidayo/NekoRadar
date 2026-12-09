@@ -1240,7 +1240,8 @@ VIEWS.activity = () => {
     try { evs = await call("events", 300); } catch { box.replaceChildren(h("div", { class: "muted" }, "讀不到紀錄")); return; }
     // A claim line already names the game: its item is just the way to the store page.
     const items = (e) => isClaimLine(e) ? e.data.filter((d) => d.url).map((d) =>
-      h("button", { type: "button", class: "linkish", onclick: () => call("open_url", d.url).catch(() => {}) }, "打開商店頁面"))
+      h("button", { type: "button", class: "linkish", "aria-label": `打開《${d.title}》的商店頁面`, title: `打開《${d.title}》的商店頁面`,
+        onclick: () => call("open_url", d.url).catch(() => {}) }, "打開商店頁面"))
       : e.data.map(item);
     box.replaceChildren(...(evs.length ? evs.map((e) => h("div", { class: `ev ${["error", "warn"].includes(e.level) ? e.level : ""}` },
       h("div", { class: "when", title: new Date(e.ts * 1000).toLocaleString() }, fmtTime(e.ts)),

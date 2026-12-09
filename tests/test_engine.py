@@ -299,6 +299,8 @@ class AutoClaimTest(EngineTest):
                          [[new], [old], [other], [half], [{"kind": "claim", "data": None}]])
         self.assertEqual(got, [True, False, False, False, False])
         self.assertIn("const items = (e) => isClaimLine(e) ?", jsrun.source())
+        # several such buttons on one page: each says which game it opens, to screen readers and on hover
+        self.assertIn('"aria-label": `打開《${d.title}》的商店頁面`, title: `打開《${d.title}》的商店頁面`', jsrun.source())
 
     def test_dlc_needs_the_base_game(self):
         app = self.make()

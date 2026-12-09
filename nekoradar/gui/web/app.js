@@ -1708,8 +1708,11 @@ function drawProgress() {
   if (wait > 0 || slow) left = null;
   else if (pct != null && pct >= 15 && pct < 100) left = elapsed * (100 - pct) / pct;
   else if (p.estimate && elapsed < p.estimate) left = p.estimate - elapsed;
-  $(".time", box).textContent = [pct != null ? `${pct}%` : null, `已花 ${dur(elapsed)}`,
+  const time = [pct != null ? `${pct}%` : null, `已花 ${dur(elapsed)}`,
     left != null && left >= 5 ? `大約還要 ${dur(left)}` : null].filter(Boolean).join(" · ");
+  const tbox = $(".time", box);
+  if (tbox.textContent !== time)  // numbers in fixed-width boxes, so the line doesn't jitter every second
+    tbox.replaceChildren(...time.split(/(\d+)/).map((x, i) => i % 2 ? h("span", { class: "n" }, x) : x));
   $("#scan-status").textContent = "";  // the percentage is on the progress line; the button says 檢查中…
 }
 

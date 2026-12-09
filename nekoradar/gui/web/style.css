@@ -80,8 +80,9 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0;
 #scan-progress .line { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 6px; min-width: 0; }
 #scan-progress .what { min-width: 0; overflow-wrap: anywhere; }  /* "why it waits" wraps at every width, never cut off */
 #scan-progress .what.waiting { color: var(--warn); }
-#scan-progress .time { white-space: nowrap; font-variant-numeric: tabular-nums; }
-#scan-progress .grow { flex: 1; }
+/* Always at the right end, also after wrapping under a long reason; numbers keep their width as they count. */
+#scan-progress .time { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#scan-progress .time .n { display: inline-block; min-width: 2ch; text-align: right; }
 #scan-progress .live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #view { flex: 1; overflow: auto; padding: 8px 32px 48px; scroll-behavior: smooth; min-width: 0; }
 #top, #view > div { width: 100%; max-width: var(--content-max); margin-left: auto; margin-right: auto; }

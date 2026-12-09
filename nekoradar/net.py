@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import json
 import logging
+import contextvars
 import random
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, Callable
 
 log = logging.getLogger("nekoradar.net")
 
@@ -30,6 +31,13 @@ def _short(url: str) -> str:
     return f"{u.scheme}://{host}/…"
 
 
+# Told before each retry wait, so the UI can say why nothing moves: (host, seconds, attempt, tries, error).
+# A context variable, not an Http attribute: the one Http is shared by the whole program, and only
+# the scan thread's own requests belong to the scan's progress (not a retry the UI started meanwhile).
+ON_WAIT: contextvars.ContextVar[Callable[[str, float, int, int, Exception], None] | None] = \
+    contextvars.ContextVar("nekoradar_on_wait", default=None)
+
+
 class HttpError(Exception):
     def __init__(self, url: str, status: int | None, message: str):
         super().__init__(f"{status or 'ERR'} {message} ({_short(url)})")
@@ -46,8 +54,6 @@ class Http:
         self.user_agent = user_agent
         self._last: dict[str, float] = {}
         self._lock = threading.Lock()
-        # Told before each retry wait, so the UI can say why nothing moves: (host, seconds, attempt, tries, error)
-        self.on_wait: Any = None
 
     def _wait_turn(self, host: str) -> None:
         with self._lock:
@@ -85,9 +91,10 @@ class Http:
             if attempt < self.retries:
                 delay = max(delay, 2 ** (attempt + 1) + random.random())
                 log.warning("retry %s in %.1fs: %s", host, delay, last_err)
-                if self.on_wait:
+                on_wait = ON_WAIT.get()
+                if on_wait:
                     try:
-                        self.on_wait(host, delay, attempt + 1, self.retries, last_err)
+                        on_wait(host, delay, attempt + 1, self.retries, last_err)
                     except Exception:
                         pass  # progress display must never break a request
                 time.sleep(delay)

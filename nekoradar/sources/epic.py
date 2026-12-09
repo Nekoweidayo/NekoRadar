@@ -41,6 +41,7 @@ def _offer(block: dict[str, Any] | None) -> dict[str, Any] | None:
 class EpicPromotions(Source):
     label = "Epic 免費／促銷"
     description = "Epic 每週免費遊戲、下週預告，以及同頁的折扣遊戲"
+    hosts = {"epicgames.com": "Epic"}
     defaults = {"country": "TW", "locale": "zh-Hant", "include_upcoming": True}
     schema = [
         {"key": "country", "label": "國家", "type": "text", "help": "例如 TW、HK、US"},

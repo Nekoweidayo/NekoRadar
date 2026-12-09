@@ -37,6 +37,7 @@ _TITLE = re.compile(r'<span class="title">(.*?)</span>', re.S)
 
 
 class SteamSource(Source):
+    hosts = {"steampowered.com": "Steam", "steamcommunity.com": "Steam"}
     defaults = {"cc": "tw", "language": "tchinese", "review_scope": "all", "only_discounted": True,
                 "bundles": True}
     schema = [

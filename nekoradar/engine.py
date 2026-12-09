@@ -13,10 +13,11 @@ from . import paths, registry, steam_dlc
 from .config import Config, parse_quiet_hours
 from .history import History
 from .models import Deal
+from . import net
 from .net import Http, HttpError
 from .notifiers import PartialSend
 from .rules import RuleError, sort_values
-from .sources import Context, Source
+from .sources import PROGRESS, Context, Source
 from .steam_account import NeedsBaseGame, SteamAccount, SteamError, SteamLoginLost
 from .store import Store
 
@@ -38,16 +39,24 @@ def friendly_error(e: Exception) -> str:
     return str(e) or type(e).__name__
 
 
-STORE_HOSTS = {"steampowered.com": "Steam", "epicgames.com": "Epic", "github": "GitHub"}
+# Hosts the engine itself asks during a scan (shared price history); stores come from Source.hosts.
+_ENGINE_HOSTS = {"githubusercontent.com": "GitHub", "github.com": "GitHub"}
 
 
-def _wait_text(host: str, secs: float, attempt: int, tries: int, err: Exception) -> str:
-    """What a retry wait looks like to the user: "Steam 沒有回應，5 秒後重試（第 1/3 次）"."""
-    who = next((v for k, v in STORE_HOSTS.items() if k in host), host)
+def store_name(host: str) -> str:
+    """"Steam" for store.steampowered.com: from what each source type declares it talks to."""
+    hosts = {k: v for cls in registry.SOURCES.values() for k, v in getattr(cls, "hosts", {}).items()}
+    hosts.update(_ENGINE_HOSTS)
+    h = host.split(":")[0].lower()
+    return next((v for k, v in hosts.items() if h == k or h.endswith("." + k)), host)
+
+
+def _wait_reason(host: str, err: Exception) -> str:
+    """Why a retry waits, in the user's words: "Steam 沒有回應". The UI adds the countdown."""
     status = getattr(err, "status", None)
     why = ("沒有回應" if status is None else "限制了連線次數" if status == 429
            else f"暫時有問題（HTTP {status}）")
-    return f"{who} {why}，{max(1, round(secs))} 秒後重試（第 {attempt}/{tries} 次）"
+    return f"{store_name(host)} {why}"
 
 
 @dataclass
@@ -338,9 +347,11 @@ class App:
         for index, (name, src) in enumerate(todo):
             where = {"name": name, "index": index, "count": len(todo), "estimate": estimate}
             progress("source", {**where, "text": "", "fraction": 0.0})
-            self.ctx.progress = lambda text, frac, where=where: progress("step", {**where, "text": text, "fraction": frac})
-            self.http.on_wait = lambda host, secs, attempt, tries, err, where=where: progress(
-                "wait", {**where, "text": _wait_text(host, secs, attempt, tries, err)})
+            hooks = (PROGRESS.set(lambda text, frac, where=where: progress(
+                         "step", {**where, "text": text, "fraction": frac})),
+                     net.ON_WAIT.set(lambda host, secs, attempt, tries, err, where=where: progress(
+                         "wait", {**where, "reason": _wait_reason(host, err), "secs": secs,
+                                  "attempt": attempt, "tries": tries})))
             started = time.monotonic()
             try:
                 deals = src.fetch()
@@ -362,8 +373,8 @@ class App:
                 self.store.log_event("error", "source", f"檢查「{name}」失敗：{friendly_error(e)}")
                 log.debug("trace", exc_info=True)
             finally:
-                self.ctx.progress = None
-                self.http.on_wait = None
+                PROGRESS.reset(hooks[0])
+                net.ON_WAIT.reset(hooks[1])
         progress("finish", {"text": "比對提醒規則、送出通知…"})
 
         merged: dict[str, Deal] = {}

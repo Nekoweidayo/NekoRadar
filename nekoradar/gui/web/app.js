@@ -584,8 +584,8 @@ document.addEventListener("keydown", (e) => {
   }
   // Enter / Space on a clickable card behaves like a click
   if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[data-click]")) { e.preventDefault(); e.target.click(); return; }
-  // Ctrl+F or / jumps to the search box on the deals page
-  if (S.view === "deals" && !dialog && ((e.ctrlKey && e.key.toLowerCase() === "f") || (e.key === "/" && !e.target.matches("input, textarea")))) {
+  // Ctrl+F or / jumps to the search box on the deals and 紀錄 pages
+  if (["deals", "activity"].includes(S.view) && !dialog && ((e.ctrlKey && e.key.toLowerCase() === "f") || (e.key === "/" && !e.target.matches("input, textarea")))) {
     const q = $(".search input"); if (q) { e.preventDefault(); q.focus(); q.select(); }
   }
 });
@@ -1240,19 +1240,72 @@ function eventItems(e) {
   });
 }
 
+// 紀錄 filters, the same names as store.EVENT_FILTERS. The last one picked is kept in ui.json.
+const LOG_FILTERS = [["all", "全部"], ["claimed", "已領取"], ["manual", "需要手動"], ["error", "失敗或錯誤"],
+  ["notify", "通知"], ["login", "登入相關"], ["scan", "檢查"]];
+const LOG_HINTS = {
+  claimed: "自動或手動領到的限時免費遊戲（包括本來就擁有的）會記在這裡。",
+  manual: "需要你自己動手領取的遊戲會記在這裡，例如要先擁有主程式的 DLC、Epic 要求人機驗證。",
+  error: "最近 60 天沒有失敗或錯誤。",
+  notify: "依提醒規則送出通知後會記在這裡。",
+  login: "登入、登出 Steam 或 Epic，以及登入失效時會記在這裡。",
+  scan: "每次檢查各個資料來源的結果會記在這裡。",
+};
+function logFilter(saved) { return LOG_FILTERS.some(([k]) => k === saved) ? saved : "all"; }
+// The empty 紀錄 page: [title, hint, offer 「顯示全部紀錄」].
+function logEmpty(show, q) {
+  show = logFilter(show);
+  const name = (LOG_FILTERS.find(([k]) => k === show) || LOG_FILTERS[0])[1];
+  const words = String(q || "").trim();
+  if (words) return [`找不到符合「${words}」的紀錄`, show === "all" ? "試試別的關鍵字，例如遊戲名稱的一部分。"
+    : `目前只看「${name}」，可以改看全部紀錄再找一次。`, show !== "all"];
+  if (show === "all") return ["還沒有紀錄", "按右上角的「立即檢查」試試看。", false];
+  return [`沒有「${name}」的紀錄`, LOG_HINTS[show] || "", true];
+}
+function logChipLabel(label, n) { return n == null ? label : `${label} ${n > 999 ? "999+" : n}`; }
+
+let reloadLog = null;  // the open 紀錄 page's refresh, so a finished scan keeps its search box
 VIEWS.activity = () => {
-  const box = h("div", { class: "log" }, h("div", { class: "muted" }, "讀取中…"));
-  (async () => {
-    let evs;
-    try { evs = await call("events", 300); } catch { box.replaceChildren(h("div", { class: "muted" }, "讀不到紀錄")); return; }
-    box.replaceChildren(...(evs.length ? evs.map((e) => h("div", { class: `ev ${["error", "warn"].includes(e.level) ? e.level : ""}` },
-      h("div", { class: "when", title: new Date(e.ts * 1000).toLocaleString() }, fmtTime(e.ts)),
-      h("div", {}, h("div", { class: "msg", title: e.data?.detail ? `技術資訊：${e.data.detail}` : null }, e.message),
-        Array.isArray(e.data) && e.data.length ? h("div", { class: "items" }, eventItems(e)) : null)))
-      : [h("div", { class: "empty" }, h("b", {}, "還沒有紀錄"), "按右上角的「立即檢查」試試看。")]));
-  })();
+  const f = S.log || (S.log = { show: logFilter(S.ui?.log_filter), q: "" });
+  const box = h("div", { class: "log", "aria-live": "polite" }, h("div", { class: "muted" }, "讀取中…"));
+  const chips = h("div", { class: "pills", role: "group", "aria-label": "篩選紀錄" });
+  let counts = {}, seq = 0;
+  const drawChips = () => chips.replaceChildren(...LOG_FILTERS.map(([k, label]) => h("button", {
+    type: "button", class: `pill ${f.show === k ? "on" : ""}`, "aria-pressed": String(f.show === k),
+    onclick: () => pick(k) }, logChipLabel(label, counts[k]))));
+  const pick = (k) => {
+    if (f.show === k) return;
+    f.show = k; drawChips(); load();
+    saveUi({ log_filter: k }).catch(() => {});
+  };
+  const line = (e) => h("div", { class: `ev ${["error", "warn"].includes(e.level) ? e.level : ""}` },
+    h("div", { class: "when", title: new Date(e.ts * 1000).toLocaleString() }, fmtTime(e.ts)),
+    h("div", {}, h("div", { class: "msg", title: e.data?.detail ? `技術資訊：${e.data.detail}` : null }, e.message),
+      Array.isArray(e.data) && e.data.length ? h("div", { class: "items" }, eventItems(e)) : null));
+  const empty = () => {
+    const [title, hint, all] = logEmpty(f.show, f.q);
+    return h("div", { class: "empty" }, h("b", {}, title), hint,
+      all ? h("div", {}, h("button", { class: "btn", onclick: () => pick("all") }, "顯示全部紀錄")) : null);
+  };
+  async function load() {
+    const mine = ++seq;
+    let evs, n;
+    try {
+      [evs, n] = await Promise.all([call("events", 300, f.show, f.q), call("event_counts", f.q)]);
+    } catch { if (mine === seq) box.replaceChildren(h("div", { class: "muted" }, "讀不到紀錄")); return; }
+    if (mine !== seq) return;  // a newer filter or search already asked
+    counts = n.counts || {};
+    drawChips();
+    box.replaceChildren(...(evs.length ? evs.map(line) : [empty()]));
+  }
+  const search = h("input", { type: "search", placeholder: "搜尋紀錄或遊戲名稱", maxlength: 100, value: f.q, "aria-label": "搜尋紀錄" });
+  search.addEventListener("input", debounce(() => { f.q = search.value; load(); }, 250));
+  drawChips();
+  reloadLog = load;
+  load();
   return h("div", {},
     intro("每次檢查、送出的通知、自動和手動領取的結果，以及錯誤都記在這裡，保留 60 天。點遊戲名稱或「打開商店頁面」可以到 Steam、Epic 的商店頁面。", null),
+    h("div", { class: "filters" }, h("div", { class: "search" }, icon("search"), search), chips),
     box);
 };
 
@@ -1911,7 +1964,7 @@ window.nd = {
       if (data.steam_lost) refreshSteam().then(() => { if (S.view === "settings") rerender(); }).catch(() => {});
       (async () => {
         await refreshState(); await reloadDeals();
-        if (S.view === "activity" || S.view === "sources") rerender();
+        if (S.view === "activity" && reloadLog) reloadLog(); else if (S.view === "sources") rerender();
       })();
     }
   },

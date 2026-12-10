@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
 from ..models import Deal
+from ..store import CLAIM_RESULT_TAGS
 from . import driver as drv
 from . import profile
 from .driver import DriverError, DriverUnavailable  # noqa: F401  (for the GUI)
@@ -179,7 +180,7 @@ class EpicClaimer:
         self._remember_login(ok, now)
         self.store.log_event("info", "epic", {True: "已登入 Epic（自動領取用的專用視窗）",
                                               False: "Epic 登入視窗已關閉，但還沒有登入",
-                                              None: "Epic 登入視窗已關閉，無法確認是否已登入。" + UNKNOWN_HINT}[ok])
+                                              None: "Epic 登入視窗已關閉，無法確認是否已登入。" + UNKNOWN_HINT}[ok], tag="login")
         return ok
 
     def logout(self) -> bool:
@@ -193,7 +194,7 @@ class EpicClaimer:
         self.store.put(LOGIN_KEY, None)
         self.store.log_event("info" if gone else "error", "epic",
                              "已登出 Epic，並刪除自動領取用的登入資料" if gone
-                             else "Epic 登入資料沒有完全刪除，請關掉所有 Edge 視窗後再試一次")
+                             else "Epic 登入資料沒有完全刪除，請關掉所有 Edge 視窗後再試一次", tag="login")
         return gone
 
     # ------------------------------------------------------------ claiming
@@ -334,7 +335,7 @@ class EpicClaimer:
 
     def _redesign(self, deal: Deal, what: str) -> ClaimResult:
         log.warning("Epic 結帳頁可能改版：%s（%s）", what, deal.key)
-        self.store.log_event("error", "epic", f"Epic 結帳頁可能改版：{what}，改成手動領取")
+        self.store.log_event("error", "epic", f"Epic 結帳頁可能改版：{what}，改成手動領取", tag="other")
         return ClaimResult(deal, MANUAL, f"Epic 結帳頁可能改版了（{what}）")
 
     def _finish(self, r: ClaimResult, mark: dict[str, Any], now: float, interactive: bool) -> ClaimResult:
@@ -364,6 +365,6 @@ class EpicClaimer:
         if r.tell or r.outcome == OWNED:
             self.store.log_event(level, "claim", f"自動領取《{deal.title}》（Epic）：{what}",
                                  [{"key": deal.key, "title": deal.title, "url": r.url, "store": "epic",
-                                   "result": r.outcome, "how": "自動"}])
+                                   "result": r.outcome, "how": "自動"}], tag=CLAIM_RESULT_TAGS[r.outcome])
         log.info("Epic %s: %s", deal.key, r.outcome)
         return r

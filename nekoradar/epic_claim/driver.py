@@ -14,23 +14,33 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+# Epic's checkout page for one offer. The only place this address is written.
+CHECKOUT = "https://store.epicgames.com/purchase?offers=1-{namespace}-{offer}"
+
+
+def checkout_url(namespace: str, offer: str) -> str:
+    return CHECKOUT.format(namespace=namespace, offer=offer)
+
 
 # What the checkout page is showing.
 READY = "ready"        # the order summary with a "Place order" button
 LOGIN = "login"        # Epic wants the user to sign in (or a two-step verification code)
-CAPTCHA = "captcha"    # a human-verification challenge
-OWNED = "owned"        # Epic says the account already owns it
+CAPTCHA = "captcha"    # a visible human-verification challenge
+OWNED = "owned"        # no "Place order" button, and Epic says the account already owns it
 UNKNOWN = "unknown"    # anything else: an error page, a dialog we don't press, a redesign
 
-# What happened after pressing "Place order".
-DONE = "done"
+# What happened when asked to place the order (CAPTCHA, LOGIN as above).
+DONE = "done"              # pressed, and the confirmation appeared
+NO_CONFIRMATION = "unsure"  # pressed, but no confirmation appeared: don't press again
+NOT_FREE = "not_free"      # not pressed: the total read again just before was not 0
+NOT_PRESSED = "not_pressed"  # not pressed: the button or the total couldn't be found again
 
 
 @dataclass
 class PageState:
     kind: str
-    offer: str = ""               # "<namespace>-<offer id>" the page is checking out, "" if unknown
-    total: float | None = None    # the order total shown on the page, None if not found
+    offer: str = ""               # "<namespace>-<offer id>" in the checkout page's address, "" if unknown
+    total: float | None = None    # the order total shown on the page, None if not found or unclear
     missing: str = ""             # for UNKNOWN: which part of the page wasn't found (a redesign?)
 
 
@@ -40,7 +50,7 @@ class DriverError(Exception):
 
 
 class DriverUnavailable(DriverError):
-    """No browser can be started at all (Playwright or Edge missing)."""
+    """No browser can be started at all (Playwright missing, Edge can't open the profile)."""
 
 
 class Driver:
@@ -51,8 +61,8 @@ class Driver:
         raise NotImplementedError
 
     def place_order(self) -> str:
-        """Press "Place order" on the checkout page last opened, and nothing else.
-        Returns DONE, CAPTCHA, LOGIN or UNKNOWN."""
+        """Read the total once more; when it is 0, press "Place order" and nothing else.
+        Returns DONE, NO_CONFIRMATION, CAPTCHA, LOGIN, NOT_FREE or NOT_PRESSED."""
         raise NotImplementedError
 
     def close(self) -> None:

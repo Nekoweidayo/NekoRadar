@@ -23,7 +23,7 @@ from ..config import DEFAULT_SETTINGS, ConfigError, builtin_about, builtin_sourc
 from ..engine import App
 from ..models import Deal
 from ..rules import OPS, Rule, RuleError, sort_values
-from ..epic_claim.driver import DriverError
+from ..epic_claim import DriverError
 from ..steam_account import NeedsBaseGame, SteamError
 
 log = logging.getLogger("nekoradar.gui")
@@ -258,10 +258,16 @@ class Api:
 
     @safe
     def epic_consent(self, agree: bool) -> dict[str, Any]:
-        """The checkbox in the risk dialog. Withdrawing it also switches auto-claim off."""
+        """agree=True: the ticked box in the consent dialog (the page then switches the setting on).
+        agree=False: 「撤回」: forgets the consent and switches auto_claim_epic off in config.toml."""
         app = self._c.require_app()
         app.epic.set_consent(bool(agree))
-        app.store.log_event("info", "epic", "已同意 Epic 自動領取的風險說明" if agree else "已撤回 Epic 自動領取的同意")
+        app.store.log_event("info", "epic", "已同意 Epic 自動領取的說明" if agree else "已撤回 Epic 自動領取的同意，並關閉自動領取")
+        if not agree:
+            raw = copy.deepcopy(self._c.raw)
+            raw.setdefault("settings", {})["auto_claim_epic"] = False
+            self._c.save_raw(raw)
+            app = self._c.require_app()
         return app.epic.status()
 
     @safe

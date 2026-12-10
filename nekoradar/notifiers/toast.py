@@ -99,13 +99,18 @@ class WindowsToast(Notifier):
 
     def build(self, rule, items, template=""):
         if len(items) <= int(self.cfg["max_each"]):
-            return [{"title": self.text(v, self.cfg["toast_title"]), "body": self.text(v, template),
+            return [{"title": self.text(v, self.cfg["toast_title"]), "body": self.text(self._short(v), template),
                      "url": v.get("url") or "", "image": v.get("image", "") if self.cfg["show_image"] else ""}
                     for v in items]
         names = "、".join(v.get("title", "") for v in items[:5])
         more = f" 等 {len(items)} 款" if len(items) > 5 else ""
         return [{"title": f"NekoRadar：{rule}（{len(items)}）", "body": names + more,
                  "url": items[0].get("url") or "", "image": ""}]
+
+    @staticmethod
+    def _short(v):
+        """A long link ({url_text}) reads badly in a notification; clicking it opens {url} anyway."""
+        return {**v, "url_text": "點這則通知打開結帳頁"} if v.get("url_text") else v
 
     def build_batch(self, groups):
         """Everything from one check as a single toast."""

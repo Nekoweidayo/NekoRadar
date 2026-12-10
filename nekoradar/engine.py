@@ -148,6 +148,8 @@ class App:
                           for name, c in config.notifiers.items() if c.get("enabled", True)}
         self.steam = SteamAccount(self.store)
         self.epic = epic_claim.EpicClaimer(self.store, s)
+        # The desktop app sets this: only then may Edge start or a browser tab open (not from the CLI).
+        self.interactive = False
         self.history = History(self.http, self.store, s)
         self._owned: tuple[float, set[int] | None] = (0.0, None)
         self._batch: dict[str, list] | None = None
@@ -370,34 +372,47 @@ class App:
         return {d.key for d in got}
 
     # ------------------------------------------------------------ Epic auto-claim
+    # {url_text} is the checkout link: Discord and the other notifiers print it, the Windows
+    # notification says "click to open" instead (clicking it opens {url}).
     EPIC_NOTICES = {
         epic_claim.CLAIMED: ("自動領取", "已加入你的 Epic 收藏庫"),
-        epic_claim.MANUAL: ("Epic 需要手動領取", "{title}：沒有自動領到，{claim_error}。已打開結帳頁，請自己按「下訂單」：{url}"),
+        epic_claim.MANUAL: ("Epic 需要手動領取", "{title}：沒有自動領到，{claim_error}。請在結帳頁自己按「下訂單」：{url_text}"),
         epic_claim.ABORTED: ("Epic 自動領取已中止", "{title}：{claim_error}，沒有下訂單。"),
+        epic_claim.UNSURE: ("Epic 領取結果不確定", "{title}：已按下「下訂單」但沒看到完成畫面，請到 Epic 收藏庫確認。"),
     }
+    EPIC_PAUSED = "Epic 登入視窗還開著，自動領取暫停"
 
-    def auto_claim_epic(self, report: ScanReport, held: bool, now: float | None = None) -> set[str]:
-        """Claim the live Epic giveaways (epic_claim decides how); announce what happened."""
-        if not self.epic.enabled():
+    def auto_claim_epic(self, report: ScanReport, held: bool, now: float | None = None,
+                        progress: Callable[[str, dict], None] | None = None) -> set[str]:
+        """Claim the live Epic giveaways (epic_claim decides how); announce what happened.
+        Returns the giveaways already told about, so the rules don't announce them again.
+        Quiet hours: nothing at all (no Edge, no try recorded); the next scan after them tries."""
+        if held or not self.epic.enabled():
             return set()
         deals = [d for d in self.store.active_deals(self.sources) if not self.ignored(d)]
-        results = self.epic.run(deals, now, interactive=not held)
+        say = progress or (lambda stage, info: None)
+        busy = self.interactive and self.epic.automatic() and any(epic_claim.claimable(d) for d in deals)
+        if busy:
+            say("finish", {"text": "正在自動領取 Epic 限免…"})
+        results = self.epic.run(deals, now, interactive=self.interactive)
+        if busy:
+            say("finish", {"text": "正在比對提醒規則、送出通知"})
+        if self.epic.paused:
+            report.errors["epic"] = self.EPIC_PAUSED
         groups: dict[str, list[dict[str, Any]]] = {}
         for r in results:
-            if r.tell and r.outcome in (epic_claim.MANUAL, epic_claim.ABORTED):
+            if r.tell and r.outcome in (epic_claim.MANUAL, epic_claim.ABORTED, epic_claim.UNSURE):
                 report.errors[f"claim:{r.deal.title}"] = r.reason
             if r.tell and r.outcome in self.EPIC_NOTICES:
                 label = self.EPIC_NOTICES[r.outcome][0]
                 groups.setdefault(r.outcome, []).append(
-                    {**self.values(r.deal), "url": r.url, "rule": label, "claim_error": r.reason})
+                    {**self.values(r.deal), "url": r.url, "url_text": r.url, "rule": label, "claim_error": r.reason})
         for outcome, items in groups.items():
             label, template = self.EPIC_NOTICES[outcome]
-            if outcome == epic_claim.MANUAL and held:
-                template = "{title}：沒有自動領到，{claim_error}。請打開結帳頁自己按「下訂單」：{url}"
             self._announce(label, items, template, held)
         got = [r.deal for r in results if r.outcome == epic_claim.CLAIMED]
         report.claimed += [d.title for d in got]
-        return {d.key for d in got}
+        return {r.deal.key for r in results if r.tell and r.outcome in self.EPIC_NOTICES}
 
     # ------------------------------------------------------------ Steam sign-in health
     LOGIN_CHECK_EVERY = 6 * 3600
@@ -541,7 +556,7 @@ class App:
                 why = report.fail("steam", e)
                 self.store.log_event("error", "claim", f"自動領取：{why}", _detail(e))
             try:
-                auto |= self.auto_claim_epic(report, held, now)
+                auto |= self.auto_claim_epic(report, held, now, progress)
             except Exception as e:  # never let Epic stop the notifications
                 # Only the kind of error: a browser error's text can quote URLs from the page.
                 log.error("Epic auto claim failed: %s", type(e).__name__)

@@ -40,14 +40,17 @@ jobs:
             git worktree add --orphan -b price-data data
           fi
 
-      # A run where too many search pages failed exits with 1 after saving what it did collect:
-      # commit that anyway, then mark the run failed (last step) so it shows in the Actions tab.
+      # A run where too many requests failed exits with 1 after saving what it did collect. The
+      # collector writes saved=true to its outputs only once every file and the index are written:
+      # then commit even if it failed (and mark the run failed in the last step). A crash before
+      # that (saved unset) commits nothing, so the data branch never gets a half-written state.
       - name: Collect prices
         id: collect
         continue-on-error: true
         run: python tools/price_collector.py --data data --cc tw
 
       - name: Commit
+        if: steps.collect.outputs.saved == 'true'
         run: |
           cd data
           git config user.name "github-actions[bot]"

@@ -15,7 +15,7 @@ from .. import local_steam
 from ..models import Deal
 from ..registry import source
 from ..rules import KIND_RULES_ONLY
-from . import Source
+from . import Context, Source
 
 SEARCH = "https://store.steampowered.com/search/results/"
 GET_ITEMS = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/"
@@ -52,6 +52,11 @@ class SteamSource(Source):
          "help": "包含這些遊戲、而且正在特價的組合包"},
         {"key": "interval_minutes", "label": "檢查間隔（分鐘）", "type": "number", "help": "留空＝用「設定」裡的預設值"},
     ]
+
+    def __init__(self, name: str, cfg: dict[str, Any], ctx: Context):
+        super().__init__(name, cfg, ctx)
+        self.failed_batches: list[int] = []   # with skip_failed_pages: GetItems batches given up on
+        self.batches_done = 0
 
     def app_ids(self) -> list[int]:
         raise NotImplementedError
@@ -120,8 +125,18 @@ class SteamSource(Source):
                                  "include_reviews": True, "include_assets": True,
                                  "include_all_purchase_options": True, "include_included_items": True},
             }
-            data = self.ctx.http.get_json(GET_ITEMS, {"input_json": json.dumps(payload)})
-            for item in (data.get("response") or {}).get("store_items") or []:
+            try:
+                data = self.ctx.http.get_json(GET_ITEMS, {"input_json": json.dumps(payload)})
+                store_items = (data.get("response") or {}).get("store_items") or []
+            except Exception as e:
+                if not self.cfg.get("skip_failed_pages"):
+                    raise
+                self.failed_batches.append(i // 50)
+                self.batches_done += 1
+                self.log.warning("store item batch %d (%d items) failed, skipped: %s", i // 50 + 1, len(chunk), e)
+                continue
+            self.batches_done += 1
+            for item in store_items:
                 try:
                     deal = item_to_deal(item, tags, self.name, self.cfg["review_scope"])
                 except (KeyError, TypeError, ValueError) as e:  # one odd item must not fail the whole scan
@@ -294,7 +309,8 @@ class SteamSearch(SteamSource):
 
     # skip_failed_pages (not in the settings page; the price collector uses it): a page that still
     # fails after the retries is skipped and listed in failed_pages instead of failing the whole
-    # search. After this many failed pages in a row Steam is down: the rest count as failed too.
+    # search (GetItems batches likewise, in failed_batches; see _details). After this many failed
+    # pages in a row Steam is down: the rest count as failed too.
     MAX_FAILED_IN_A_ROW = 5
 
     def targets(self) -> tuple[list[int], list[tuple[str, int]]]:

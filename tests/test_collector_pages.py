@@ -81,9 +81,11 @@ class FakeSteam:
     """Search pages of `size` games each (app ids page*1000 + 1..size); pages in `bad` answer with an
     error; GetItems answers for any id, still discounted unless listed in `full_price`."""
 
-    def __init__(self, pages, size=3, bad=(), full_price=()):
+    def __init__(self, pages, size=3, bad=(), full_price=(), bad_batches=()):
         self.pages, self.size, self.bad, self.full_price = pages, size, set(bad), set(full_price)
+        self.bad_batches = set(bad_batches)   # GetItems calls (0-based, in order) that answer empty
         self.searched = []
+        self.batches = 0
 
     def get_json(self, url, params=None, **kw):
         if url.startswith(SEARCH):
@@ -94,6 +96,9 @@ class FakeSteam:
             ids = [page * 1000 + n for n in range(1, self.size + 1)] if page < self.pages else []
             return search_page(ids, self.pages * params["count"])
         if url.startswith(GET_ITEMS):
+            self.batches += 1
+            if self.batches - 1 in self.bad_batches:
+                raise HttpError(url, None, "回應的內容看不懂（0 bytes）", kind="bad_body")
             ids = [i["appid"] for i in json.loads(params["input_json"])["ids"] if "appid" in i]
             return {"response": {"store_items": [store_item(a, 0 if a in self.full_price else 50) for a in ids]}}
         return {"response": {"tags": []}}
@@ -135,7 +140,7 @@ class SkipFailedPagesTest(unittest.TestCase):
             self.search(FakeSteam(4, bad={1}), skip=False)
 
 
-class CollectorRunTest(unittest.TestCase):
+class CollectorCase(unittest.TestCase):
     def run_collector(self, steam, index=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -143,13 +148,22 @@ class CollectorRunTest(unittest.TestCase):
         if index is not None:
             (data / "steam").mkdir(parents=True)
             (data / "steam" / "tw-index.json").write_text(json.dumps({"on_sale": index}), encoding="utf-8")
+        output = data / "github_output"
+        output.write_text("", encoding="utf-8")
         with mock.patch.object(price_collector, "PatientHttp", lambda: steam), \
+                mock.patch.dict("os.environ", {"GITHUB_OUTPUT": str(output)}), \
                 mock.patch.object(price_collector.logging, "basicConfig"):  # keep the test run's logging as is
-            code = price_collector.main(["--data", str(data), "--max-pages", "10"])
+            try:
+                code = price_collector.main(["--data", str(data), "--max-pages", "10"])
+            finally:
+                self.saved = output.read_text(encoding="utf-8")
         files = sorted(int(p.stem) for p in (data / "steam" / "tw").glob("*.json"))
         written_index = json.loads((data / "steam" / "tw-index.json").read_text(encoding="utf-8")) \
             if (data / "steam" / "tw-index.json").exists() else None
         return code, files, written_index
+
+
+class CollectorRunTest(CollectorCase):
 
     def test_one_bad_page_is_skipped_and_the_rest_saved(self):
         steam = FakeSteam(4, bad={1})
@@ -187,6 +201,45 @@ class CollectorRunTest(unittest.TestCase):
         self.assertEqual((code, files, index), (1, [], None))
 
 
+class FailedBatchTest(CollectorCase):
+    def test_an_empty_store_item_batch_is_skipped_and_the_rest_saved(self):
+        """30 games a page, 4 pages: 120 games in GetItems batches of 50, 50, 20; the 2nd answers empty."""
+        steam = FakeSteam(4, size=30, bad_batches={1})
+        with self.assertLogs("collector", "ERROR") as logs:
+            code, files, index = self.run_collector(steam)
+        self.assertEqual(code, 0)                                   # 1 of 4 pages + 3 batches failed
+        self.assertEqual(len(files), 70)
+        self.assertEqual(index["on_sale"], files)
+        self.assertEqual(self.saved, "saved=true\n")
+        self.assertIn("1 of 3 store item batches failed and were skipped", "\n".join(logs.output))
+
+    def test_most_batches_failing_saves_the_rest_and_fails_the_run(self):
+        steam = FakeSteam(1, size=120, bad_batches={0, 1})          # 1 page, batches of 50, 50, 20
+        with self.assertLogs("collector", "ERROR"):
+            code, files, _ = self.run_collector(steam)
+        # 2 failed of 1 page + 3 batches = 50 %: not more than half, so still a good run
+        self.assertEqual((code, len(files)), (0, 20))
+        steam = FakeSteam(1, size=120, bad_batches={0, 1, 2})
+        with self.assertLogs("collector", "ERROR"):
+            code, files, _ = self.run_collector(steam)
+        self.assertEqual((code, files, self.saved), (1, [], ""))   # nothing found: nothing touched
+
+    def test_failed_lookup_batches_keep_those_games_for_next_time(self):
+        steam = FakeSteam(1, bad_batches={1})                       # batch 0: search, batch 1: the lookup
+        with self.assertLogs("collector", "ERROR"):
+            code, files, index = self.run_collector(steam, index=[5001, 5002])
+        self.assertEqual(files, [1, 2, 3])
+        self.assertEqual(index["on_sale"], [1, 2, 3, 5001, 5002])
+        self.assertEqual(self.saved, "saved=true\n")
+
+    def test_saved_is_only_written_once_the_index_is(self):
+        steam = FakeSteam(2)
+        with mock.patch.object(price_collector, "record", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.run_collector(steam)
+        self.assertEqual(self.saved, "")
+
+
 class WorkflowTest(unittest.TestCase):
     def test_a_failed_collect_is_committed_then_fails_the_run(self):
         wf = (ROOT / ".github" / "workflows" / "price-data.yml").read_text(encoding="utf-8")
@@ -194,6 +247,8 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("continue-on-error: true", wf[collect:wf.index("name: Commit")])
         last = wf.index("if: steps.collect.outcome == 'failure'")
         self.assertGreater(last, wf.index("git push origin HEAD:price-data"))
+        commit = wf[wf.index("name: Commit"):wf.index("git push origin HEAD:price-data")]
+        self.assertIn("if: steps.collect.outputs.saved == 'true'", commit)   # never after a crash
 
 
 if __name__ == "__main__":

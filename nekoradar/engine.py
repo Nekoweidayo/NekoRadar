@@ -124,6 +124,7 @@ class ScanReport:
     held: bool = False
     claimed: list[str] = field(default_factory=list)   # titles added to the Steam / Epic library
     steam_lost: str = ""   # set when this scan found the Steam sign-in no longer works
+    notes: dict[str, str] = field(default_factory=dict)  # worth saying, but not errors (shown plainly)
     details: dict[str, str] = field(default_factory=dict)  # errors' technical side: "HTTP 403"
 
     def fail(self, key: str, e: Exception, notify: bool = False) -> str:
@@ -372,15 +373,19 @@ class App:
         return {d.key for d in got}
 
     # ------------------------------------------------------------ Epic auto-claim
-    # {url_text} is the checkout link: Discord and the other notifiers print it, the Windows
-    # notification says "click to open" instead (clicking it opens {url}).
+    # {url_text} is what to do with the checkout link: Discord and the other notifiers print it
+    # with the link; a notifier that opens {url} when clicked (the Windows notification) shows
+    # {url_hint} in its place instead.
     EPIC_NOTICES = {
         epic_claim.CLAIMED: ("自動領取", "已加入你的 Epic 收藏庫"),
-        epic_claim.MANUAL: ("Epic 需要手動領取", "{title}：沒有自動領到，{claim_error}。請在結帳頁自己按「下訂單」：{url_text}"),
-        epic_claim.ABORTED: ("Epic 自動領取已中止", "{title}：{claim_error}，沒有下訂單。"),
+        epic_claim.MANUAL: ("Epic 需要手動領取", "{title}：沒有自動領到，{claim_error}。{url_text}"),
+        epic_claim.ABORTED: ("Epic 自動領取已中止", "{title}：{claim_error}，沒有下訂單。"
+                             "這一款不會再自動試，想領可以自己到 Epic 商店頁確認。"),
         epic_claim.UNSURE: ("Epic 領取結果不確定", "{title}：已按下「下訂單」但沒看到完成畫面，請到 Epic 收藏庫確認。"),
     }
-    EPIC_PAUSED = "Epic 登入視窗還開著，自動領取暫停"
+    EPIC_URL_TEXT = "請在結帳頁自己按「下訂單」：{url}"
+    EPIC_URL_HINT = "點這則通知打開結帳頁，自己按「下訂單」。"
+    EPIC_PAUSED = "Epic 登入視窗還開著，這次先不自動領取"
 
     def auto_claim_epic(self, report: ScanReport, held: bool, now: float | None = None,
                         progress: Callable[[str, dict], None] | None = None) -> set[str]:
@@ -391,14 +396,15 @@ class App:
             return set()
         deals = [d for d in self.store.active_deals(self.sources, store="epic") if not self.ignored(d)]
         say = progress or (lambda stage, info: None)
-        busy = self.interactive and self.epic.automatic() and any(self.epic.wants(d) for d in deals)
+        when = time.time() if now is None else now
+        busy = self.interactive and self.epic.automatic() and bool(self.epic.pending(deals, when))
         if busy:
             say("finish", {"text": "正在自動領取 Epic 限免…"})
-        results = self.epic.run(deals, now, interactive=self.interactive)
+        results = self.epic.run(deals, when, interactive=self.interactive)
         if busy:
             say("finish", {"text": "正在比對提醒規則、送出通知"})
-        if self.epic.paused:
-            report.errors["epic"] = self.EPIC_PAUSED
+        if self.epic.paused:  # the user is signing in: not an error
+            report.notes["epic"] = self.EPIC_PAUSED
         groups: dict[str, list[dict[str, Any]]] = {}
         for r in results:
             if r.tell and r.outcome in (epic_claim.MANUAL, epic_claim.ABORTED, epic_claim.UNSURE):
@@ -406,7 +412,8 @@ class App:
             if r.tell and r.outcome in self.EPIC_NOTICES:
                 label = self.EPIC_NOTICES[r.outcome][0]
                 groups.setdefault(r.outcome, []).append(
-                    {**self.values(r.deal), "url": r.url, "url_text": r.url, "rule": label, "claim_error": r.reason})
+                    {**self.values(r.deal), "url": r.url, "rule": label, "claim_error": r.reason,
+                     "url_text": self.EPIC_URL_TEXT.format(url=r.url), "url_hint": self.EPIC_URL_HINT})
         for outcome, items in groups.items():
             label, template = self.EPIC_NOTICES[outcome]
             self._announce(label, items, template, held)

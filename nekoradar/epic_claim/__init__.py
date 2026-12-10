@@ -30,8 +30,6 @@ import webbrowser
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
-from .. import claim_filter
-from . import labels as _labels  # noqa: F401  (registers Epic with claim_filter)
 from ..models import Deal
 from . import driver as drv
 from . import profile
@@ -40,12 +38,13 @@ from .driver import DriverError, DriverUnavailable  # noqa: F401  (for the GUI)
 log = logging.getLogger("nekoradar.epic")
 
 SETTING = "auto_claim_epic"
-TAGS_SETTING = "auto_claim_epic_tags"   # claim_filter labels; empty = claim every giveaway
 CONSENT_KEY = "epic:consent"
 CONSENT_VERSION = 1
 LOGIN_KEY = "epic:login"
 MARK = "epic_claim:"
-BUDGET = 180  # seconds for one run's automatic tries; what's left goes to the user
+# One run's automatic tries: after 3 minutes no new giveaway is started (the one in progress
+# finishes); the rest go to the user as manual claims.
+BUDGET = 180  # seconds
 _ID = re.compile(r"[A-Za-z0-9]{1,64}")
 
 # Only one browser on the profile at a time (a scan's claims, or the sign-in window).
@@ -61,6 +60,7 @@ CONSENT_TEXT = {
            "有 Epic 限時免費時只會通知你，並用預設瀏覽器打開結帳頁，讓你自己按「下訂單」。"),
 }
 BROKEN = "自動領取元件發生錯誤"
+UNSURE_REASON = "已按下「下訂單」但沒看到完成畫面，請到 Epic 收藏庫確認"
 
 
 def playwright_installed() -> bool:
@@ -137,11 +137,19 @@ class EpicClaimer:
     def automatic(self) -> bool:
         return self.mode() == AUTO
 
+    def needs_reconsent(self) -> bool:
+        """Switched on and agreed while only semi-automatic was possible, and the automatic part
+        is installed now: nothing happens until the user agrees again, to the risk this time."""
+        c = self.consent()
+        return (bool(self.settings.get(SETTING)) and bool(c) and c.get("mode", AUTO) == SEMI
+                and self.mode() == AUTO)
+
     def status(self) -> dict[str, Any]:
         login = self.store.get(LOGIN_KEY) or {}
         c = self.consent() if self.consented() else None
         return {"enabled": self.enabled(), "setting": bool(self.settings.get(SETTING)),
                 "consented": self.consented(), "consented_at": (c or {}).get("ts"),
+                "needs_reconsent": self.needs_reconsent(),
                 "automatic": self.automatic(), "profile": profile.exists(),
                 "logged_in": login.get("ok"), "login_checked": login.get("ts"),
                 "consent_text": CONSENT_TEXT[self.mode()]}
@@ -178,9 +186,26 @@ class EpicClaimer:
         return gone
 
     # ------------------------------------------------------------ claiming
-    def wants(self, deal: Deal) -> bool:
-        """A live Epic giveaway of a kind the user picked (any kind when none picked)."""
-        return claimable(deal) and claim_filter.allows(deal, claim_filter.normalize(self.settings.get(TAGS_SETTING)))
+    def pending(self, deals: Iterable[Deal], now: float, interactive: bool = True) -> list[tuple[Deal, dict[str, Any]]]:
+        """The giveaways a run would try now, each with its record: live, claimable, not done,
+        not tried today, not ended. interactive=False also leaves out the ones already told about.
+        run() and the scan's "正在自動領取" progress both ask this, so they can't disagree."""
+        today = _day(now)
+        todo: list[tuple[Deal, dict[str, Any]]] = []
+        seen: set[str] = set()
+        for deal in deals:
+            if not claimable(deal) or deal.key in seen or (deal.ends_at and deal.ends_at < now):
+                continue
+            seen.add(deal.key)
+            mark = self.store.get(MARK + deal.key) or {}
+            if mark.get("ends_at") != deal.ends_at:  # a new giveaway of the same game
+                mark = {}
+            if mark.get("done") or mark.get("day") == today:  # dedupe; one automatic try a day
+                continue
+            if not interactive and mark.get("told"):
+                continue
+            todo.append((deal, mark))
+        return todo
 
     def run(self, deals: Iterable[Deal], now: float | None = None, interactive: bool = True) -> list[ClaimResult]:
         """Claim the live Epic giveaways among deals; returns what happened, for the caller to announce.
@@ -193,28 +218,7 @@ class EpicClaimer:
             return []
         now = time.time() if now is None else now
         today = _day(now)
-        todo: list[tuple[Deal, dict[str, Any]]] = []
-        seen: set[str] = set()
-        picked = claim_filter.normalize(self.settings.get(TAGS_SETTING))
-        for deal in deals:
-            if not claimable(deal) or deal.key in seen or (deal.ends_at and deal.ends_at < now):
-                continue
-            seen.add(deal.key)
-            mark = self.store.get(MARK + deal.key) or {}
-            if mark.get("ends_at") != deal.ends_at:  # a new giveaway of the same game
-                mark = {}
-            if not claim_filter.allows(deal, picked):  # not a kind the user wants: notified, not claimed
-                if not mark.get("kind_skipped") and not mark.get("done"):  # say so once per giveaway
-                    self.store.put(MARK + deal.key, {**mark, "ends_at": deal.ends_at, "kind_skipped": True})
-                    self.store.log_event("info", "claim", f"《{deal.title}》不在所選類型，沒有自動領（Epic）",
-                                         [{"key": deal.key, "title": deal.title, "url": deal.url, "store": "epic",
-                                           "result": "skipped", "how": "自動"}])
-                continue
-            if mark.get("done") or mark.get("day") == today:  # dedupe; one automatic try a day
-                continue
-            if not interactive and mark.get("told"):
-                continue
-            todo.append((deal, mark))
+        todo = self.pending(deals, now, interactive)
         if not todo:
             return []
         if not interactive:
@@ -299,8 +303,11 @@ class EpicClaimer:
             return ClaimResult(deal, ABORTED, "結帳頁的總價不是 0")
         try:
             after = session.place_order()
-        except drv.DriverError as e:
+        except drv.DriverError as e:  # the driver's promise: raised only before pressing
             return ClaimResult(deal, MANUAL, str(e))
+        except Exception as e:  # anything else may have come after the press: never press again
+            log.warning("Epic：按「下訂單」時出錯（%s）", type(e).__name__)
+            return ClaimResult(deal, UNSURE, UNSURE_REASON)
         if after == drv.DONE:
             return ClaimResult(deal, CLAIMED, "成功，已加入 Epic 收藏庫")
         if after == drv.CAPTCHA:
@@ -311,7 +318,7 @@ class EpicClaimer:
             return ClaimResult(deal, ABORTED, "結帳頁的總價不是 0")
         if after == drv.NOT_PRESSED:
             return self._redesign(deal, "按「下訂單」前讀不出總價或按鈕")
-        return ClaimResult(deal, UNSURE, "已按下「下訂單」但沒看到完成畫面，請到 Epic 收藏庫確認")
+        return ClaimResult(deal, UNSURE, UNSURE_REASON)
 
     def _redesign(self, deal: Deal, what: str) -> ClaimResult:
         log.warning("Epic 結帳頁可能改版：%s（%s）", what, deal.key)

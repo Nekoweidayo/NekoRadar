@@ -181,7 +181,7 @@ class Controller:
             self.last_scan = {"time": time.time(), "fetched": rep.fetched, "errors": rep.errors,
                               "matched": {k: len(v) for k, v in rep.matched.items()},
                               "sent": rep.sent, "held": rep.held, "claimed": rep.claimed,
-                              "steam_lost": rep.steam_lost, "details": rep.details}
+                              "steam_lost": rep.steam_lost, "details": rep.details, "notes": rep.notes}
         except Exception as e:
             log.exception("scan failed")
             self.last_scan = {"time": time.time(), "fetched": {}, "errors": {"scan": str(e)},

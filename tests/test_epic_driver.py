@@ -22,6 +22,7 @@ except ImportError:
 NS, OFFER = "a" * 32, "b" * 32
 OTHER = "c" * 32
 DONE_JS = "document.body.innerHTML='<h1>Thanks for your order!</h1>'"
+LOGIN_JS = "location.href='https://www.epicgames.com/id/login?redirectUrl=x'"
 CAPTCHA_JS = ("var f=document.createElement('iframe');f.id='talon_frame_checkout';f.src='about:blank';"
               "f.style.width='300px';f.style.height='300px';document.body.appendChild(f)")
 
@@ -52,6 +53,7 @@ PAGES = {
     "no_button": "<p>Something new</p>" + total("NT$0"),
     "no_total": button(DONE_JS),
     "no_confirmation": total("NT$0") + button(""),
+    "login_after": total("NT$0") + button(LOGIN_JS),
     "price_flips": total("NT$0") + '<button class="payment-order-confirm__btn">Place Order</button>'
                    "<script>setTimeout(function(){document.querySelector('.payment-price__value').textContent='NT$268'},300)</script>",
 }
@@ -150,6 +152,10 @@ class RealDriverTest(unittest.TestCase):
         self.assertEqual(self.open("no_button").missing, "「下訂單」按鈕")
         self.assertEqual(self.open("no_total").missing, "總價")
 
+    def test_sent_to_sign_in_after_pressing(self):
+        self.assertEqual(self.open("login_after").kind, d.READY)
+        self.assertEqual(self.drv.place_order(), d.LOGIN)
+
     def test_no_confirmation_after_pressing(self):
         self.open("no_confirmation")
         self.assertEqual(self.drv.place_order(), d.NO_CONFIRMATION)
@@ -169,7 +175,8 @@ class ParsePriceTest(unittest.TestCase):
     def test_formats(self):
         for text, want in [("NT$0", 0.0), ("$0.00", 0.0), ("0,00 €", 0.0), ("免費", 0.0), ("Free", 0.0),
                            ("NT$268", 268.0), ("US$1,299.00", 1299.0), ("0 items · NT$268", None),
-                           ("1 件 NT$268", None), ("0 items", None), ("", None), ("—", None)]:
+                           ("1 件 NT$268", None), ("0 items", None), ("", None), ("—", None),
+                           ("$0.00 $19.99", None)]:
             self.assertEqual(pwd.parse_price(text), want, text)
 
 

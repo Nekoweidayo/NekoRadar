@@ -139,7 +139,7 @@ def parse_feed(data: dict[str, Any], source_name: str, locale: str, include_upco
             source=source_name,
             extra={"epic_slug": slug, "epic_namespace": e.get("namespace"), "epic_offer_id": e.get("id"),
                    "mystery": not slug and original == 0,
-                   # for the auto-claim tag choice (claim_filter): genre tag ids and category paths
+                   # genre tag ids and category paths, kept for reference (nothing filters on them now)
                    "epic_tag_ids": tag_ids(e.get("tags")),
                    "epic_categories": category_paths(e.get("categories"))},
         ))

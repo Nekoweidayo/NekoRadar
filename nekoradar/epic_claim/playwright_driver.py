@@ -211,10 +211,14 @@ class PlaywrightDriver(d.Driver):
                 return d.NOT_PRESSED
             if total != 0:
                 return d.NOT_FREE
-            btn.click(timeout=10_000)
         except Exception as e:
             log.warning("Epic：按下訂單前出錯（%s）", _plain(e))
             raise d.DriverError("準備按「下訂單」時出錯") from None
+        try:
+            btn.click(timeout=10_000)
+        except Exception as e:  # the click may have gone through before the error: not known
+            log.warning("Epic：按下訂單時出錯（%s）", _plain(e))
+            return d.NO_CONFIRMATION
         try:
             deadline = time.monotonic() + RESULT_TIMEOUT
             while time.monotonic() < deadline:

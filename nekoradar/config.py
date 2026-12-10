@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import claim_filter, registry
+from . import registry
 from .rules import Rule, RuleError
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -22,7 +22,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ignore_title_regex": "",
     "auto_claim_steam": False,    # add free-to-keep Steam giveaways to the signed-in account
     "auto_claim_epic": False,     # claim free-to-keep Epic giveaways (also needs the in-app consent)
-    "auto_claim_epic_tags": [],   # only claim these kinds (claim_filter labels); empty = all
     "shared_history": True,       # download the project's shared Steam price history (read-only)
     "shared_history_url": "",     # empty = the project's own price-data branch
     "history_cc": "tw",           # region of the shared / IsThereAnyDeal history
@@ -31,6 +30,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "steam_specials_count": 1000, # how many Steam specials to read, best reviewed first
 }
 SPECIALS_COUNTS = (200, 500, 1000, 2000)
+# Settings older versions wrote that do nothing now (auto_claim_epic_tags: Epic claims every
+# 0-yuan giveaway, like Steam). Dropped on load so an old config.toml still loads.
+REMOVED_SETTINGS = ("auto_claim_epic_tags",)
 MAX_TERMS = 10  # title searches per check, from the rules that name a game
 
 # The sources everyone uses. Their queries are fixed here; the UI only switches them
@@ -154,7 +156,8 @@ def load(path: Path | str) -> Config:
             re.compile(settings["ignore_title_regex"])
         except re.error as e:
             problems.append(f"ignore_title_regex 無效：{e}")
-    problems += claim_filter.problems(settings)
+    for old in REMOVED_SETTINGS:  # settings of older versions: ignored, whatever their value
+        settings.pop(old, None)
     if isinstance(settings["default_notify"], str):
         settings["default_notify"] = [settings["default_notify"]]
     for key, low in (("interval_minutes", 15), ("request_interval_seconds", 0.5)):

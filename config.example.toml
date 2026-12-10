@@ -11,6 +11,7 @@ ignore = []                         # 永遠忽略的遊戲，例如 ["steam:570
 ignore_title_regex = ""             # 標題符合就忽略，例如 "(?i)soundtrack|artbook"
 auto_claim_steam = false            # 登入 Steam 後，自動把限時免費遊戲加入收藏庫（只領免費，不會購買）
 auto_claim_epic = false             # 自動領取 Epic 限時免費遊戲（非官方，要先在程式的「設定」裡同意風險才會動作）
+auto_claim_epic_tags = []           # 只自動領這些類型，例如 ["epic-tag:1216", "epic-cat:addons"]；空的＝全部都領（在「設定」裡用點選的比較方便）
 log_level = "INFO"
 data_dir = "data"
 plugins_dir = "plugins"

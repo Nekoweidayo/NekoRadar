@@ -120,6 +120,10 @@ def parse_feed(data: dict[str, Any], source_name: str, locale: str, include_upco
             publishers=[seller] if seller else [],
             source=source_name,
             extra={"epic_slug": slug, "epic_namespace": e.get("namespace"), "epic_offer_id": e.get("id"),
-                   "mystery": not slug and original == 0},
+                   "mystery": not slug and original == 0,
+                   # for the auto-claim tag choice (claim_filter): genre tag ids and category paths
+                   "epic_tag_ids": [str(t["id"]) for t in e.get("tags") or [] if isinstance(t, dict) and t.get("id")],
+                   "epic_categories": [c["path"] for c in e.get("categories") or []
+                                       if isinstance(c, dict) and c.get("path")]},
         ))
     return deals

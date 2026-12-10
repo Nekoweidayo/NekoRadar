@@ -26,6 +26,7 @@ import webbrowser
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
+from .. import claim_filter
 from ..models import Deal
 from . import driver as drv
 from . import profile
@@ -33,6 +34,7 @@ from . import profile
 log = logging.getLogger("nekoradar.epic")
 
 SETTING = "auto_claim_epic"
+TAGS_SETTING = "auto_claim_epic_tags"   # claim_filter labels; empty = claim every giveaway
 CONSENT_KEY = "epic:consent"
 CONSENT_VERSION = 1
 LOGIN_KEY = "epic:login"
@@ -159,8 +161,11 @@ class EpicClaimer:
         today = _day(now)
         todo: list[tuple[Deal, dict[str, Any]]] = []
         seen: set[str] = set()
+        picked = self.settings.get(TAGS_SETTING) or []
         for deal in deals:
             if not claimable(deal) or deal.key in seen or (deal.ends_at and deal.ends_at < now):
+                continue
+            if not claim_filter.allows(deal, picked):  # not a kind the user wants: notified, not claimed
                 continue
             seen.add(deal.key)
             mark = self.store.get(MARK + deal.key) or {}

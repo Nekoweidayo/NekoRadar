@@ -264,6 +264,14 @@ class Api:
         app.store.log_event("info", "epic", "已同意 Epic 自動領取的風險說明" if agree else "已撤回 Epic 自動領取的同意")
         return app.epic.status()
 
+    @safe
+    def epic_tag_options(self) -> list[dict[str, Any]]:
+        """The kinds of Epic giveaways the user can limit auto-claim to (tags and categories)."""
+        from .. import claim_filter
+        app = self._c.require_app()
+        picked = (self._c.raw.get("settings") or {}).get("auto_claim_epic_tags") or []
+        return claim_filter.options("epic", app.store.active_deals(app.sources), picked)
+
     _epic_login_running = False
 
     @safe

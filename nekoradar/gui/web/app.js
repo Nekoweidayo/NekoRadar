@@ -1582,12 +1582,23 @@ function epicGroup(group, row, raw, saveSetting) {
     if (!(await confirmBox("登出並刪除 Epic 登入？", "會刪除自動領取用的專用 Edge 資料夾（包含 Epic 的登入資料）。之後要自動領取得重新登入。", "登出並刪除", true))) return;
     try { await call("epic_logout"); await after("已登出 Epic，並刪除登入資料"); } catch {}
   } }, "登出並刪除 Epic 登入");
+  // Which kinds of giveaways to claim: chips filled in once the options arrive. None picked = all.
+  const picked = raw.settings?.auto_claim_epic_tags || [];
+  const tagBox = h("div", {}, h("span", { class: "muted", style: { fontSize: "13px" } }, "讀取中…"));
+  call("epic_tag_options").then((opts) => {
+    tagBox.replaceChildren(chipSelect(opts.map((o) => [o.key, o.count ? `${o.label}（${o.count}）` : o.label]), picked,
+      debounce(async (list) => {
+        try { await saveSetting("auto_claim_epic_tags", list, list.length ? `只自動領：${list.length} 種類型` : "所有類型都會自動領"); }
+        catch { rerender(); }
+      }, 600)));
+  }).catch(() => tagBox.replaceChildren(h("span", { class: "muted" }, "讀不到類型清單")));
   const who = st.login_running ? "Epic 帳號：登入視窗開著" : st.logged_in === true ? "Epic 帳號：已登入"
     : st.profile ? "Epic 帳號：登入狀態不明" : "Epic 帳號：還沒登入";
   return group("Epic 自動領取",
     row("自動領取 Epic 限時免費遊戲",
       "非官方功能，預設關閉。用專用的 Edge 視窗替你領總價 0 元的限時免費遊戲；遇到人機驗證或任何異常，改成通知你並打開結帳頁讓你自己按。同一款一天最多自動試一次。",
       sw),
+    on ? row("只自動領這些類型", "都不選＝所有限時免費都領。選了之後只領有選到的類型（符合任一個就領），其他的照常通知，但不會自動領。括號是目前限免裡有幾款。", tagBox) : null,
     st.automatic
       ? row(who, `在專用的 Edge 視窗裡自己登入 Epic，登入後關掉視窗。登入資料只存在這台電腦，NekoRadar 不會讀出或另存。${st.login_checked ? `上次確認：${fmtTime(st.login_checked)}` : ""}`,
         h("div", { class: "btns" }, loginBtn, st.profile ? logoutBtn : null))

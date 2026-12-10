@@ -22,6 +22,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ignore_title_regex": "",
     "auto_claim_steam": False,    # add free-to-keep Steam giveaways to the signed-in account
     "auto_claim_epic": False,     # claim free-to-keep Epic giveaways (also needs the in-app consent)
+    "auto_claim_epic_tags": [],   # only claim these kinds (claim_filter labels); empty = all
     "shared_history": True,       # download the project's shared Steam price history (read-only)
     "shared_history_url": "",     # empty = the project's own price-data branch
     "history_cc": "tw",           # region of the shared / IsThereAnyDeal history
@@ -153,6 +154,13 @@ def load(path: Path | str) -> Config:
             re.compile(settings["ignore_title_regex"])
         except re.error as e:
             problems.append(f"ignore_title_regex 無效：{e}")
+    tags = settings["auto_claim_epic_tags"]
+    if isinstance(tags, str):
+        tags = [tags]
+    if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+        problems.append("auto_claim_epic_tags 必須是文字清單，例如 [\"epic-tag:1216\"]")
+        tags = []
+    settings["auto_claim_epic_tags"] = tags
     if isinstance(settings["default_notify"], str):
         settings["default_notify"] = [settings["default_notify"]]
     for key, low in (("interval_minutes", 15), ("request_interval_seconds", 0.5)):

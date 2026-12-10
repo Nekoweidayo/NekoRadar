@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+import subprocess
 import time
 import urllib.parse
 from pathlib import Path
@@ -44,6 +45,9 @@ AMOUNT = re.compile(r"\d[\d.,]*")
 CURRENCY_REST = re.compile(r"^[\s$€£¥₩₹]*[A-Za-z]{0,3}[\s$€£¥₩₹]*$")
 
 LOAD_TIMEOUT = 45_000      # ms
+# s the sign-in page must stay up before it counts: with a saved sign-in, Epic can pass through
+# /id/ for a moment to renew the session and come back by itself.
+LOGIN_SETTLE = 6.0
 FIND_TIMEOUT = 20_000      # ms, for the order summary to appear
 RESULT_TIMEOUT = 40        # s, after pressing Place order
 
@@ -87,9 +91,23 @@ EDGE_FAILED = "Edge 無法開啟專用設定檔（可能已經開著）"
 def _launch(pw, folder: Path, headless: bool, minimized: bool):
     # chromium_sandbox=True: Playwright otherwise adds --no-sandbox, which turns Edge's sandbox off
     # and makes Edge warn about an unsupported command-line flag. Nothing here hides automation.
+    # Edge ignores --start-minimized when Playwright starts it: _first_page minimizes the window.
     return pw.chromium.launch_persistent_context(
-        str(folder), channel="msedge", headless=headless, no_viewport=True, chromium_sandbox=True,
-        args=["--start-minimized"] if minimized and not headless else [])
+        str(folder), channel="msedge", headless=headless, no_viewport=True, chromium_sandbox=True)
+
+
+def _first_page(ctx, minimized: bool):
+    """The context's page; its window minimized (to the taskbar) when asked. Window management
+    only (Browser.setWindowBounds): the page itself is not touched. Best effort."""
+    page = ctx.pages[0] if ctx.pages else ctx.new_page()
+    if minimized:
+        try:
+            cdp = ctx.new_cdp_session(page)
+            window = cdp.send("Browser.getWindowForTarget")["windowId"]
+            cdp.send("Browser.setWindowBounds", {"windowId": window, "bounds": {"windowState": "minimized"}})
+        except Exception as e:
+            log.info("Epic：無法縮小視窗（%s）", _plain(e))
+    return page
 
 
 class PlaywrightDriver(d.Driver):
@@ -103,7 +121,7 @@ class PlaywrightDriver(d.Driver):
             self.folder = profile.ensure(folder)
             self._pw = sync_playwright().start()
             self._ctx = _launch(self._pw, self.folder, headless, minimized)
-            self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
+            self._page = _first_page(self._ctx, minimized and not headless)
         except profile.ProfileRefused:
             self.close()
             raise d.DriverUnavailable("Epic 專用設定檔的位置不是 NekoRadar 自己的資料夾") from None
@@ -182,9 +200,15 @@ class PlaywrightDriver(d.Driver):
             self._page.goto(d.checkout_url(namespace, offer_id), wait_until="domcontentloaded",
                             timeout=LOAD_TIMEOUT)
             deadline = time.monotonic() + FIND_TIMEOUT / 1000
+            on_login = None   # since when the sign-in page has been showing
             while True:
                 if self._login_page():
-                    return d.PageState(d.LOGIN)
+                    on_login = on_login or time.monotonic()
+                    if time.monotonic() - on_login >= LOGIN_SETTLE or time.monotonic() > deadline:
+                        return d.PageState(d.LOGIN)
+                    self._page.wait_for_timeout(500)
+                    continue
+                on_login = None
                 if self._captcha():
                     return d.PageState(d.CAPTCHA)
                 if self._place_order_button() is not None:
@@ -251,7 +275,8 @@ class PlaywrightDriver(d.Driver):
 EDGE_PATHS = (r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
               r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe",
               r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe")
-HANDED_OFF = 3.0   # s: Edge returning this fast passed the address to a window already open
+HANDED_OFF = 3.0   # s: Edge returning this fast (exit code 0) passed the address to a window already open
+LOGIN_WAIT = 15 * 60   # s: stop waiting for the sign-in window after this (the BUSY lock is released)
 CHECK_TIMEOUT = 25.0   # s, for the account page to settle
 SETTLE = 6.0           # s on the account page (not a verification page) before it counts as signed in
 CHALLENGE_TITLE = re.compile(r"just a moment|attention required|請稍候|请稍候|稍候|checking your browser", re.I)
@@ -281,15 +306,16 @@ def find_edge() -> Path | None:
 
 
 def edge_command(edge: Path, folder: Path) -> list[str]:
-    """Edge, the dedicated profile, the sign-in page: no other flag (the window is a normal browser)."""
-    return [str(edge), f"--user-data-dir={folder}", LOGIN]
+    """Edge, the dedicated profile, the sign-in page. --no-first-run only skips the first-run
+    wizard (which offers to import the main Edge profile's data); nothing else is added."""
+    return [str(edge), f"--user-data-dir={folder}", "--no-first-run", LOGIN]
 
 
-def login_window(folder: Path | None = None, popen=None, check=None, clock=time.monotonic) -> bool | None:
+def login_window(folder: Path | None = None, popen=None, check=None, clock=time.monotonic,
+                 on_check=None, wait=LOGIN_WAIT) -> bool | None:
     """Open Epic's sign-in page in the system Edge on the dedicated profile, as a normal browser,
-    and wait until the user closes that window. Then check (check_login) whether the sign-in took:
-    True / False, or None when that couldn't be told."""
-    import subprocess
+    and wait (at most `wait` seconds) until the user closes that window. Then call on_check() and
+    check (check_login) whether the sign-in took: True / False, or None when that couldn't be told."""
     popen = popen or subprocess.Popen
     check = check or check_login
     try:
@@ -305,23 +331,32 @@ def login_window(folder: Path | None = None, popen=None, check=None, clock=time.
     started = clock()
     try:
         proc = popen(edge_command(edge, folder))
-        code = proc.wait()
     except Exception as e:
         log.warning("Epic：無法啟動 Edge 登入視窗（%s）", _plain(e))
         raise d.DriverUnavailable(EDGE_FAILED) from None
+    try:
+        code = proc.wait(timeout=wait)
+    except subprocess.TimeoutExpired:
+        log.info("Epic 登入視窗開了超過 %d 分鐘，不再等待", wait // 60)
+        raise d.DriverError("Epic 登入視窗開了很久，這次先不等了：登入完成後關掉那個視窗，再按一次「登入 Epic」確認") from None
     if clock() - started < HANDED_OFF:
-        # Edge gave the address to a window of this profile that was already open (or failed):
-        # the user hasn't signed in yet, so don't check now.
         log.info("Epic 登入視窗：Edge 馬上結束（代碼 %s）", code)
+        if code != 0:   # Edge itself failed
+            raise d.DriverUnavailable(EDGE_FAILED)
+        # Edge gave the address to a window of this profile that was already open:
+        # the user hasn't signed in yet, so don't check now.
         raise d.DriverError("Epic 專用的 Edge 視窗好像已經開著：請在那個視窗登入，關掉後再按一次「登入 Epic」")
+    if on_check is not None:
+        on_check()
     return check(folder)
 
 
-def judge_login(path: str, title: str, challenge: bool, on_account_for: float) -> bool | None:
-    """One look at the account page: False = sent to sign in, True = the account page itself
-    stayed up long enough, None = can't tell yet (a verification page, an error, loading)."""
+def judge_login(path: str, title: str, challenge: bool, on_account_for: float, on_login_for: float = 0.0) -> bool | None:
+    """One look at the account page: False = the sign-in page stayed up (LOGIN_SETTLE), True =
+    the account page itself stayed up (SETTLE), None = can't tell yet (a verification page, an
+    error, loading, or passing through /id/ to renew the session)."""
     if path.startswith("/id/"):
-        return False
+        return False if on_login_for >= LOGIN_SETTLE else None
     if challenge or CHALLENGE_TITLE.search(title or ""):
         return None
     if path.startswith("/account/") and on_account_for >= SETTLE:
@@ -330,36 +365,46 @@ def judge_login(path: str, title: str, challenge: bool, on_account_for: float) -
 
 
 def check_login(folder: Path | None = None, headless: bool = False, route=None) -> bool | None:
-    """Whether the dedicated profile is signed in to Epic: open the account page (minimized;
-    headless Edge gets stuck on Cloudflare's verification page, which used to read as "signed
-    in") and look where it lands. True only on positive evidence; None when it can't be told."""
+    """Whether the dedicated profile is signed in to Epic: open the account page in a minimized
+    window (headless Edge gets stuck on Cloudflare's verification page, which used to read as
+    "signed in") and look where it settles. True only on positive evidence; None when it can't
+    be told. Logs the pages it passed through (paths only, never query strings)."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
         return None
+    trail: list[str] = []
+    result: bool | None = None
     try:
         with sync_playwright() as pw:
             ctx = _launch(pw, profile.ensure(folder), headless=headless, minimized=True)
             try:
                 if route is not None:
                     ctx.route("**/*", route)
-                page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                page = _first_page(ctx, minimized=not headless)
                 page.goto(ACCOUNT, wait_until="domcontentloaded", timeout=LOAD_TIMEOUT)
                 start = time.monotonic()
-                since = None   # when the account page (not a verification page) was first seen
+                calm_since = login_since = None
                 while time.monotonic() - start < CHECK_TIMEOUT:
                     parts = urllib.parse.urlsplit(page.url)
+                    if not trail or trail[-1] != parts.path:
+                        trail.append(parts.path)
                     challenge = any(h in (f.url or "") for f in page.frames for h in CHALLENGE_HOSTS)
                     title = page.title()
+                    now = time.monotonic()
                     calm = parts.path.startswith("/account/") and not challenge and not CHALLENGE_TITLE.search(title)
-                    since = (since or time.monotonic()) if calm else None
-                    seen = judge_login(parts.path, title, challenge, time.monotonic() - since if since else 0.0)
-                    if seen is not None:
-                        return seen
+                    calm_since = (calm_since or now) if calm else None
+                    login_since = (login_since or now) if parts.path.startswith("/id/") else None
+                    result = judge_login(parts.path, title, challenge, now - calm_since if calm_since else 0.0,
+                                         now - login_since if login_since else 0.0)
+                    if result is not None:
+                        break
                     page.wait_for_timeout(1000)
-                return None
             finally:
                 ctx.close()
     except Exception as e:
         log.info("Epic：無法確認登入狀態（%s）", _plain(e))
-        return None
+        result = None
+    log.info("Epic 登入檢查：%s（經過 %s）", {True: "已登入", False: "沒登入", None: "無法確認"}[result],
+             " → ".join(trail) or "沒有打開頁面")
+    return result

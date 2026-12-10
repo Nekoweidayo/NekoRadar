@@ -62,6 +62,7 @@ CONSENT_TEXT = {
            "有 Epic 限時免費時只會通知你，並用預設瀏覽器打開結帳頁，讓你自己按「下訂單」。"),
 }
 BROKEN = "自動領取元件發生錯誤"
+UNKNOWN_HINT = "按「登入 Epic」打開視窗看看，已登入的話直接關掉就好"
 UNSURE_REASON = "已按下「下訂單」但沒看到完成畫面，請到 Epic 收藏庫確認"
 
 
@@ -162,22 +163,23 @@ class EpicClaimer:
                 "logged_in": login.get("ok"), "login_checked": login.get("ts"),
                 "consent_text": CONSENT_TEXT[self.mode()]}
 
-    def login(self, now: float | None = None) -> bool | None:
+    def login(self, now: float | None = None, on_check: Callable[[], Any] | None = None) -> bool | None:
         """Open the sign-in window, the system Edge as a normal browser (blocks until the user
-        closes it), then check the sign-in. True/False/None (couldn't tell)."""
+        closes it), then check the sign-in (on_check() is called as the check starts: it opens a
+        minimized Edge for a few seconds). True/False/None (couldn't tell)."""
         if not self.automatic():
             raise drv.DriverUnavailable("沒有安裝自動領取元件（Playwright），無法在 NekoRadar 裡登入 Epic")
         if not BUSY.acquire(blocking=False):
             raise drv.DriverError("Epic 視窗已經開著，或正在自動領取，請稍後再試")
         try:
             from .playwright_driver import login_window
-            ok = login_window(profile.profile_dir())
+            ok = login_window(profile.profile_dir(), on_check=on_check)
         finally:
             BUSY.release()
         self._remember_login(ok, now)
         self.store.log_event("info", "epic", {True: "已登入 Epic（自動領取用的專用視窗）",
                                               False: "Epic 登入視窗已關閉，但還沒有登入",
-                                              None: "Epic 登入視窗已關閉，無法確認是否已登入"}[ok])
+                                              None: "Epic 登入視窗已關閉，無法確認是否已登入。" + UNKNOWN_HINT}[ok])
         return ok
 
     def logout(self) -> bool:

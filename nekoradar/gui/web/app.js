@@ -1569,6 +1569,9 @@ function epicConsentBox(st) {
   });
 }
 
+const EPIC_CHECKING = "正在確認是否已登入：工作列上縮小的 Edge 是 NekoRadar 開的，請不要關掉，幾秒後會自己關閉";
+const EPIC_UNKNOWN_HINT = "按「登入 Epic」打開視窗看看，已登入的話直接關掉就好";
+
 function epicGroup(group, row, raw, saveSetting) {
   const st = S.epic;
   if (!st) return null;
@@ -1599,10 +1602,12 @@ function epicGroup(group, row, raw, saveSetting) {
     if (!(await confirmBox("登出並刪除 Epic 登入？", "會刪除自動領取用的專用 Edge 資料夾（包含 Epic 的登入資料）。之後要自動領取得重新登入。", "登出並刪除", true))) return;
     try { await call("epic_logout"); await after("已登出 Epic，並刪除登入資料"); } catch {}
   } }, "登出並刪除 Epic 登入");
-  const state = st.login_running ? "登入視窗開著：登入完成後關掉那個視窗。視窗開著時自動領取暫停。"
+  // No 。 at the end: the row adds it.
+  const state = st.login_checking ? `${EPIC_CHECKING}，這段時間自動領取暫停`
+    : st.login_running ? "登入視窗開著：登入完成後關掉那個視窗。視窗開著時自動領取暫停"
     : st.logged_in === true ? `已登入${st.login_checked ? `（${fmtTime(st.login_checked)} 確認）` : ""}`
     : st.logged_in === false ? `還沒登入${st.login_checked ? `（${fmtTime(st.login_checked)} 確認）` : ""}`
-    : st.profile ? "登入狀態不明：可以按「登入 Epic」確認一次" : "還沒登入";
+    : st.profile ? `登入狀態不明：${EPIC_UNKNOWN_HINT}` : "還沒登入";
   const semiTag = h("span", { class: "mode-tag" }, "只能半自動");
   // Agreed back when only semi-automatic was possible; the automatic part is installed now.
   const reconsent = st.needs_reconsent ? h("small", { class: "reconsent-line" },
@@ -1863,6 +1868,7 @@ function scanToasts(data) {
   const errs = Object.entries(data.errors || {}).filter(([k]) => !(data.steam_lost && k === "steam"));
   const notes = Object.values(data.notes || {});
   const noteText = notes.length ? `\n${notes.join("\n")}` : "";
+  const noteAfterErrors = notes.length ? `\n\n另外：${notes.join("\n")}` : "";
   const summary = Object.keys(data.fetched || {}).length
     ? `檢查完成：找到 ${fetched} 款${sent ? `，送出 ${sent} 則通知` : ""}${data.held ? "。現在是勿擾時段，通知會在結束後送出" : ""}` : "";
   const what = (k) => k.startsWith("claim:") ? `領取《${k.slice(6)}》` : k.startsWith("notify:") ? `通知管道「${k.slice(7)}」`
@@ -1874,10 +1880,11 @@ function scanToasts(data) {
     // One toast: the sign-in problem, with the scan summary under it instead of a second toast.
     out.push([`Steam 登入已失效：${data.steam_lost}。\n到「設定」→「Steam 帳號與自動領取」按「重新登入」，重新掃 QR Code。`
       + (summary ? `\n${summary}` : "")
-      + (errs.length ? `\n其他沒有完成的：${errs.map(([k, v]) => `${what(k)}：${v}`).join("；")}` : "") + noteText,
+      + (errs.length ? `\n其他沒有完成的：${errs.map(([k, v]) => `${what(k)}：${v}`).join("；")}` : "")
+      + (errs.length ? noteAfterErrors : noteText),
       "error", 15000, tip]);
   } else if (errs.length) {
-    out.push([`${summary ? `${summary}。\n` : ""}有些項目沒有完成：\n${errs.map(([k, v]) => `${what(k)}：${v}`).join("\n")}${noteText}`,
+    out.push([`${summary ? `${summary}。\n` : ""}有些項目沒有完成：\n${errs.map(([k, v]) => `${what(k)}：${v}`).join("\n")}${noteAfterErrors}`,
       "error", 12000, tip]);
   } else if (summary) out.push([summary + noteText, notes.length ? "info" : "ok", notes.length ? 9000 : 3500, ""]);
   else if (notes.length) out.push([notes.join("\n"), "info", 9000, ""]);
@@ -1887,9 +1894,14 @@ function scanToasts(data) {
 window.nd = {
   onEvent(kind, data) {
     if (kind === "scan_start" || kind === "scan_progress") showProgress(data);
+    else if (kind === "epic_login_checking") {
+      toast(`${EPIC_CHECKING}。`, "info", 9000);
+      refreshEpic().then(() => { if (S.view === "settings") rerender(); }).catch(() => {});
+    }
     else if (kind === "epic_login") {
       if (data.error) toast(data.error, "error", 9000);
-      else toast(data.ok === true ? "已登入 Epic" : data.ok === false ? "Epic 登入視窗已關閉，但還沒有登入" : "Epic 登入視窗已關閉，無法確認是否已登入",
+      else toast(data.ok === true ? "已登入 Epic" : data.ok === false ? "Epic 登入視窗已關閉，但還沒有登入"
+        : `Epic 登入視窗已關閉，無法確認是否已登入。${EPIC_UNKNOWN_HINT}。`,
         data.ok === true ? "ok" : data.ok === false ? "error" : "info", 9000);
       refreshEpic().then(() => { if (S.view === "settings") rerender(); }).catch(() => {});
     }

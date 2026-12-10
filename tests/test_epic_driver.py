@@ -3,6 +3,7 @@
 Every request the browser makes is answered by context.route() from the pages below,
 so nothing reaches the network or Epic. Skipped when Playwright isn't installed
 (requirements-epic.txt) or Microsoft Edge can't start."""
+import logging
 import os
 import tempfile
 import unittest
@@ -64,12 +65,12 @@ class RealDriverTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.saved = (pwd.FIND_TIMEOUT, pwd.RESULT_TIMEOUT)
-        pwd.FIND_TIMEOUT, pwd.RESULT_TIMEOUT = 2500, 3
+        cls.saved = (pwd.FIND_TIMEOUT, pwd.RESULT_TIMEOUT, pwd.LOGIN_SETTLE)
+        pwd.FIND_TIMEOUT, pwd.RESULT_TIMEOUT, pwd.LOGIN_SETTLE = 6000, 3, 1.5
         try:
             cls.drv = pwd.PlaywrightDriver(Path(cls.tmp.name) / "epic-profile", headless=True)
         except d.DriverUnavailable as e:
-            pwd.FIND_TIMEOUT, pwd.RESULT_TIMEOUT = cls.saved
+            pwd.FIND_TIMEOUT, pwd.RESULT_TIMEOUT, pwd.LOGIN_SETTLE = cls.saved
             cls.tmp.cleanup()
             raise unittest.SkipTest(f"Edge can't start here: {e}")
         cls.page = "ok"
@@ -79,13 +80,17 @@ class RealDriverTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.drv.close()
-        pwd.FIND_TIMEOUT, pwd.RESULT_TIMEOUT = cls.saved
+        pwd.FIND_TIMEOUT, pwd.RESULT_TIMEOUT, pwd.LOGIN_SETTLE = cls.saved
         cls.tmp.cleanup()
 
     @classmethod
     def answer(cls, route):
         url = route.request.url
         cls.requests.append(url)
+        if "/id/login" in url and "bounce=1" in url:   # a saved sign-in: Epic sends the browser back
+            back = f"https://store.epicgames.com/purchase?offers=1-{NS}-{OFFER}"
+            return route.fulfill(status=200, content_type="text/html",
+                                 body=f"<script>setTimeout(function(){{location.replace('{back}')}},800)</script>")
         if "/id/login" in url:
             return route.fulfill(status=200, content_type="text/html", body="<p>Sign in</p>")
         if "/purchase" in url:
@@ -140,6 +145,12 @@ class RealDriverTest(unittest.TestCase):
         PAGES["to_login"] = "<script>location.replace('https://www.epicgames.com/id/login?redirectUrl=x')</script>"
         self.assertEqual(self.open("to_login").kind, d.LOGIN)
 
+    def test_passing_through_sign_in_is_not_login(self):
+        PAGES["bounce"] = ("<script>if(!sessionStorage.bounced){sessionStorage.bounced='1';"
+                           "location.replace('https://www.epicgames.com/id/login?bounce=1')}</script>"
+                           + total("NT$0") + button(DONE_JS))
+        self.assertEqual(self.open("bounce").kind, d.READY)
+
     def test_owned(self):
         self.assertEqual(self.open("owned").kind, d.OWNED)
 
@@ -174,6 +185,9 @@ ACCOUNT_PAGES = {
                   "<script>location.replace('https://www.epicgames.com/id/login?redirectUrl=x')</script></body></html>",
     "signed_in": "<html><head><title>個人資料 | Epic Games</title></head><body><h1>Account</h1></body></html>",
     "cloudflare": "<html><head><title>請稍候...</title></head><body>Checking</body></html>",
+    "renewing": "<html><head><title>個人資料 | Epic Games</title></head><body><script>"
+                "if(!sessionStorage.renewed){sessionStorage.renewed='1';"
+                "location.replace('https://www.epicgames.com/id/login?bounce=1')}</script><h1>Account</h1></body></html>",
 }
 
 
@@ -185,13 +199,18 @@ class CheckLoginTest(unittest.TestCase):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         self.folder = Path(t.name) / "epic-profile"
-        saved = (pwd.SETTLE, pwd.CHECK_TIMEOUT)
-        pwd.SETTLE, pwd.CHECK_TIMEOUT = 2.0, 6.0
-        self.addCleanup(lambda: setattr(pwd, "SETTLE", saved[0]) or setattr(pwd, "CHECK_TIMEOUT", saved[1]))
+        saved = (pwd.SETTLE, pwd.CHECK_TIMEOUT, pwd.LOGIN_SETTLE)
+        pwd.SETTLE, pwd.CHECK_TIMEOUT, pwd.LOGIN_SETTLE = 2.0, 8.0, 2.0
+        self.addCleanup(lambda: (setattr(pwd, "SETTLE", saved[0]), setattr(pwd, "CHECK_TIMEOUT", saved[1]),
+                                 setattr(pwd, "LOGIN_SETTLE", saved[2])))
 
     def check(self, page):
         def answer(route):
             url = route.request.url
+            if "/id/login" in url and "bounce=1" in url:   # a saved sign-in renewing the session
+                return route.fulfill(status=200, content_type="text/html; charset=utf-8",
+                                     body="<script>setTimeout(function(){location.replace("
+                                          "'https://www.epicgames.com/account/personal')},800)</script>")
             if "/id/login" in url:
                 return route.fulfill(status=200, content_type="text/html; charset=utf-8",
                                      body="<html><head><title>登入</title></head><body>Sign in</body></html>")
@@ -208,6 +227,12 @@ class CheckLoginTest(unittest.TestCase):
 
     def test_signed_in(self):
         self.assertIs(self.check("signed_in"), True)
+
+    def test_passing_through_sign_in_to_renew_is_signed_in(self):
+        with self.assertLogs("nekoradar.epic", logging.INFO) as logs:
+            self.assertIs(self.check("renewing"), True)
+        self.assertIn("/id/login → /account/personal", "\n".join(logs.output))
+        self.assertNotIn("bounce", "\n".join(logs.output))   # paths only, never query strings
 
     def test_stuck_on_a_verification_page_is_unknown_not_signed_in(self):
         self.assertIsNone(self.check("cloudflare"))

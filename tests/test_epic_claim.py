@@ -926,9 +926,9 @@ class LoginWindowTest(unittest.TestCase):
         self.folder = Path(t.name) / "epic-profile"
         self.ok_run = lambda a: type("R", (), {"returncode": 0, "stdout": '"pc\\u","S-1-5-21-1"'})()
 
-    def open(self, seconds, check=lambda folder: True, popen_error=None):
+    def open(self, seconds, check=lambda folder: True, popen_error=None, code=0, wait_error=None, on_check=None):
         from unittest import mock
-        started, ticks = [], iter([0.0, seconds])
+        started, ticks, waits = [], iter([0.0, seconds]), []
 
         class Proc:
             def __init__(self, args):
@@ -936,11 +936,16 @@ class LoginWindowTest(unittest.TestCase):
                     raise popen_error
                 started.append(args)
 
-            def wait(self):
-                return 0
+            def wait(self, timeout=None):
+                waits.append(timeout)
+                if wait_error:
+                    raise wait_error
+                return code
         with mock.patch.object(pwd, "find_edge", return_value=Path("C:/Edge/msedge.exe")), \
                 mock.patch.object(profile, "_run", self.ok_run):
-            result = pwd.login_window(self.folder, popen=Proc, check=check, clock=lambda: next(ticks))
+            result = pwd.login_window(self.folder, popen=Proc, check=check, clock=lambda: next(ticks),
+                                      on_check=on_check)
+        self.waits = waits
         return result, started
 
     def test_plain_edge_on_the_dedicated_profile_then_check(self):
@@ -948,7 +953,36 @@ class LoginWindowTest(unittest.TestCase):
         result, [args] = self.open(60, check=lambda folder: checked.append(folder) or False)
         self.assertIs(result, False)
         self.assertEqual(checked, [self.folder])
-        self.assertEqual(args, [str(Path("C:/Edge/msedge.exe")), f"--user-data-dir={self.folder}", pwd.LOGIN])
+        self.assertEqual(args, [str(Path("C:/Edge/msedge.exe")), f"--user-data-dir={self.folder}", "--no-first-run",
+                                pwd.LOGIN])
+        self.assertEqual(self.waits, [pwd.LOGIN_WAIT])   # never waits forever
+
+    def test_says_when_the_check_starts(self):
+        order = []
+        self.open(60, check=lambda folder: order.append("check") or True, on_check=lambda: order.append("tell"))
+        self.assertEqual(order, ["tell", "check"])
+
+    def test_a_window_left_open_too_long_stops_the_wait(self):
+        import subprocess
+        with self.assertRaises(drv.DriverError) as e, self.assertLogs("nekoradar.epic", logging.INFO):
+            self.open(60, wait_error=subprocess.TimeoutExpired("msedge", 900),
+                      check=lambda folder: self.fail("checked after giving up"))
+        self.assertNotIsInstance(e.exception, drv.DriverUnavailable)
+        self.assertEqual(pwd.LOGIN_WAIT, 15 * 60)
+
+    def test_timeout_releases_the_busy_lock(self):
+        import subprocess
+        from unittest import mock
+        h = Harness(self)
+        with mock.patch.object(pwd, "login_window", side_effect=drv.DriverError("等太久")):
+            with self.assertRaises(drv.DriverError):
+                h.claimer.login()
+        self.assertTrue(epic_claim.BUSY.acquire(blocking=False))
+        epic_claim.BUSY.release()
+
+    def test_edge_failing_at_once_is_not_called_already_open(self):
+        with self.assertRaises(drv.DriverUnavailable), self.assertLogs("nekoradar.epic", logging.INFO):
+            self.open(0.5, code=1, check=lambda folder: self.fail("checked"))
 
     def test_claim_browser_keeps_edges_sandbox(self):
         from unittest import mock
@@ -956,7 +990,6 @@ class LoginWindowTest(unittest.TestCase):
         pwd._launch(pw, self.folder, headless=False, minimized=True)
         kw = pw.chromium.launch_persistent_context.call_args.kwargs
         self.assertIs(kw["chromium_sandbox"], True)   # else Playwright adds --no-sandbox
-        self.assertEqual(kw["args"], ["--start-minimized"])
 
     def test_edge_returning_at_once_is_not_checked(self):
         with self.assertRaises(drv.DriverError):
@@ -976,13 +1009,38 @@ class LoginWindowTest(unittest.TestCase):
 class JudgeLoginTest(unittest.TestCase):
     def test_rules(self):
         j = pwd.judge_login
-        self.assertIs(j("/id/login", "登入您的 Epic Games 帳號 | Epic Games", False, 0), False)
+        self.assertIsNone(j("/id/login", "登入您的 Epic Games 帳號 | Epic Games", False, 0, 1.0))   # maybe passing through
+        self.assertIs(j("/id/login", "登入您的 Epic Games 帳號 | Epic Games", False, 0, pwd.LOGIN_SETTLE), False)
         self.assertIsNone(j("/account/personal", "請稍候...", False, 60))      # Cloudflare: not "signed in"
         self.assertIsNone(j("/account/personal", "Just a moment...", False, 60))
         self.assertIsNone(j("/account/personal", "Epic Games", True, 60))       # a challenge frame
         self.assertIsNone(j("/account/personal", "Epic Games", False, 1))       # not settled yet
         self.assertIs(j("/account/personal", "Epic Games", False, pwd.SETTLE), True)
         self.assertIsNone(j("/", "Epic Games", False, 60))
+
+
+class MinimizedWindowTest(unittest.TestCase):
+    def test_window_is_minimized_through_the_browser(self):
+        from unittest import mock
+        ctx = mock.Mock(pages=[mock.Mock()])
+        cdp = ctx.new_cdp_session.return_value
+        cdp.send.side_effect = lambda method, params=None: {"windowId": 7} if method == "Browser.getWindowForTarget" else {}
+        self.assertIs(pwd._first_page(ctx, minimized=True), ctx.pages[0])
+        cdp.send.assert_any_call("Browser.setWindowBounds", {"windowId": 7, "bounds": {"windowState": "minimized"}})
+
+    def test_not_minimizing_is_not_fatal(self):
+        from unittest import mock
+        ctx = mock.Mock(pages=[mock.Mock()])
+        ctx.new_cdp_session.side_effect = RuntimeError("no cdp")
+        with self.assertLogs("nekoradar.epic", logging.INFO):
+            self.assertIs(pwd._first_page(ctx, minimized=True), ctx.pages[0])
+        self.assertIs(pwd._first_page(mock.Mock(pages=[ctx.pages[0]]), minimized=False), ctx.pages[0])
+
+    def test_no_start_minimized_flag(self):
+        from unittest import mock
+        pw = mock.Mock()
+        pwd._launch(pw, Path("x"), headless=False, minimized=True)
+        self.assertNotIn("args", pw.chromium.launch_persistent_context.call_args.kwargs)
 
 
 class LoginStatusTest(unittest.TestCase):
@@ -1048,7 +1106,7 @@ class NotesReachTheWindowTest(unittest.TestCase):
         self.assertTrue(merged[0].startswith("檢查完成：找到 7 款") and merged[0].endswith(note["epic"]))
         [err] = run({"fetched": {"x": 1}, "errors": {"scan": "壞了"}, "notes": note})
         self.assertEqual(err[1], "error")
-        self.assertTrue(err[0].endswith(note["epic"]))
+        self.assertTrue(err[0].endswith("\n\n另外：" + note["epic"]))
         [lost] = run({"fetched": {"x": 1}, "errors": {}, "steam_lost": "過期", "notes": note})
         self.assertTrue(lost[0].endswith(note["epic"]))
         [plain] = run({"fetched": {"x": 1}, "errors": {}})
@@ -1084,6 +1142,26 @@ class ApiTest(unittest.TestCase):
         api, _ = self.api(installed=False)
         self.assertIn("Playwright", api.epic_login()["error"])
         self.assertFalse(api.epic_status()["automatic"])
+
+    def test_sign_in_check_is_announced(self):
+        import threading
+        api, app = self.api()
+        pushed, seen = [], {}
+        api._c.push = lambda kind, data: pushed.append(kind)
+        done = threading.Event()
+
+        def login(now=None, on_check=None):
+            on_check()
+            seen["checking"] = api.epic_status()["login_checking"]
+            return True
+        app.epic.login = login
+        orig = api._c.push
+        api._c.push = lambda kind, data: (pushed.append(kind), kind == "epic_login" and done.set())
+        api.epic_login()
+        self.assertTrue(done.wait(5))
+        self.assertEqual(pushed, ["epic_login_checking", "epic_login"])
+        self.assertIs(seen["checking"], True)
+        self.assertFalse(api.epic_status()["login_checking"])
 
     def test_logout_refusal_is_plain_words(self):
         from unittest import mock

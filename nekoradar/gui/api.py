@@ -254,7 +254,8 @@ class Api:
     # ------------------------------------------------------------ Epic auto-claim
     @safe
     def epic_status(self) -> dict[str, Any]:
-        return {**self._c.require_app().epic.status(), "login_running": self._epic_login_running}
+        return {**self._c.require_app().epic.status(), "login_running": self._epic_login_running,
+                "login_checking": self._epic_login_checking}
 
     @safe
     def epic_consent(self, agree: bool) -> dict[str, Any]:
@@ -271,6 +272,7 @@ class Api:
         return app.epic.status()
 
     _epic_login_running = False
+    _epic_login_checking = False   # the sign-in window is closed; a minimized Edge is checking
 
     @safe
     def epic_login(self) -> dict[str, Any]:
@@ -285,15 +287,19 @@ class Api:
 
         def run() -> None:
             ok, error = None, ""
+
+            def checking() -> None:
+                Api._epic_login_checking = True
+                self._c.push("epic_login_checking", {})
             try:
-                ok = app.epic.login()
+                ok = app.epic.login(on_check=checking)
             except DriverError as e:
                 error = str(e)
             except Exception as e:
                 log.error("Epic login window: %s", type(e).__name__)
                 error = "Epic 登入視窗發生錯誤"
             finally:
-                Api._epic_login_running = False
+                Api._epic_login_running = Api._epic_login_checking = False
             self._c.push("epic_login", {"ok": ok, "error": error})
 
         threading.Thread(target=run, name="epic-login", daemon=True).start()

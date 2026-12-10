@@ -1,0 +1,747 @@
+"""Epic auto-claim: consent, the three checks, falling back to the user, once a day, dedupe,
+and nothing secret in logs or notifications. A fake browser stands in for Edge: nothing
+here talks to Epic."""
+import logging
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+import helpers  # noqa: F401  (puts the repo on sys.path)
+from helpers import FakeHttp, fixture
+
+from nekoradar import epic_claim
+from nekoradar.config import load
+from nekoradar.engine import App
+from nekoradar.epic_claim import driver as drv
+from nekoradar.epic_claim import playwright_driver as pwd
+from nekoradar.epic_claim import profile
+from nekoradar.models import Deal
+from nekoradar.sources.epic import parse_feed
+from nekoradar.store import Store
+
+NS, OFFER = "a" * 32, "b" * 32
+NOW = 1_800_000_000
+SECRET = "EPIC_SSO_TOKEN_SHOULD_NEVER_LEAK"
+
+
+def giveaway(**kw):
+    d = Deal(store="epic", id=f"{NS}:{OFFER}", title="Free Game", url="https://store.epicgames.com/zh-Hant/p/free-game",
+             kind="game", currency="TWD", price_final=0, price_original=268, discount_pct=100, free_to_keep=True,
+             ends_at=NOW + 86400 * 5, extra={"epic_namespace": NS, "epic_offer_id": OFFER, "epic_slug": "free-game"})
+    for k, v in kw.items():
+        setattr(d, k, v)
+    return d
+
+
+class FakeDriver(drv.Driver):
+    def __init__(self, page=None, after=drv.DONE, open_error=None, order_error=None):
+        self.page = page or drv.PageState(drv.READY, offer=f"{NS}-{OFFER}", total=0.0)
+        self.after = after
+        self.open_error = open_error
+        self.order_error = order_error
+        self.opened, self.ordered, self.closed = [], 0, False
+
+    def open_checkout(self, namespace, offer_id):
+        self.opened.append((namespace, offer_id))
+        if self.open_error:
+            raise self.open_error
+        return self.page
+
+    def place_order(self):
+        self.ordered += 1
+        if self.order_error:
+            raise self.order_error
+        return self.after
+
+    def close(self):
+        self.closed = True
+
+
+class Harness:
+    def __init__(self, test, setting=True, consent=True, installed=True, driver=None, factory_error=None):
+        self.store = Store(":memory:")
+        test.addCleanup(self.store.close)
+        self.settings = {"auto_claim_epic": setting}
+        self.driver = driver or FakeDriver()
+        self.factory_error = factory_error
+        self.made = 0
+        self.opened_urls = []
+        self.claimer = epic_claim.EpicClaimer(self.store, self.settings, driver_factory=self.factory,
+                                              open_url=self.opened_urls.append, installed=lambda: installed)
+        if consent:
+            self.claimer.set_consent(True, NOW)
+
+    def factory(self):
+        self.made += 1
+        if self.factory_error:
+            raise self.factory_error
+        return self.driver
+
+
+class ConsentTest(unittest.TestCase):
+    def test_nothing_happens_without_consent(self):
+        h = Harness(self, setting=True, consent=False)
+        self.assertFalse(h.claimer.enabled())
+        self.assertEqual(h.claimer.run([giveaway()], NOW), [])
+        self.assertEqual(h.made, 0)
+        self.assertEqual(h.opened_urls, [])
+        self.assertEqual(h.store.events(), [])
+
+    def test_nothing_happens_when_the_setting_is_off(self):
+        h = Harness(self, setting=False, consent=True)
+        self.assertEqual(h.claimer.run([giveaway()], NOW), [])
+        self.assertEqual(h.made, 0)
+
+    def test_setting_on_in_config_alone_is_not_enough(self):
+        h = Harness(self, setting=True, consent=True)
+        h.claimer.set_consent(False)
+        self.assertFalse(h.claimer.consented())
+        self.assertEqual(h.claimer.run([giveaway()], NOW), [])
+
+    def test_consent_of_an_older_wording_does_not_count(self):
+        h = Harness(self, consent=False)
+        h.store.put(epic_claim.CONSENT_KEY, {"version": 0, "ts": NOW})
+        self.assertFalse(h.claimer.enabled())
+
+    def test_off_by_default(self):
+        from nekoradar.config import DEFAULT_SETTINGS
+        self.assertIs(DEFAULT_SETTINGS["auto_claim_epic"], False)
+
+
+class AutomaticTest(unittest.TestCase):
+    def test_claims_when_all_three_checks_pass(self):
+        h = Harness(self)
+        [r] = h.claimer.run([giveaway()], NOW)
+        self.assertEqual(r.outcome, epic_claim.CLAIMED)
+        self.assertEqual(h.driver.opened, [(NS, OFFER)])
+        self.assertEqual(h.driver.ordered, 1)
+        self.assertTrue(h.driver.closed)
+        self.assertEqual(h.opened_urls, [])
+
+    def test_only_live_free_giveaways_with_real_ids(self):
+        h = Harness(self)
+        deals = [giveaway(upcoming=True), giveaway(store="steam"), giveaway(free_to_keep=False),
+                 giveaway(extra={"epic_namespace": NS, "epic_offer_id": "x/../y"}),
+                 giveaway(extra={"epic_namespace": NS, "epic_offer_id": OFFER, "mystery": True}),
+                 giveaway(price_final=1), giveaway(ends_at=NOW - 60)]
+        self.assertEqual(h.claimer.run(deals, NOW), [])
+        self.assertEqual(h.made, 0)
+
+    def test_owned_is_done_quietly(self):
+        h = Harness(self, driver=FakeDriver(page=drv.PageState(drv.OWNED)))
+        [r] = h.claimer.run([giveaway()], NOW)
+        self.assertEqual(r.outcome, epic_claim.OWNED)
+        self.assertFalse(r.tell)
+        self.assertEqual(h.driver.ordered, 0)
+        self.assertEqual(h.claimer.run([giveaway()], NOW + 86400 * 2), [])
+
+
+class ChecksTest(unittest.TestCase):
+    """Any of the three checks disagreeing: stop before ordering, tell the user, no browser."""
+
+    def assert_aborted(self, h, deal=None):
+        [r] = h.claimer.run([deal or giveaway()], NOW)
+        self.assertEqual(r.outcome, epic_claim.ABORTED)
+        self.assertTrue(r.tell)
+        self.assertEqual(h.driver.ordered, 0)
+        self.assertEqual(h.opened_urls, [])
+        # and no more automatic tries for this giveaway, not even tomorrow
+        self.assertEqual(h.claimer.run([deal or giveaway()], NOW + 86400), [])
+        return r
+
+    def test_total_not_zero(self):
+        h = Harness(self, driver=FakeDriver(page=drv.PageState(drv.READY, offer=f"{NS}-{OFFER}", total=268.0)))
+        self.assertIn("總價不是 0", self.assert_aborted(h).reason)
+
+    def test_feed_discount_not_100(self):
+        h = Harness(self)
+        r = self.assert_aborted(h, giveaway(discount_pct=90))
+        self.assertIn("100%", r.reason)
+        self.assertEqual(h.driver.opened, [])  # stopped before even opening the page
+
+    def test_offer_on_page_differs(self):
+        h = Harness(self, driver=FakeDriver(page=drv.PageState(drv.READY, offer=f"{NS}-{'c' * 32}", total=0.0)))
+        self.assertIn("不一致", self.assert_aborted(h).reason)
+
+    def test_offer_on_page_unknown(self):
+        h = Harness(self, driver=FakeDriver(page=drv.PageState(drv.READY, offer="", total=0.0)))
+        self.assert_aborted(h)
+
+
+class FallbackTest(unittest.TestCase):
+    """Semi-automatic: tell the user and open the checkout page in the default browser."""
+
+    def assert_manual(self, h, word):
+        [r] = h.claimer.run([giveaway()], NOW)
+        self.assertEqual(r.outcome, epic_claim.MANUAL)
+        self.assertIn(word, r.reason)
+        url = f"https://store.epicgames.com/purchase?offers=1-{NS}-{OFFER}"
+        self.assertEqual(r.url, url)
+        self.assertEqual(h.opened_urls, [url])
+        return r
+
+    def test_without_playwright(self):
+        h = Harness(self, installed=False)
+        self.assert_manual(h, "Playwright")
+        self.assertEqual(h.made, 0)
+
+    def test_edge_cannot_start(self):
+        h = Harness(self, factory_error=drv.DriverUnavailable("無法啟動 Microsoft Edge"))
+        self.assert_manual(h, "Edge")
+
+    def test_captcha_on_checkout(self):
+        h = Harness(self, driver=FakeDriver(page=drv.PageState(drv.CAPTCHA)))
+        self.assert_manual(h, "人機驗證")
+        self.assertEqual(h.driver.ordered, 0)
+
+    def test_captcha_after_place_order(self):
+        h = Harness(self, driver=FakeDriver(after=drv.CAPTCHA))
+        self.assert_manual(h, "人機驗證")
+        self.assertEqual(h.driver.ordered, 1)  # pressed once, never again
+
+    def test_login_or_two_step_code(self):
+        h = Harness(self, driver=FakeDriver(page=drv.PageState(drv.LOGIN)))
+        self.assert_manual(h, "登入")
+
+    def test_redesign_is_detected_and_logged(self):
+        h = Harness(self, driver=FakeDriver(page=drv.PageState(drv.UNKNOWN, missing="「下訂單」按鈕")))
+        with self.assertLogs("nekoradar.epic", logging.WARNING) as logs:
+            self.assert_manual(h, "改版")
+        self.assertIn("改版", "\n".join(logs.output))
+        self.assertTrue(any("改版" in e["message"] for e in h.store.events()))
+
+    def test_total_unreadable_is_a_redesign(self):
+        h = Harness(self, driver=FakeDriver(page=drv.PageState(drv.READY, offer=f"{NS}-{OFFER}", total=None)))
+        with self.assertLogs("nekoradar.epic", logging.WARNING):
+            self.assert_manual(h, "改版")
+        self.assertEqual(h.driver.ordered, 0)
+
+    def test_no_confirmation_after_ordering_is_unsure_not_retried(self):
+        h = Harness(self, driver=FakeDriver(after=drv.NO_CONFIRMATION))
+        [r] = h.claimer.run([giveaway()], NOW)
+        self.assertEqual(r.outcome, epic_claim.UNSURE)
+        self.assertTrue(r.tell)
+        self.assertIn("收藏庫確認", r.reason)
+        self.assertEqual(h.opened_urls, [])  # don't send the user to press it again
+        self.assertEqual(h.claimer.run([giveaway()], NOW + 86400), [])
+        self.assertEqual(h.driver.ordered, 1)
+
+    def test_total_changed_right_before_pressing(self):
+        h = Harness(self, driver=FakeDriver(after=drv.NOT_FREE))
+        [r] = h.claimer.run([giveaway()], NOW)
+        self.assertEqual(r.outcome, epic_claim.ABORTED)
+
+    def test_total_unreadable_right_before_pressing(self):
+        h = Harness(self, driver=FakeDriver(after=drv.NOT_PRESSED))
+        with self.assertLogs("nekoradar.epic", logging.WARNING):
+            self.assert_manual(h, "改版")
+
+    def test_quiet_hours_do_not_open_the_browser(self):
+        h = Harness(self, installed=False)
+        [r] = h.claimer.run([giveaway()], NOW, interactive=False)
+        self.assertEqual(r.outcome, epic_claim.MANUAL)
+        self.assertTrue(r.tell)
+        self.assertEqual(h.opened_urls, [])
+
+
+class OncePerDayTest(unittest.TestCase):
+    def test_one_automatic_try_per_game_per_day(self):
+        h = Harness(self, driver=FakeDriver(page=drv.PageState(drv.CAPTCHA)))
+        self.assertEqual(len(h.claimer.run([giveaway()], NOW)), 1)
+        self.assertEqual(h.claimer.run([giveaway()], NOW + 60), [])
+        self.assertEqual(h.claimer.run([giveaway()], NOW + 3600), [])
+        self.assertEqual(len(h.driver.opened), 1)
+        # tomorrow: one more automatic try, but no second notification or browser tab
+        [r] = h.claimer.run([giveaway()], NOW + 86400)
+        self.assertEqual(len(h.driver.opened), 2)
+        self.assertFalse(r.tell)
+        self.assertEqual(len(h.opened_urls), 1)
+
+    def test_a_try_that_crashed_falls_back_and_counts(self):
+        h = Harness(self, driver=FakeDriver(open_error=RuntimeError(f"boom {SECRET}")))
+        with self.assertLogs("nekoradar.epic", logging.WARNING) as logs:
+            [r] = h.claimer.run([giveaway()], NOW)
+        self.assertEqual(r.outcome, epic_claim.MANUAL)
+        self.assertEqual(r.reason, epic_claim.BROKEN)
+        self.assertEqual(len(h.opened_urls), 1)
+        self.assertNotIn(SECRET, "\n".join(logs.output))
+        self.assertIn("RuntimeError", "\n".join(logs.output))
+        self.assertTrue(h.driver.closed)
+        self.assertEqual(h.claimer.run([giveaway()], NOW + 60), [])
+        [again] = h.claimer.run([giveaway()], NOW + 86400)  # tomorrow: tried, but not told again
+        self.assertFalse(again.tell)
+        self.assertEqual(len(h.opened_urls), 1)
+
+    def test_errors_starting_the_browser_fall_back(self):
+        for err in (OSError("x"), FileNotFoundError("x"), __import__("subprocess").TimeoutExpired("icacls", 1)):
+            h = Harness(self, factory_error=err)
+            with self.assertLogs("nekoradar.epic", logging.WARNING):
+                [r] = h.claimer.run([giveaway()], NOW)
+            self.assertEqual((r.outcome, r.reason), (epic_claim.MANUAL, epic_claim.BROKEN))
+            self.assertEqual(len(h.opened_urls), 1)
+
+    def test_one_broken_game_keeps_the_others(self):
+        other = giveaway(id="c" * 32 + ":" + "d" * 32, title="Other")
+        other.extra = {**other.extra, "epic_namespace": "c" * 32, "epic_offer_id": "d" * 32}
+
+        class Flaky(FakeDriver):
+            def open_checkout(self, namespace, offer_id):
+                if namespace == NS:
+                    raise ValueError("bug")
+                return drv.PageState(drv.READY, offer=f"{namespace}-{offer_id}", total=0.0)
+        h = Harness(self, driver=Flaky())
+        with self.assertLogs("nekoradar.epic", logging.WARNING):
+            results = h.claimer.run([giveaway(), other], NOW)
+        self.assertEqual([r.outcome for r in results], [epic_claim.MANUAL, epic_claim.CLAIMED])
+
+    def test_time_limit_sends_the_rest_to_the_user(self):
+        ticks = iter([0, 0, 200, 200, 200])
+        h = Harness(self)
+        h.claimer.clock = lambda: next(ticks)
+        other = giveaway(id="c" * 32 + ":" + "d" * 32, title="Other")
+        other.extra = {**other.extra, "epic_namespace": "c" * 32, "epic_offer_id": "d" * 32}
+        results = h.claimer.run([giveaway(), other], NOW)
+        self.assertEqual([r.outcome for r in results], [epic_claim.CLAIMED, epic_claim.MANUAL])
+        self.assertIn("太久", results[1].reason)
+
+    def test_success_the_next_day_is_announced(self):
+        fake = FakeDriver(page=drv.PageState(drv.CAPTCHA))
+        h = Harness(self, driver=fake)
+        h.claimer.run([giveaway()], NOW)
+        fake.page = drv.PageState(drv.READY, offer=f"{NS}-{OFFER}", total=0.0)
+        [r] = h.claimer.run([giveaway()], NOW + 86400)
+        self.assertEqual(r.outcome, epic_claim.CLAIMED)
+        self.assertTrue(r.tell)
+
+
+class DedupeTest(unittest.TestCase):
+    def test_claimed_once_never_again(self):
+        h = Harness(self)
+        h.claimer.run([giveaway()], NOW)
+        self.assertEqual(h.claimer.run([giveaway()], NOW + 86400 * 3), [])
+        self.assertEqual(h.driver.ordered, 1)
+
+    def test_same_deal_twice_in_one_list(self):
+        h = Harness(self)
+        results = h.claimer.run([giveaway(), giveaway()], NOW)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(h.driver.ordered, 1)
+
+    def test_the_same_game_free_again_later_is_a_new_giveaway(self):
+        h = Harness(self, driver=FakeDriver(page=drv.PageState(drv.OWNED)))
+        h.claimer.run([giveaway()], NOW)
+        [r] = h.claimer.run([giveaway(ends_at=NOW + 86400 * 400)], NOW + 86400 * 300)
+        self.assertEqual(r.outcome, epic_claim.OWNED)
+
+    def test_busy_profile_skips_this_round(self):
+        h = Harness(self)
+        with epic_claim.BUSY:
+            self.assertEqual(h.claimer.run([giveaway()], NOW), [])
+        self.assertEqual(h.made, 0)
+        self.assertEqual(len(h.claimer.run([giveaway()], NOW)), 1)  # not marked as tried
+
+
+class SecretsTest(unittest.TestCase):
+    """Logs, the activity page and notifications never carry cookies, tokens or page content."""
+
+    def test_driver_errors_from_playwright_are_reduced_to_their_kind(self):
+        class Boom(Exception):
+            pass
+        err = Boom(f"page.goto: net::ERR at https://www.epicgames.com/id/login?code={SECRET}\nCookie: EPIC_SSO={SECRET}")
+        self.assertNotIn(SECRET, pwd._plain(err))
+
+    def test_nothing_secret_reaches_logs_events_or_notices(self):
+        class Leaky(FakeDriver):
+            def open_checkout(self, namespace, offer_id):
+                raise drv.DriverError("打開 Epic 結帳頁失敗")
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        app = make_app(self, tmp.name, driver=Leaky())
+        with self.assertLogs("nekoradar", logging.DEBUG) as logs:
+            logging.getLogger("nekoradar").debug("start")
+            app.scan(now=EngineTest.now_for_feed())
+        sent = repr(app.notifiers["out"].sent)
+        everything = "\n".join(logs.output) + repr(app.store.events()) + sent
+        self.assertIn("手動", sent)
+        self.assertNotIn(SECRET, everything)
+        self.assertNotIn("Cookie", everything)
+
+    def test_real_driver_never_logs_exception_text(self):
+        src = Path(pwd.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("page.content", src)
+        self.assertNotIn(".cookies(", src)
+        self.assertNotIn("storage_state", src)
+        self.assertNotRegex(src, r"log\.\w+\([^)]*%s[^)]*, e\)")
+
+
+class RealDriverHelpersTest(unittest.TestCase):
+    def test_parse_price(self):
+        for text, want in [("NT$0", 0.0), ("$0.00", 0.0), ("免費", 0.0), ("Free", 0.0), ("NT$268", 268.0),
+                           ("$1,299.00", 1299.0), ("0,00 €", 0.0), ("", None), ("—", None)]:
+            self.assertEqual(pwd.parse_price(text), want, text)
+
+    def test_offer_of(self):
+        self.assertEqual(pwd.offer_of(f"https://store.epicgames.com/purchase?offers=1-{NS}-{OFFER}#/x"), f"{NS}-{OFFER}")
+        self.assertEqual(pwd.offer_of("https://store.epicgames.com/purchase"), "")
+        self.assertEqual(epic_claim.checkout_url(giveaway()), f"https://store.epicgames.com/purchase?offers=1-{NS}-{OFFER}")
+
+
+class ProfileTest(unittest.TestCase):
+    def test_acl_root_first_then_reset_children(self):
+        first, rest = profile.acl_commands(Path("C:/x/epic-profile"), "S-1-5-21-1")
+        self.assertEqual(first[2:5], ["/inheritance:r", "/grant:r", "*S-1-5-21-1:(OI)(CI)F"])
+        self.assertNotIn("/t", first)
+        self.assertIn("/reset", rest)
+        self.assertIn("/t", rest)
+        self.assertTrue(rest[1].endswith("*"))
+
+    def test_sid_from_whoami(self):
+        class R:
+            stdout = '"pc\\user","S-1-5-21-111-222-333-1001"\n'
+        self.assertEqual(profile.current_user_sid(lambda args: R()), "S-1-5-21-111-222-333-1001")
+
+    def test_logout_deletes_the_profile(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name) / "epic-profile"
+        (folder / "Default").mkdir(parents=True)
+        (folder / "Default" / "Cookies").write_bytes(b"x")
+        import os
+        old = os.environ.get("NEKORADAR_EPIC_PROFILE")
+        os.environ["NEKORADAR_EPIC_PROFILE"] = str(folder)
+        self.addCleanup(lambda: os.environ.pop("NEKORADAR_EPIC_PROFILE") if old is None
+                        else os.environ.__setitem__("NEKORADAR_EPIC_PROFILE", old))
+        h = Harness(self)
+        h.store.put(epic_claim.LOGIN_KEY, {"ok": True, "ts": NOW})
+        self.assertTrue(h.claimer.logout())
+        self.assertFalse(folder.exists())
+        self.assertIsNone(h.claimer.status()["logged_in"])
+
+
+class Out:
+    batch = False
+
+    def __init__(self):
+        self.sent = []
+
+    def send(self, label, items, template=""):
+        self.sent.append((label, [dict(i) for i in items], template))
+
+
+FEED_START, FEED_END = "2026-12-10T16:00:00.000Z", "2026-12-17T16:00:00.000Z"
+
+
+def live_feed():
+    """The fixture with two of its games free to keep right now (the fixture itself has none)."""
+    import copy
+    data = copy.deepcopy(fixture("epic_promotions.json"))
+    free = {"promotionalOffers": [{"promotionalOffers": [{"startDate": FEED_START, "endDate": FEED_END,
+            "discountSetting": {"discountType": "PERCENTAGE", "discountPercentage": 0}}]}],
+            "upcomingPromotionalOffers": []}
+    elements = data["data"]["Catalog"]["searchStore"]["elements"]
+    for e in elements:
+        if e["id"].startswith(("c76046", "1f723b")):
+            e["promotions"] = copy.deepcopy(free)
+            e["price"]["totalPrice"]["discountPrice"] = 0
+    return data
+
+
+def make_app(test, home, driver=None, installed=True, consent=True, interactive=True, extra=""):
+    cfg = Path(home) / "config.toml"
+    cfg.write_text('[settings]\ndefault_notify = ["out"]\nauto_claim_epic = true\nsources_off = '
+                   '["Steam 限時免費", "Steam 特價", "Steam 指定遊戲", "Steam 願望清單"]\n'
+                   + extra + '[notifiers.out]\ntype = "console"\n', encoding="utf-8")
+    config = load(cfg)
+    store = Store(":memory:")
+    test.addCleanup(store.close)
+    http = FakeHttp()
+    http.routes["https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions"] = live_feed()
+    app = App(config, http=http, store=store)
+    app.notifiers["out"] = Out()
+    app.interactive = interactive
+    opened = []
+    app.epic = epic_claim.EpicClaimer(app.store, config.settings, driver_factory=lambda: driver or FakeDriver(),
+                                      open_url=opened.append, installed=lambda: installed)
+    app.opened = opened
+    if consent:
+        app.epic.set_consent(True, NOW)
+    return app
+
+
+class EngineTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = tmp.name
+        self.live = [d for d in parse_feed(live_feed(), "x", "zh-Hant", False)
+                     if epic_claim.claimable(d)]
+        self.assertTrue(self.live)
+        self.now = max(d.starts_at for d in self.live) + 60
+
+    @staticmethod
+    def now_for_feed():
+        return max(d.starts_at for d in parse_feed(live_feed(), "x", "zh-Hant", False) if epic_claim.claimable(d)) + 60
+
+    def scan_at(self, app):
+        return app.scan(now=self.now)
+
+    def test_scan_claims_and_announces_once(self):
+        fake = FakeDriver()
+        fake.open_checkout = lambda ns, offer: drv.PageState(drv.READY, offer=f"{ns}-{offer}", total=0.0)
+        app = make_app(self, self.home, driver=fake)
+        report = self.scan_at(app)
+        self.assertEqual(sorted(report.claimed), sorted(d.title for d in self.live))
+        labels = [s[0] for s in app.notifiers["out"].sent]
+        self.assertEqual(labels.count("自動領取"), 1)
+        again = self.scan_at(app)
+        self.assertEqual(again.claimed, [])
+
+    def test_scan_without_consent_touches_nothing(self):
+        app = make_app(self, self.home, consent=False)
+        report = self.scan_at(app)
+        self.assertEqual(report.claimed, [])
+        self.assertEqual(app.opened, [])
+        self.assertFalse(any(s[0].startswith("Epic") for s in app.notifiers["out"].sent))
+
+    def test_scan_without_playwright_falls_back(self):
+        app = make_app(self, self.home, installed=False)
+        self.scan_at(app)
+        manual = [s for s in app.notifiers["out"].sent if s[0] == "Epic 需要手動領取"]
+        self.assertEqual(len(manual), 1)
+        self.assertEqual(len(app.opened), len(self.live))
+        self.assertTrue(all(i["url"].startswith("https://store.epicgames.com/purchase?offers=1-") for i in manual[0][1]))
+
+    def test_dry_run_does_nothing(self):
+        app = make_app(self, self.home)
+        app.scan(now=self.now, dry_run=True)
+        self.assertEqual(app.opened, [])
+        self.assertEqual([s for s in app.notifiers["out"].sent if "Epic" in s[0] or s[0] == "自動領取"], [])
+
+
+class EngineWiringTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = tmp.name
+        self.now = EngineTest.now_for_feed()
+
+    def epic_notices(self, app):
+        return [s for s in app.notifiers["out"].sent if s[0].startswith("Epic") or s[0] == "自動領取"]
+
+    def test_quiet_hours_start_nothing_and_record_no_try(self):
+        made = []
+        app = make_app(self, self.home, installed=True)
+        app.epic.driver_factory = lambda: made.append(1) or FakeDriver()
+        hour = time.localtime(self.now).tm_hour
+        app.config.settings["quiet_hours"] = f"{hour:02d}:00-{(hour + 2) % 24:02d}:00"
+        app.scan(now=self.now)
+        self.assertEqual((made, app.opened), ([], []))
+        self.assertEqual(app.store.keys_like(epic_claim.MARK + "%"), [])
+        app.config.settings["quiet_hours"] = ""
+        app.scan(now=self.now + 60)
+        self.assertEqual(len(made), 1)  # tried once quiet hours are over
+
+    def test_ignored_giveaways_are_not_claimed(self):
+        app = make_app(self, self.home, installed=False)
+        live = [d for d in parse_feed(live_feed(), "x", "zh-Hant", False) if epic_claim.claimable(d)]
+        app.config.settings["ignore"] = [d.key for d in live]
+        app.scan(now=self.now)
+        self.assertEqual((app.opened, self.epic_notices(app)), ([], []))
+
+    def test_an_unexpected_error_is_logged_by_kind_only(self):
+        app = make_app(self, self.home)
+
+        def boom(*a, **kw):
+            raise RuntimeError(f"token={SECRET}")
+        app.epic.run = boom
+        with self.assertLogs("nekoradar", logging.WARNING) as logs:
+            report = app.scan(now=self.now)
+        text = "\n".join(logs.output) + repr(app.store.events()) + repr(report.errors)
+        self.assertIn("RuntimeError", text)
+        self.assertNotIn(SECRET, text)
+
+    def test_command_line_opens_neither_edge_nor_a_browser(self):
+        made = []
+        app = make_app(self, self.home, interactive=False)
+        app.epic.driver_factory = lambda: made.append(1) or FakeDriver()
+        app.scan(now=self.now)
+        self.assertEqual((made, app.opened), ([], []))
+        [notice] = [s for s in app.notifiers["out"].sent if s[0] == "Epic 需要手動領取"]
+        self.assertTrue(all("purchase?offers=1-" in i["url_text"] for i in notice[1]))
+        app.scan(now=self.now + 60)  # told once
+        self.assertEqual(len([s for s in app.notifiers["out"].sent if s[0] == "Epic 需要手動領取"]), 1)
+
+    def test_told_giveaways_are_not_announced_again_by_the_rules(self):
+        from nekoradar.rules import Rule
+        app = make_app(self, self.home, installed=False)
+        app.config.rules = [Rule.from_config({"name": "Epic 免費", "conditions": [
+            {"field": "store", "op": "==", "value": "epic"}, {"field": "free_to_keep", "op": "==", "value": True}]})]
+        app.scan(now=self.now)
+        live = {d.title for d in parse_feed(live_feed(), "x", "zh-Hant", False) if epic_claim.claimable(d)}
+        ruled = {i["title"] for s in app.notifiers["out"].sent if s[0] == "Epic 免費" for i in s[1]}
+        self.assertFalse(live & ruled)
+
+    def test_sign_in_window_open_pauses_and_says_so(self):
+        app = make_app(self, self.home)
+        with epic_claim.BUSY:
+            report = app.scan(now=self.now)
+        self.assertEqual(report.errors.get("epic"), app.EPIC_PAUSED)
+
+    def test_progress_says_epic_is_being_claimed(self):
+        app = make_app(self, self.home)
+        seen = []
+        app.scan(now=self.now, progress=lambda stage, info: seen.append(info.get("text")))
+        self.assertIn("正在自動領取 Epic 限免…", seen)
+
+    def test_unsure_has_its_own_notice(self):
+        app = make_app(self, self.home, driver=FakeDriver(after=drv.NO_CONFIRMATION))
+        app.epic.driver_factory = lambda: Matching(after=drv.NO_CONFIRMATION)
+        app.scan(now=self.now)
+        [notice] = [s for s in app.notifiers["out"].sent if s[0] == "Epic 領取結果不確定"]
+        self.assertIn("收藏庫確認", notice[2])
+        self.assertEqual(app.opened, [])
+
+
+class Matching(FakeDriver):
+    def open_checkout(self, namespace, offer_id):
+        self.opened.append((namespace, offer_id))
+        return drv.PageState(drv.READY, offer=f"{namespace}-{offer_id}", total=0.0)
+
+
+class ToastTextTest(unittest.TestCase):
+    def test_windows_notification_does_not_print_the_checkout_link(self):
+        from nekoradar.notifiers.toast import WindowsToast
+        from nekoradar.engine import App as A
+        url = f"https://store.epicgames.com/purchase?offers=1-{NS}-{OFFER}"
+        v = {**giveaway().fields(), "url": url, "url_text": url, "claim_error": "Epic 要求人機驗證"}
+        t = WindowsToast("w", {"type": "windows_toast"}, None, Path("."))
+        [shown] = t.build("Epic 需要手動領取", [v], A.EPIC_NOTICES[epic_claim.MANUAL][1])
+        self.assertNotIn("purchase?offers", shown["body"])
+        self.assertIn("點這則通知打開結帳頁", shown["body"])
+        self.assertEqual(shown["url"], url)
+
+
+class ConsentModeTest(unittest.TestCase):
+    def test_semi_consent_text_does_not_talk_about_bans(self):
+        h = Harness(self, installed=False, consent=False)
+        self.assertNotIn("停權", h.claimer.status()["consent_text"])
+        self.assertIn("停權", Harness(self, consent=False).claimer.status()["consent_text"])
+
+    def test_semi_consent_is_not_enough_once_automatic_is_possible(self):
+        store_installed = {"v": False}
+        h = Harness(self, consent=False)
+        h.claimer.installed = lambda: store_installed["v"]
+        h.claimer.set_consent(True, NOW)
+        self.assertTrue(h.claimer.enabled())
+        store_installed["v"] = True   # Playwright installed later: ask again, with the risk
+        self.assertFalse(h.claimer.enabled())
+        self.assertEqual(h.claimer.run([giveaway()], NOW), [])
+
+    def test_status_carries_the_consent_date(self):
+        h = Harness(self)
+        self.assertEqual(h.claimer.status()["consented_at"], NOW)
+
+
+class ProfileGuardTest(unittest.TestCase):
+    def tmp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        return Path(t.name)
+
+    def test_never_deletes_a_folder_that_is_not_ours(self):
+        folder = self.tmp() / "Documents"
+        folder.mkdir()
+        (folder / "keep.txt").write_text("x")
+        with self.assertLogs("nekoradar.epic", logging.WARNING):
+            self.assertFalse(profile.delete(folder))
+        self.assertTrue((folder / "keep.txt").exists())
+        with self.assertRaises(profile.ProfileRefused):
+            profile.ensure(folder, run=lambda a: self.fail("icacls on someone else's folder"))
+
+    def test_a_new_folder_with_another_name_gets_the_marker(self):
+        folder = self.tmp() / "portable-epic"
+        calls = []
+
+        class R:
+            returncode, stdout = 0, '"pc\\u","S-1-5-21-1"\n'
+        profile.ensure(folder, run=lambda a: calls.append(a) or R())
+        self.assertTrue(profile.ours(folder))
+        self.assertTrue(profile.delete(folder))
+
+    def test_full_tightening_only_when_new_or_changed(self):
+        folder = self.tmp() / "epic-profile"
+        acl = {"now": "pc\\u:(OI)(CI)(F)"}
+        calls = []
+
+        def run(args):
+            calls.append(args)
+
+            class R:
+                returncode = 0
+                stdout = ('"pc\\u","S-1-5-21-1"' if args[0] == "whoami"
+                          else f"{folder} {acl['now']}\n\nSuccessfully processed 1 files")
+            return R()
+        if __import__("os").name != "nt":
+            self.skipTest("Windows permissions")
+        profile.ensure(folder, run=run)
+        self.assertTrue(any("/inheritance:r" in a for a in calls))
+        (folder / "Default").mkdir()
+        calls.clear()
+        profile.ensure(folder, run=run)
+        self.assertEqual(calls, [["icacls", str(folder)]])  # just a look at the root
+        acl["now"] = "pc\\u:(OI)(CI)(F)\n BUILTIN\\Users:(I)(RX)"
+        calls.clear()
+        profile.ensure(folder, run=run)
+        self.assertTrue(any("/reset" in a for a in calls))
+
+    def test_icacls_failures_do_not_raise(self):
+        import subprocess
+        folder = self.tmp() / "epic-profile"
+
+        def run(args):
+            raise subprocess.TimeoutExpired("icacls", 1)
+        with self.assertLogs("nekoradar.epic", logging.WARNING):
+            self.assertEqual(profile.ensure(folder, run=run), folder)
+
+
+class ApiTest(unittest.TestCase):
+    def api(self, installed=True, consent=False):
+        from unittest import mock
+        from nekoradar.gui.api import Api
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        app = make_app(self, tmp.name, installed=installed, consent=consent)
+        self.saved = []
+        return Api(mock.Mock(require_app=lambda: app, raw={"settings": {"auto_claim_epic": True}},
+                             save_raw=self.saved.append)), app
+
+    def test_consent_from_the_dialog(self):
+        api, app = self.api()
+        self.assertFalse(api.epic_status()["enabled"])
+        self.assertTrue(api.epic_consent(True)["enabled"])
+        self.assertEqual(self.saved, [])
+        self.assertFalse(api.epic_consent(False)["enabled"])
+        self.assertIn("停權", api.epic_status()["consent_text"])
+
+    def test_withdrawing_switches_auto_claim_off(self):
+        api, app = self.api(consent=True)
+        api.epic_consent(False)
+        self.assertEqual(self.saved, [{"settings": {"auto_claim_epic": False}}])
+        self.assertIsNone(api.epic_status()["consented_at"])
+
+    def test_sign_in_needs_playwright(self):
+        api, _ = self.api(installed=False)
+        self.assertIn("Playwright", api.epic_login()["error"])
+        self.assertFalse(api.epic_status()["automatic"])
+
+    def test_logout_refusal_is_plain_words(self):
+        from unittest import mock
+        api, app = self.api()
+        with mock.patch.object(profile, "delete", return_value=False):
+            self.assertIn("Edge", api.epic_logout()["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

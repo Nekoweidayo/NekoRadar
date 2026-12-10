@@ -21,6 +21,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ignore": [],                 # deal keys, e.g. "steam:570" / "epic:<ns>:<id>"
     "ignore_title_regex": "",
     "auto_claim_steam": False,    # add free-to-keep Steam giveaways to the signed-in account
+    "auto_claim_epic": False,     # claim free-to-keep Epic giveaways (also needs the in-app consent)
     "shared_history": True,       # download the project's shared Steam price history (read-only)
     "shared_history_url": "",     # empty = the project's own price-data branch
     "history_cc": "tw",           # region of the shared / IsThereAnyDeal history

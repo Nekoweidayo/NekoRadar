@@ -1,5 +1,13 @@
 # Build NekoRadar.exe (folder build in dist\NekoRadar) and a portable zip.
-# Usage: powershell -ExecutionPolicy Bypass -File build.ps1
+# Usage: powershell -ExecutionPolicy Bypass -File build.ps1 [-WithEpicAutoClaim]
+#
+# -WithEpicAutoClaim: bundle Playwright (requirements-epic.txt) so Epic giveaways can be claimed
+#   fully automatically. Without it Playwright is left out even if the venv has it, and the app
+#   offers only the semi-automatic Epic claim (notify + open the checkout page). Playwright's
+#   Windows wheel carries its own Node.js driver. Measured with Playwright 1.65.3: the app folder
+#   grows from about 40 MB to 154 MB (+114 MB) and the zip from 21.7 MB to 65.3 MB (+44 MB);
+#   the installer grows by a similar amount as the zip. No browser is bundled either way; it uses the system Microsoft Edge.
+param([switch]$WithEpicAutoClaim)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
@@ -9,6 +17,13 @@ if (-not (Test-Path ".venv\Scripts\python.exe")) {
     .\.venv\Scripts\python -m pip install -r requirements-build.txt
 }
 $py = ".\.venv\Scripts\python.exe"
+if ($WithEpicAutoClaim) {
+    & $py -m pip install -r requirements-epic.txt
+    if ($LASTEXITCODE -ne 0) { throw "installing requirements-epic.txt failed" }
+    $epicArgs = @("--collect-all", "playwright")
+} else {
+    $epicArgs = @("--exclude-module", "playwright", "--exclude-module", "greenlet")
+}
 
 & $py -m unittest discover -s tests
 if ($LASTEXITCODE -ne 0) { throw "tests failed" }
@@ -25,10 +40,13 @@ if ($LASTEXITCODE -ne 0) { throw "tests failed" }
     --add-data "README.md;." `
     --hidden-import pystray._win32 `
     --collect-submodules nekoradar `
+    @epicArgs `
     NekoRadar.pyw
 if ($LASTEXITCODE -ne 0) { throw "pyinstaller failed" }
 
-& $py tools\collect_licenses.py dist\NekoRadar\licenses
+$licenseArgs = @("dist\NekoRadar\licenses")
+if ($WithEpicAutoClaim) { $licenseArgs += "--with-epic" }
+& $py tools\collect_licenses.py @licenseArgs
 if ($LASTEXITCODE -ne 0) { throw "license collection failed" }
 
 Copy-Item README.md, LICENSE dist\NekoRadar\

@@ -1,0 +1,6 @@
+# Optional: Epic auto-claim (nekoradar/epic_claim). Without these the app still runs and
+# Epic giveaways fall back to "notify and open the checkout page".
+# From the official PyPI only (pip's default index); pinned. Playwright drives the system
+# Microsoft Edge (channel="msedge"), so no browser download (`playwright install`) is needed.
+playwright==1.65.3
+greenlet==3.5.6

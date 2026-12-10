@@ -169,6 +169,50 @@ class RealDriverTest(unittest.TestCase):
         self.assertEqual((st.kind, st.offer), (d.READY, f"{OTHER}-{OTHER}"))
 
 
+ACCOUNT_PAGES = {
+    "signed_out": "<html><head><title>Epic Games</title></head><body>"
+                  "<script>location.replace('https://www.epicgames.com/id/login?redirectUrl=x')</script></body></html>",
+    "signed_in": "<html><head><title>個人資料 | Epic Games</title></head><body><h1>Account</h1></body></html>",
+    "cloudflare": "<html><head><title>請稍候...</title></head><body>Checking</body></html>",
+}
+
+
+@unittest.skipUnless(HAVE_PLAYWRIGHT, "Playwright is not installed (requirements-epic.txt)")
+class CheckLoginTest(unittest.TestCase):
+    """check_login against fake account pages (route), in its own temporary profile."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.folder = Path(t.name) / "epic-profile"
+        saved = (pwd.SETTLE, pwd.CHECK_TIMEOUT)
+        pwd.SETTLE, pwd.CHECK_TIMEOUT = 2.0, 6.0
+        self.addCleanup(lambda: setattr(pwd, "SETTLE", saved[0]) or setattr(pwd, "CHECK_TIMEOUT", saved[1]))
+
+    def check(self, page):
+        def answer(route):
+            url = route.request.url
+            if "/id/login" in url:
+                return route.fulfill(status=200, content_type="text/html; charset=utf-8",
+                                     body="<html><head><title>登入</title></head><body>Sign in</body></html>")
+            if "/account/" in url:
+                return route.fulfill(status=200, content_type="text/html; charset=utf-8", body=ACCOUNT_PAGES[page])
+            return route.fulfill(status=404, body="")
+        result = pwd.check_login(self.folder, headless=True, route=answer)
+        if result is None and page != "cloudflare" and not self.folder.exists():
+            self.skipTest("Edge can't start here")
+        return result
+
+    def test_signed_out(self):
+        self.assertIs(self.check("signed_out"), False)
+
+    def test_signed_in(self):
+        self.assertIs(self.check("signed_in"), True)
+
+    def test_stuck_on_a_verification_page_is_unknown_not_signed_in(self):
+        self.assertIsNone(self.check("cloudflare"))
+
+
 class ParsePriceTest(unittest.TestCase):
     """The same rules without a browser (parse_price is pure)."""
 

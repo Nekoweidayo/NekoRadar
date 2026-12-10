@@ -917,6 +917,89 @@ class ProfileGuardTest(unittest.TestCase):
             self.assertEqual(profile.ensure(folder, run=run), folder)
 
 
+class LoginWindowTest(unittest.TestCase):
+    """The sign-in window is the plain system Edge (no Playwright, nothing automated in it)."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.folder = Path(t.name) / "epic-profile"
+        self.ok_run = lambda a: type("R", (), {"returncode": 0, "stdout": '"pc\\u","S-1-5-21-1"'})()
+
+    def open(self, seconds, check=lambda folder: True, popen_error=None):
+        from unittest import mock
+        started, ticks = [], iter([0.0, seconds])
+
+        class Proc:
+            def __init__(self, args):
+                if popen_error:
+                    raise popen_error
+                started.append(args)
+
+            def wait(self):
+                return 0
+        with mock.patch.object(pwd, "find_edge", return_value=Path("C:/Edge/msedge.exe")), \
+                mock.patch.object(profile, "_run", self.ok_run):
+            result = pwd.login_window(self.folder, popen=Proc, check=check, clock=lambda: next(ticks))
+        return result, started
+
+    def test_plain_edge_on_the_dedicated_profile_then_check(self):
+        checked = []
+        result, [args] = self.open(60, check=lambda folder: checked.append(folder) or False)
+        self.assertIs(result, False)
+        self.assertEqual(checked, [self.folder])
+        self.assertEqual(args, [str(Path("C:/Edge/msedge.exe")), f"--user-data-dir={self.folder}", pwd.LOGIN])
+
+    def test_claim_browser_keeps_edges_sandbox(self):
+        from unittest import mock
+        pw = mock.Mock()
+        pwd._launch(pw, self.folder, headless=False, minimized=True)
+        kw = pw.chromium.launch_persistent_context.call_args.kwargs
+        self.assertIs(kw["chromium_sandbox"], True)   # else Playwright adds --no-sandbox
+        self.assertEqual(kw["args"], ["--start-minimized"])
+
+    def test_edge_returning_at_once_is_not_checked(self):
+        with self.assertRaises(drv.DriverError):
+            self.open(0.5, check=lambda folder: self.fail("checked a sign-in nobody did"))
+
+    def test_edge_that_cannot_start(self):
+        with self.assertRaises(drv.DriverUnavailable), self.assertLogs("nekoradar.epic", logging.WARNING):
+            self.open(60, popen_error=OSError("no"))
+
+    def test_no_edge(self):
+        from unittest import mock
+        with mock.patch.object(pwd, "find_edge", return_value=None), mock.patch.object(profile, "_run", self.ok_run):
+            with self.assertRaises(drv.DriverUnavailable):
+                pwd.login_window(self.folder, popen=lambda a: self.fail("started something"))
+
+
+class JudgeLoginTest(unittest.TestCase):
+    def test_rules(self):
+        j = pwd.judge_login
+        self.assertIs(j("/id/login", "登入您的 Epic Games 帳號 | Epic Games", False, 0), False)
+        self.assertIsNone(j("/account/personal", "請稍候...", False, 60))      # Cloudflare: not "signed in"
+        self.assertIsNone(j("/account/personal", "Just a moment...", False, 60))
+        self.assertIsNone(j("/account/personal", "Epic Games", True, 60))       # a challenge frame
+        self.assertIsNone(j("/account/personal", "Epic Games", False, 1))       # not settled yet
+        self.assertIs(j("/account/personal", "Epic Games", False, pwd.SETTLE), True)
+        self.assertIsNone(j("/", "Epic Games", False, 60))
+
+
+class LoginStatusTest(unittest.TestCase):
+    def test_checks_from_before_the_fix_are_not_trusted(self):
+        h = Harness(self)
+        h.store.put(epic_claim.LOGIN_KEY, {"ok": True, "ts": NOW})   # the old check said so
+        self.assertIsNone(h.claimer.status()["logged_in"])
+        h.claimer._remember_login(True, NOW)
+        self.assertIs(h.claimer.status()["logged_in"], True)
+
+    def test_a_claim_sent_to_sign_in_updates_the_status(self):
+        h = Harness(self, driver=FakeDriver(page=drv.PageState(drv.LOGIN)))
+        h.claimer._remember_login(True, NOW)
+        h.claimer.run([giveaway()], NOW)
+        self.assertIs(h.claimer.status()["logged_in"], False)
+
+
 class GuiInteractiveTest(unittest.TestCase):
     def test_the_desktop_app_is_interactive(self):
         import os

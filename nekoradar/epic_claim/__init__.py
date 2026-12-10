@@ -41,6 +41,8 @@ SETTING = "auto_claim_epic"
 CONSENT_KEY = "epic:consent"
 CONSENT_VERSION = 1
 LOGIN_KEY = "epic:login"
+# Sign-in checks before version 2 took a stuck Cloudflare page for "signed in": not trusted.
+LOGIN_CHECK_VERSION = 2
 MARK = "epic_claim:"
 # One run's automatic tries: after 3 minutes no new giveaway is started (the one in progress
 # finishes); the rest go to the user as manual claims.
@@ -142,8 +144,16 @@ class EpicClaimer:
         is installed now: nothing happens until the user agrees again, to the risk this time."""
         return bool(self.settings.get(SETTING)) and bool(self.consent()) and not self.consented()
 
-    def status(self) -> dict[str, Any]:
+    def _login_record(self) -> dict[str, Any]:
         login = self.store.get(LOGIN_KEY) or {}
+        return login if login.get("v") == LOGIN_CHECK_VERSION else {}
+
+    def _remember_login(self, ok: bool | None, now: float | None = None) -> None:
+        self.store.put(LOGIN_KEY, {"ok": ok, "ts": int(time.time() if now is None else now),
+                                   "v": LOGIN_CHECK_VERSION})
+
+    def status(self) -> dict[str, Any]:
+        login = self._login_record()
         c = self.consent() if self.consented() else None
         return {"enabled": self.enabled(), "setting": bool(self.settings.get(SETTING)),
                 "consented": self.consented(), "consented_at": (c or {}).get("ts"),
@@ -153,7 +163,8 @@ class EpicClaimer:
                 "consent_text": CONSENT_TEXT[self.mode()]}
 
     def login(self, now: float | None = None) -> bool | None:
-        """Open the sign-in window (blocks until the user closes it). True/False/None (couldn't tell)."""
+        """Open the sign-in window, the system Edge as a normal browser (blocks until the user
+        closes it), then check the sign-in. True/False/None (couldn't tell)."""
         if not self.automatic():
             raise drv.DriverUnavailable("沒有安裝自動領取元件（Playwright），無法在 NekoRadar 裡登入 Epic")
         if not BUSY.acquire(blocking=False):
@@ -163,7 +174,7 @@ class EpicClaimer:
             ok = login_window(profile.profile_dir())
         finally:
             BUSY.release()
-        self.store.put(LOGIN_KEY, {"ok": ok, "ts": int(time.time() if now is None else now)})
+        self._remember_login(ok, now)
         self.store.log_event("info", "epic", {True: "已登入 Epic（自動領取用的專用視窗）",
                                               False: "Epic 登入視窗已關閉，但還沒有登入",
                                               None: "Epic 登入視窗已關閉，無法確認是否已登入"}[ok])
@@ -282,6 +293,7 @@ class EpicClaimer:
         except drv.DriverError as e:
             return ClaimResult(deal, MANUAL, str(e))
         if page.kind == drv.LOGIN:
+            self._remember_login(False)   # the settings page should not keep saying 「已登入」
             return ClaimResult(deal, MANUAL, "需要登入 Epic（或輸入二步驟驗證碼）")
         if page.kind == drv.CAPTCHA:
             return ClaimResult(deal, MANUAL, "Epic 要求人機驗證")

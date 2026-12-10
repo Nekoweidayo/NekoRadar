@@ -1601,6 +1601,7 @@ function epicGroup(group, row, raw, saveSetting) {
   } }, "登出並刪除 Epic 登入");
   const state = st.login_running ? "登入視窗開著：登入完成後關掉那個視窗。視窗開著時自動領取暫停。"
     : st.logged_in === true ? `已登入${st.login_checked ? `（${fmtTime(st.login_checked)} 確認）` : ""}`
+    : st.logged_in === false ? `還沒登入${st.login_checked ? `（${fmtTime(st.login_checked)} 確認）` : ""}`
     : st.profile ? "登入狀態不明：可以按「登入 Epic」確認一次" : "還沒登入";
   const semiTag = h("span", { class: "mode-tag" }, "只能半自動");
   // Agreed back when only semi-automatic was possible; the automatic part is installed now.

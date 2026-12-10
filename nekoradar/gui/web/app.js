@@ -1541,8 +1541,11 @@ async function refreshEpic() {
   try { S.epic = await call("epic_status"); } catch { S.epic = null; }
 }
 
-// The risk notice the user must tick before Epic auto-claim can switch on. Resolves true when agreed.
-function epicConsentBox(text) {
+// What the user agrees to before Epic auto-claim can switch on. Automatic mode warns about the
+// account risk; semi-automatic (no Playwright) only explains that nothing gets pressed for them.
+// Resolves true when agreed (the consent is saved by then).
+function epicConsentBox(st) {
+  const auto = !!st.automatic;
   return new Promise((resolve) => {
     let agreed = false;
     const ok = h("button", { class: "btn primary", disabled: true, onclick: async () => {
@@ -1550,16 +1553,19 @@ function epicConsentBox(text) {
       try { await call("epic_consent", true); agreed = true; close(); } catch { ok.disabled = false; }
     } }, "同意並開啟");
     const tick = h("input", { type: "checkbox", onchange: (e) => { ok.disabled = !e.target.checked; } });
-    const close = openModal("開啟 Epic 自動領取前請先看完", h("div", { class: "consent" },
-      h("p", {}, text || ""),
-      h("ul", {},
-        h("li", {}, "只會領總價 0 元的限時免費遊戲，下單前會確認折扣 100%、商品相同、總價 0，任何一項不符就停止。"),
+    const close = openModal(auto ? "開啟 Epic 自動領取前請先看完" : "開啟 Epic 領取提醒", h("div", { class: "consent" },
+      h("p", {}, st.consent_text || ""),
+      auto ? h("ul", {},
+        h("li", {}, "只會領總價 0 元的限時免費遊戲。下單前確認 Epic 的折扣是 100%、結帳網址的商品就是偵測到的那款、結帳頁總價是 0，任何一項不符就停止。"),
         h("li", {}, "只按「下訂單」，不會碰付款方式或其他按鈕。"),
         h("li", {}, "遇到人機驗證、需要登入或畫面跟預期不同時，會通知你並打開結帳頁，讓你自己按。"),
-        h("li", {}, "登入資料只存在這台電腦的專用資料夾，隨時可以在這裡登出並刪除。")),
-      h("label", { class: "check" }, tick, "我了解這是非官方的自動化，帳號可能被 Epic 停權，風險由我自己承擔。")),
+        h("li", {}, "登入資料只存在這台電腦的專用資料夾，隨時可以在這裡登出並刪除。")) : null,
+      h("label", { class: "check" }, tick, auto
+        ? "我了解這是非官方的自動化，帳號可能被 Epic 停權，風險由我自己承擔。"
+        : "我了解 NekoRadar 只會通知並打開結帳頁，要我自己按「下訂單」。")),
       [h("button", { class: "btn", onclick: () => close() }, "取消"), ok],
-      { onClose: () => resolve(agreed) });
+      { onClose: () => resolve(agreed), small: !auto });
+    setTimeout(() => tick.focus(), 0);
   });
 }
 
@@ -1569,30 +1575,44 @@ function epicGroup(group, row, raw, saveSetting) {
   const on = !!raw.settings?.auto_claim_epic && st.consented;
   const after = async (msg) => { await refreshEpic(); rerender(); if (msg) toast(msg); };
   const sw = switchEl(on, async (v) => {
-    if (v && !st.consented && !(await epicConsentBox(st.consent_text))) throw new Error("cancelled");
-    await saveSetting("auto_claim_epic", v, v ? "已開啟 Epic 自動領取" : "已關閉 Epic 自動領取");
+    if (v && !st.consented) {
+      sw.input.checked = false;   // stays off behind the dialog; on only once agreed
+      if (!(await epicConsentBox(st))) return;
+      await saveSetting("auto_claim_epic", true, st.automatic ? "已開啟 Epic 自動領取" : "已開啟 Epic 領取提醒");
+      return after();
+    }
+    await saveSetting("auto_claim_epic", v, v ? (st.automatic ? "已開啟 Epic 自動領取" : "已開啟 Epic 領取提醒") : "已關閉");
     await after();
   });
-  const loginBtn = h("button", { class: "btn primary", disabled: !!st.login_running, onclick: async (e) => {
-    e.currentTarget.disabled = true;
-    try { await call("epic_login"); toast("已打開 Epic 登入視窗。登入完成後關掉那個視窗就好。", "ok", 9000); }
-    catch { e.currentTarget.disabled = false; }
+  const withdraw = st.consented ? h("small", { class: "consent-line" },
+    `已同意說明${st.consented_at ? `（${fmtTime(st.consented_at, true).split(" ")[0]}）` : ""} · `,
+    h("button", { class: "linkish", onclick: async () => {
+      if (!(await confirmBox("撤回同意？", "會關掉 Epic 自動領取。之後要再開，得重新看一次說明並同意。", "撤回"))) return;
+      try { await call("epic_consent", false); S.config = (await call("get_config")).config; await after("已撤回同意並關閉"); } catch {}
+    } }, "撤回")) : null;
+  const loginBtn = h("button", { class: `btn ${st.logged_in === true ? "" : "primary"}`, disabled: !!st.login_running, onclick: async () => {
+    loginBtn.disabled = true;   // the event's currentTarget is gone after the await
+    try { await call("epic_login"); toast("已打開 Epic 登入視窗。登入完成後關掉那個視窗就好。", "ok", 9000); await after(); }
+    catch { loginBtn.disabled = false; }
   } }, st.logged_in === true ? "重新登入" : "登入 Epic");
   const logoutBtn = h("button", { class: "btn plain", onclick: async () => {
     if (!(await confirmBox("登出並刪除 Epic 登入？", "會刪除自動領取用的專用 Edge 資料夾（包含 Epic 的登入資料）。之後要自動領取得重新登入。", "登出並刪除", true))) return;
     try { await call("epic_logout"); await after("已登出 Epic，並刪除登入資料"); } catch {}
   } }, "登出並刪除 Epic 登入");
-  const who = st.login_running ? "Epic 帳號：登入視窗開著" : st.logged_in === true ? "Epic 帳號：已登入"
-    : st.profile ? "Epic 帳號：登入狀態不明" : "Epic 帳號：還沒登入";
+  const state = st.login_running ? "登入視窗開著：登入完成後關掉那個視窗。視窗開著時自動領取暫停。"
+    : st.logged_in === true ? `已登入${st.login_checked ? `（${fmtTime(st.login_checked)} 確認）` : ""}`
+    : st.profile ? "登入狀態不明：可以按「登入 Epic」確認一次" : "還沒登入";
+  const semiTag = h("span", { class: "mode-tag" }, "只能半自動");
   return group("Epic 自動領取",
-    row("自動領取 Epic 限時免費遊戲",
-      "非官方功能，預設關閉。用專用的 Edge 視窗替你領總價 0 元的限時免費遊戲；遇到人機驗證或任何異常，改成通知你並打開結帳頁讓你自己按。同一款一天最多自動試一次。",
+    row(h("span", {}, "自動領取 Epic 限時免費遊戲", st.automatic ? null : semiTag),
+      h("span", {}, st.automatic
+        ? "非官方功能，預設關閉。只領總價 0 元的限免，遇到驗證或異常就改成通知你、打開結帳頁。"
+        : "這個版本沒有自動領取元件，開啟後只會通知你並打開結帳頁，讓你自己按「下訂單」。", withdraw ? h("br") : null, withdraw),
       sw),
     st.automatic
-      ? row(who, `在專用的 Edge 視窗裡自己登入 Epic，登入後關掉視窗。登入資料只存在這台電腦，NekoRadar 不會讀出或另存。${st.login_checked ? `上次確認：${fmtTime(st.login_checked)}` : ""}`,
+      ? row("Epic 帳號", `${state}。登入資料只存在這台電腦，NekoRadar 不會讀出或另存。`,
         h("div", { class: "btns" }, loginBtn, st.profile ? logoutBtn : null))
-      : row("只能半自動", "這個版本沒有內建自動領取元件（Playwright）。開啟後遇到限時免費只會通知你，並用預設瀏覽器打開結帳頁讓你自己按「下訂單」。",
-        st.profile ? logoutBtn : null));
+      : (st.profile ? row("Epic 帳號", "以前留下的 Epic 登入資料還在這台電腦上。", logoutBtn) : null));
 }
 
 function steamLogin() {
@@ -1832,7 +1852,7 @@ window.nd = {
     else if (kind === "epic_login") {
       if (data.error) toast(data.error, "error", 9000);
       else toast(data.ok === true ? "已登入 Epic" : data.ok === false ? "Epic 登入視窗已關閉，但還沒有登入" : "Epic 登入視窗已關閉，無法確認是否已登入",
-        data.ok === true ? "ok" : "error", 9000);
+        data.ok === true ? "ok" : data.ok === false ? "error" : "info", 9000);
       refreshEpic().then(() => { if (S.view === "settings") rerender(); }).catch(() => {});
     }
     else if (kind === "scan_done") {

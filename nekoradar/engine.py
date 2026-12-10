@@ -16,7 +16,7 @@ from .history import History
 from .models import Deal
 from . import net
 from .net import Http, HttpError
-from .notifiers import PartialSend
+from .notifiers import PartialSend, maybe_sent
 from .rules import RuleError, sort_values
 from .sources import PROGRESS, Context, Source
 from .steam_account import NeedsBaseGame, SteamAccount, SteamError, SteamLoginLost
@@ -31,7 +31,7 @@ def friendly_error(e: Exception, notify: bool = False) -> str:
     if isinstance(e, HttpError):
         who = _store_of(e, "通知管道" if notify else "商店")
         if notify and e.maybe_sent:
-            return f"{http_reason(e, who)}，可能已經送到；為了不重複通知，這則不會再送"
+            return f"{http_reason(e, who)}，可能已經送到；為了不重複通知，這次的通知不會再送"
         if e.status is None or e.status == 429 or e.status >= 500:
             return f"{http_reason(e, who)}，{'下次檢查時會再送一次' if notify else '稍後會自動再試'}"
         sp = " " if who[-1:].isascii() else ""
@@ -41,6 +41,19 @@ def friendly_error(e: Exception, notify: bool = False) -> str:
     if isinstance(e, (KeyError, TypeError, AttributeError)):
         return f"商店回傳的資料格式和預期不同（{type(e).__name__}: {e}）"
     return str(e) or type(e).__name__
+
+
+def unanswered_notice(name: str, e: Exception, rest_later: bool = False) -> str:
+    """The 紀錄 line for a notification that may have arrived (notifiers.maybe_sent): not a plain
+    failure, since sending it again could show it twice. rest_later: only one batch of several
+    was unsure; the batches after it did not go out and are sent at the next check."""
+    host = urllib.parse.urlsplit(getattr(e, "url", "") or "").hostname or ""
+    where = store_name(host) if host and store_name(host) != host else f"「{name}」的接收端"
+    reason = http_reason(e, where if where[:1] != "「" else "通知管道") if isinstance(e, HttpError) else str(e)
+    what = ("這批可能已經送到，為了不重複通知不會再送；其餘的下次檢查會補送" if rest_later
+            else "可能已經送到，為了不重複通知，這次的通知不會再送")
+    pre, post = (" " if where[:1].isascii() else ""), (" " if where[-1:].isascii() else "")
+    return f"用「{name}」通知時沒等到回應：{reason}，{what}。可以到{pre}{where}{post}確認有沒有收到"
 
 
 def error_detail(e: Exception) -> str:
@@ -616,12 +629,19 @@ class App:
                 except PartialSend as e:
                     partial = max(partial, e.sent)
                     why = report.fail(f"notify:{n}", e.cause, notify=True)
-                    self.store.log_event("error", "notify", f"用「{n}」通知時中斷：{why}", _detail(e.cause))
+                    if maybe_sent(e.cause):
+                        self.store.log_event("warn", "notify", unanswered_notice(n, e.cause, e.sent < len(items)),
+                                             _detail(e.cause))
+                    else:
+                        self.store.log_event("error", "notify", f"用「{n}」通知時中斷：{why}", _detail(e.cause))
                 except Exception as e:
-                    unsure = unsure or getattr(e, "maybe_sent", False)
                     why = report.fail(f"notify:{n}", e, notify=True)
                     log.warning("通知 %s 失敗：%s", n, e)
-                    self.store.log_event("error", "notify", f"用「{n}」通知失敗：{why}", _detail(e))
+                    if maybe_sent(e):
+                        unsure = True
+                        self.store.log_event("warn", "notify", unanswered_notice(n, e), _detail(e))
+                    else:
+                        self.store.log_event("error", "notify", f"用「{n}」通知失敗：{why}", _detail(e))
             if not ok and (partial or unsure):  # don't send the part that may have arrived again
                 by_key = {d.key: d for d in new}
                 for v in (items if unsure else items[:partial]):

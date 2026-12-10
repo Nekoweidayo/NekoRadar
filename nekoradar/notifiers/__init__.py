@@ -42,6 +42,12 @@ def render(template: str, values: dict[str, Any]) -> str:
         return f"[模板錯誤：{e}] {values.get('title', '')} {values.get('url', '')}"
 
 
+def maybe_sent(e: BaseException) -> bool:
+    """A send that failed after it may already have arrived (net.HttpError.maybe_sent: a POST
+    timed out or the connection broke after sending). It must not be sent again."""
+    return bool(getattr(e, "maybe_sent", False))
+
+
 class PartialSend(Exception):
     """Raised when the first `sent` items went out before a later part failed."""
 
@@ -54,7 +60,7 @@ class PartialSend(Exception):
         """What to raise when the part after the first `sent` items (`size` of them) failed.
         If that part may have arrived anyway (cause.maybe_sent: a POST timed out), count it as sent
         so it is never sent twice. Nothing sent: the cause itself."""
-        if getattr(cause, "maybe_sent", False):
+        if maybe_sent(cause):
             sent += size
         return PartialSend(sent, cause) if sent else cause
 
@@ -85,7 +91,12 @@ class Notifier:
         return render(template or self.cfg.get("template") or DEFAULT_TEMPLATE, values)
 
     def send(self, rule: str, items: list[dict[str, Any]], template: str = "") -> None:
-        """items: deal field dicts (see Deal.fields), with 'rule' added."""
+        """items: deal field dicts (see Deal.fields), with 'rule' added. Three outcomes:
+        - returns: everything arrived;
+        - raises PartialSend(sent, cause): the first `sent` items arrived (or may have: see
+          PartialSend.after), the rest did not and will be sent at the next check;
+        - raises any other exception: nothing arrived, and it will be sent at the next check,
+          unless maybe_sent(e) says it may have arrived anyway; then it is never sent again."""
         raise NotImplementedError
 
 

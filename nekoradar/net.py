@@ -5,8 +5,10 @@ import json
 import logging
 import contextvars
 import errno
+import http.client
 import random
 import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -76,14 +78,19 @@ _UNREACHABLE = {errno.ENETUNREACH, errno.EHOSTUNREACH}
 
 
 def _never_sent(e: BaseException) -> bool:
-    """True only when the request surely never left this computer: the host name did not resolve,
-    the connection was refused, or there is no route to the host. A timeout or a dropped
-    connection may come after the server already got the request, so it is not one of these."""
+    """True only when the request surely never reached the server: the host name did not resolve,
+    the connection was refused or timed out (kind "connect_timeout"), there is no route to the
+    host, or the TLS handshake failed (a bad certificate too). urllib wraps all of these in
+    URLError. A dropped connection (reset, aborted) or a timeout while waiting for the answer may
+    come after the server already got the request, so it is not one of these."""
     if not isinstance(e, urllib.error.URLError) or isinstance(e, urllib.error.HTTPError):
         return False
     reason = e.reason
-    return (isinstance(reason, (socket.gaierror, ConnectionRefusedError))
-            or (isinstance(reason, OSError) and reason.errno in _UNREACHABLE))
+    if isinstance(reason, (ConnectionResetError, ConnectionAbortedError)):
+        return False
+    return (isinstance(reason, (socket.gaierror, ConnectionRefusedError, TimeoutError, ssl.SSLError))
+            or (isinstance(reason, OSError) and reason.errno in _UNREACHABLE)
+            or _failure_kind(e) == "connect_timeout")
 
 
 class Http:
@@ -126,8 +133,10 @@ class Http:
         for attempt in range(self.retries + 1):
             self._wait_turn(host)
             req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+            answered: int | None = None  # the status, once the server has answered
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    answered = resp.status
                     body = resp.read()
             except urllib.error.HTTPError as e:
                 last_err = HttpError(url, e.code, e.reason,
@@ -138,7 +147,13 @@ class Http:
                     raise last_err from None
                 retry_after = e.headers.get("Retry-After") if e.headers else None
                 delay = min(60.0, float(retry_after)) if retry_after and retry_after.isdigit() else 0
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
+                # HTTPException: IncompleteRead, BadStatusLine... the connection broke mid-answer
+                if answered is not None and not idempotent and 200 <= answered < 300 and parse is None:
+                    # the server already said 2xx: it got the POST; only reading the rest failed
+                    log.warning("%s %s answered HTTP %s, then reading the answer failed (%s); counted as sent",
+                                method, host, answered, e)
+                    return b""
                 last_err = HttpError(url, None, str(getattr(e, "reason", e)),
                                      kind=_failure_kind(e), after=self.timeout,
                                      maybe_sent=not idempotent and not _never_sent(e))

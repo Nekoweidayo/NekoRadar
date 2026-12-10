@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, ts INTEGER);
 CREATE TABLE IF NOT EXISTS deal_sources (key TEXT, source TEXT, PRIMARY KEY (key, source));
 CREATE TABLE IF NOT EXISTS events (ts INTEGER, level TEXT, kind TEXT, message TEXT, data TEXT);
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+CREATE TABLE IF NOT EXISTS event_tags (id INTEGER PRIMARY KEY, ts INTEGER, tag TEXT);
 """
 
 
@@ -53,15 +54,18 @@ class Store:
         self._add_event_tags()
 
     def _add_event_tags(self) -> None:
-        """Databases from before 紀錄 had filters: add the tag column and sort the old lines."""
-        cols = {r["name"] for r in self.db.execute("PRAGMA table_info(events)")}
+        """Which 紀錄 filter each line belongs to lives in its own table (event_tags, keyed by the
+        line's rowid and ts), so versions from before filters can still write to events. Lines
+        without a tag (saved before, or written by such a version) get one now; until then
+        tagged() works it out when read."""
+        self.db.create_function("neko_event_tag", 4, lambda lv, kind, msg, data:
+                                event_tag(lv or "", kind or "", msg or "", _json(data)), deterministic=True)
         with self.db:
-            if "tag" not in cols:
-                self.db.execute("ALTER TABLE events ADD COLUMN tag TEXT")
-            self.db.execute("CREATE INDEX IF NOT EXISTS events_tag ON events(tag, ts)")
-            rows = self.db.execute("SELECT rowid, level, kind, message, data FROM events WHERE tag IS NULL").fetchall()
-            self.db.executemany("UPDATE events SET tag=? WHERE rowid=?", [
-                (event_tag(r["level"], r["kind"], r["message"], _json(r["data"])), r["rowid"]) for r in rows])
+            self.db.execute("DELETE FROM event_tags WHERE NOT EXISTS (SELECT 1 FROM events e "
+                            "WHERE e.rowid = event_tags.id AND e.ts = event_tags.ts)")
+            self.db.execute("INSERT OR REPLACE INTO event_tags SELECT e.rowid, e.ts, "
+                            "neko_event_tag(e.level, e.kind, e.message, e.data) FROM events e "
+                            "WHERE NOT EXISTS (SELECT 1 FROM event_tags t WHERE t.id = e.rowid AND t.ts = e.ts)")
 
     @locked
     def close(self) -> None:
@@ -219,29 +223,36 @@ class Store:
     def log_event(self, level: str, kind: str, message: str, data: Any = None, tag: str | None = None) -> None:
         """One line on the 紀錄 page. tag: which filter it belongs to (EVENT_TAGS); when not given,
         event_tag works it out from the rest."""
+        now = int(time.time())
         with self.db:
-            self.db.execute("INSERT INTO events(ts, level, kind, message, data, tag) VALUES (?,?,?,?,?,?)",
-                            (int(time.time()), level, kind, message,
-                             json.dumps(data, ensure_ascii=False, default=str) if data is not None else None,
-                             tag if tag in EVENT_TAGS else event_tag(level, kind, message, data)))
-            self.db.execute("DELETE FROM events WHERE ts < ?", (int(time.time()) - 60 * 86400,))
+            cur = self.db.execute("INSERT INTO events(ts, level, kind, message, data) VALUES (?,?,?,?,?)",
+                                  (now, level, kind, message,
+                                   json.dumps(data, ensure_ascii=False, default=str) if data is not None else None))
+            self.db.execute("INSERT OR REPLACE INTO event_tags VALUES (?,?,?)",
+                            (cur.lastrowid, now, tag if tag in EVENT_TAGS else event_tag(level, kind, message, data)))
+            self.db.execute("DELETE FROM events WHERE ts < ?", (now - 60 * 86400,))
+            self.db.execute("DELETE FROM event_tags WHERE ts < ?", (now - 60 * 86400,))
 
     @locked
     def events(self, limit: int = 200, show: str = "all", q: str = "") -> list[dict[str, Any]]:
         """The newest lines first. show: one of EVENT_FILTERS; q: words the message or a game
         name in it must contain (any case)."""
         where, args = _event_where(show, q)
-        rows = self.db.execute(f"SELECT ts, level, kind, message, data, tag FROM events {where} "
-                               "ORDER BY ts DESC, rowid DESC LIMIT ?", (*args, limit)).fetchall()
+        rows = self.db.execute(f"SELECT ts, level, kind, message, data, tag FROM {TAGGED} {where} "
+                               "ORDER BY ts DESC, id DESC LIMIT ?", (*args, limit)).fetchall()
         return [{**dict(r), "data": _json(r["data"])} for r in rows]
 
     @locked
     def event_counts(self, q: str = "") -> dict[str, int]:
         """How many lines each filter shows, for the chips."""
-        out = {}
-        for name in EVENT_FILTERS:
-            where, args = _event_where(name, q)
-            out[name] = self.db.execute(f"SELECT COUNT(*) FROM events {where}", args).fetchone()[0]
+        where, args = _event_where("all", q)
+        out = dict.fromkeys(EVENT_FILTERS, 0)
+        for r in self.db.execute(f"SELECT tag, level = 'error' AS bad, COUNT(*) AS n FROM {TAGGED} {where} "
+                                 "GROUP BY tag, bad", args):
+            out["all"] += r["n"]
+            out["error"] += r["n"] if r["bad"] else 0
+            if r["tag"] in out and r["tag"] not in ("all", "error"):
+                out[r["tag"]] += r["n"]
         return out
 
     @locked
@@ -287,6 +298,10 @@ EVENT_TAGS = ("claimed", "manual", "failed", "notify", "login", "scan", "other")
 EVENT_FILTERS = {"all": ("", ()), "claimed": ("tag=?", ("claimed",)), "manual": ("tag=?", ("manual",)),
                  "error": ("level=?", ("error",)), "notify": ("tag=?", ("notify",)),
                  "login": ("tag=?", ("login",)), "scan": ("tag=?", ("scan",))}
+# every line with its tag; a line some other version wrote since the database was opened is sorted on the fly
+TAGGED = ("(SELECT e.rowid AS id, e.ts, e.level, e.kind, e.message, e.data, "
+          "COALESCE(t.tag, neko_event_tag(e.level, e.kind, e.message, e.data)) AS tag "
+          "FROM events e LEFT JOIN event_tags t ON t.id = e.rowid AND t.ts = e.ts)")
 CLAIM_RESULT_TAGS = {"claimed": "claimed", "owned": "claimed", "skipped": "manual", "manual": "manual",
                      "unsure": "manual", "failed": "failed", "aborted": "failed"}
 

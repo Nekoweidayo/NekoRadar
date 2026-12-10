@@ -160,7 +160,7 @@ class EpicClaimer:
         todo: list[tuple[Deal, dict[str, Any]]] = []
         seen: set[str] = set()
         for deal in deals:
-            if not claimable(deal) or deal.key in seen:
+            if not claimable(deal) or deal.key in seen or (deal.ends_at and deal.ends_at < now):
                 continue
             seen.add(deal.key)
             mark = self.store.get(MARK + deal.key) or {}

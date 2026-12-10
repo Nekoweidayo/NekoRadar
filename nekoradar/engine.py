@@ -384,7 +384,7 @@ class App:
         results = self.epic.run(deals, now, interactive=not held)
         groups: dict[str, list[dict[str, Any]]] = {}
         for r in results:
-            if r.outcome != epic_claim.CLAIMED:
+            if r.tell and r.outcome in (epic_claim.MANUAL, epic_claim.ABORTED):
                 report.errors[f"claim:{r.deal.title}"] = r.reason
             if r.tell and r.outcome in self.EPIC_NOTICES:
                 label = self.EPIC_NOTICES[r.outcome][0]

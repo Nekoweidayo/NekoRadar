@@ -124,7 +124,7 @@ class AutomaticTest(unittest.TestCase):
         deals = [giveaway(upcoming=True), giveaway(store="steam"), giveaway(free_to_keep=False),
                  giveaway(extra={"epic_namespace": NS, "epic_offer_id": "x/../y"}),
                  giveaway(extra={"epic_namespace": NS, "epic_offer_id": OFFER, "mystery": True}),
-                 giveaway(price_final=1)]
+                 giveaway(price_final=1), giveaway(ends_at=NOW - 60)]
         self.assertEqual(h.claimer.run(deals, NOW), [])
         self.assertEqual(h.made, 0)
 
@@ -213,7 +213,8 @@ class FallbackTest(unittest.TestCase):
 
     def test_total_unreadable_is_a_redesign(self):
         h = Harness(self, driver=FakeDriver(page=drv.PageState(drv.READY, offer=f"{NS}-{OFFER}", total=None)))
-        self.assert_manual(h, "改版")
+        with self.assertLogs("nekoradar.epic", logging.WARNING):
+            self.assert_manual(h, "改版")
         self.assertEqual(h.driver.ordered, 0)
 
     def test_no_confirmation_after_ordering(self):
@@ -460,6 +461,34 @@ class EngineTest(unittest.TestCase):
         app.scan(now=self.now, dry_run=True)
         self.assertEqual(app.opened, [])
         self.assertEqual([s for s in app.notifiers["out"].sent if "Epic" in s[0] or s[0] == "自動領取"], [])
+
+
+class ApiTest(unittest.TestCase):
+    def api(self, installed=True, consent=False):
+        from unittest import mock
+        from nekoradar.gui.api import Api
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        app = make_app(self, tmp.name, installed=installed, consent=consent)
+        return Api(mock.Mock(require_app=lambda: app)), app
+
+    def test_consent_from_the_dialog(self):
+        api, app = self.api()
+        self.assertFalse(api.epic_status()["enabled"])
+        self.assertTrue(api.epic_consent(True)["enabled"])
+        self.assertFalse(api.epic_consent(False)["enabled"])
+        self.assertIn("停權", api.epic_status()["consent_text"])
+
+    def test_sign_in_needs_playwright(self):
+        api, _ = self.api(installed=False)
+        self.assertIn("Playwright", api.epic_login()["error"])
+        self.assertFalse(api.epic_status()["automatic"])
+
+    def test_logout_refusal_is_plain_words(self):
+        from unittest import mock
+        api, app = self.api()
+        with mock.patch.object(profile, "delete", return_value=False):
+            self.assertIn("Edge", api.epic_logout()["error"])
 
 
 if __name__ == "__main__":

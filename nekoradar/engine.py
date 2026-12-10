@@ -20,7 +20,7 @@ from .notifiers import PartialSend
 from .rules import RuleError, sort_values
 from .sources import PROGRESS, Context, Source
 from .steam_account import NeedsBaseGame, SteamAccount, SteamError, SteamLoginLost
-from .store import Store
+from .store import CLAIM_RESULT_TAGS, Store
 
 log = logging.getLogger("nekoradar")
 
@@ -271,7 +271,8 @@ class App:
         how = "手動" if manual else "自動"
         text = f"{how}領取《{deal.title}》（{store}）：{said}{reason if result in ('skipped', 'failed') else ''}"
         self.store.log_event(level, "claim", text, [{"key": deal.key, "title": deal.title, "url": deal.url,
-                                                    "store": deal.store, "result": result, "how": how}])
+                                                    "store": deal.store, "result": result, "how": how}],
+                             tag=CLAIM_RESULT_TAGS[result])
 
     def _auto_claim(self) -> bool:
         return bool(self.config.settings.get("auto_claim_steam")) and self.steam.logged_in

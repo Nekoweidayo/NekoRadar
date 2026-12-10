@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, ts INTEGER);
 CREATE TABLE IF NOT EXISTS deal_sources (key TEXT, source TEXT, PRIMARY KEY (key, source));
 CREATE TABLE IF NOT EXISTS events (ts INTEGER, level TEXT, kind TEXT, message TEXT, data TEXT);
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+CREATE TABLE IF NOT EXISTS event_tags (id INTEGER PRIMARY KEY, ts INTEGER, tag TEXT);
 """
 
 
@@ -50,6 +51,21 @@ class Store:
         with self.db:  # databases from before deal_sources existed
             if self.db.execute("SELECT 1 FROM deal_sources LIMIT 1").fetchone() is None:
                 self.db.execute("INSERT OR IGNORE INTO deal_sources SELECT key, source FROM deals WHERE active=1")
+        self._add_event_tags()
+
+    def _add_event_tags(self) -> None:
+        """Which 紀錄 filter each line belongs to lives in its own table (event_tags, keyed by the
+        line's rowid and ts), so versions from before filters can still write to events. Lines
+        without a tag (saved before, or written by such a version) get one now; until then
+        tagged() works it out when read."""
+        self.db.create_function("neko_event_tag", 4, lambda lv, kind, msg, data:
+                                event_tag(lv or "", kind or "", msg or "", _json(data)), deterministic=True)
+        with self.db:
+            self.db.execute("DELETE FROM event_tags WHERE NOT EXISTS (SELECT 1 FROM events e "
+                            "WHERE e.rowid = event_tags.id AND e.ts = event_tags.ts)")
+            self.db.execute("INSERT OR REPLACE INTO event_tags SELECT e.rowid, e.ts, "
+                            "neko_event_tag(e.level, e.kind, e.message, e.data) FROM events e "
+                            "WHERE NOT EXISTS (SELECT 1 FROM event_tags t WHERE t.id = e.rowid AND t.ts = e.ts)")
 
     @locked
     def close(self) -> None:
@@ -204,17 +220,40 @@ class Store:
             self.db.execute("UPDATE OR REPLACE notified SET rule=? WHERE rule=?", (new, old))
 
     @locked
-    def log_event(self, level: str, kind: str, message: str, data: Any = None) -> None:
+    def log_event(self, level: str, kind: str, message: str, data: Any = None, tag: str | None = None) -> None:
+        """One line on the 紀錄 page. tag: which filter it belongs to (EVENT_TAGS); when not given,
+        event_tag works it out from the rest."""
+        now = int(time.time())
         with self.db:
-            self.db.execute("INSERT INTO events VALUES (?,?,?,?,?)",
-                            (int(time.time()), level, kind, message,
-                             json.dumps(data, ensure_ascii=False, default=str) if data is not None else None))
-            self.db.execute("DELETE FROM events WHERE ts < ?", (int(time.time()) - 60 * 86400,))
+            cur = self.db.execute("INSERT INTO events(ts, level, kind, message, data) VALUES (?,?,?,?,?)",
+                                  (now, level, kind, message,
+                                   json.dumps(data, ensure_ascii=False, default=str) if data is not None else None))
+            self.db.execute("INSERT OR REPLACE INTO event_tags VALUES (?,?,?)",
+                            (cur.lastrowid, now, tag if tag in EVENT_TAGS else event_tag(level, kind, message, data)))
+            self.db.execute("DELETE FROM events WHERE ts < ?", (now - 60 * 86400,))
+            self.db.execute("DELETE FROM event_tags WHERE ts < ?", (now - 60 * 86400,))
 
     @locked
-    def events(self, limit: int = 200) -> list[dict[str, Any]]:
-        rows = self.db.execute("SELECT * FROM events ORDER BY ts DESC, rowid DESC LIMIT ?", (limit,)).fetchall()
-        return [{**dict(r), "data": json.loads(r["data"]) if r["data"] else None} for r in rows]
+    def events(self, limit: int = 200, show: str = "all", q: str = "") -> list[dict[str, Any]]:
+        """The newest lines first. show: one of EVENT_FILTERS; q: words the message or a game
+        name in it must contain (any case)."""
+        where, args = _event_where(show, q)
+        rows = self.db.execute(f"SELECT ts, level, kind, message, data, tag FROM {TAGGED} {where} "
+                               "ORDER BY ts DESC, id DESC LIMIT ?", (*args, limit)).fetchall()
+        return [{**dict(r), "data": _json(r["data"])} for r in rows]
+
+    @locked
+    def event_counts(self, q: str = "") -> dict[str, int]:
+        """How many lines each filter shows, for the chips."""
+        where, args = _event_where("all", q)
+        out = dict.fromkeys(EVENT_FILTERS, 0)
+        for r in self.db.execute(f"SELECT tag, level = 'error' AS bad, COUNT(*) AS n FROM {TAGGED} {where} "
+                                 "GROUP BY tag, bad", args):
+            out["all"] += r["n"]
+            out["error"] += r["n"] if r["bad"] else 0
+            if r["tag"] in out and r["tag"] not in ("all", "error"):
+                out[r["tag"]] += r["n"]
+        return out
 
     @locked
     def notified_keys(self) -> dict[str, list[str]]:
@@ -250,6 +289,62 @@ class Store:
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO kv VALUES (?,?,?)",
                             (k, json.dumps(v, ensure_ascii=False), int(time.time())))
+
+
+# ------------------------------------------------------------ 紀錄 filters
+# Every line has one tag; a filter is a tag, except 「失敗或錯誤」, which is every error line
+# whatever it is about (a failed notification also shows under 通知).
+EVENT_TAGS = ("claimed", "manual", "failed", "notify", "login", "scan", "other")
+EVENT_FILTERS = {"all": ("", ()), "claimed": ("tag=?", ("claimed",)), "manual": ("tag=?", ("manual",)),
+                 "error": ("level=?", ("error",)), "notify": ("tag=?", ("notify",)),
+                 "login": ("tag=?", ("login",)), "scan": ("tag=?", ("scan",))}
+# every line with its tag; a line some other version wrote since the database was opened is sorted on the fly
+TAGGED = ("(SELECT e.rowid AS id, e.ts, e.level, e.kind, e.message, e.data, "
+          "COALESCE(t.tag, neko_event_tag(e.level, e.kind, e.message, e.data)) AS tag "
+          "FROM events e LEFT JOIN event_tags t ON t.id = e.rowid AND t.ts = e.ts)")
+CLAIM_RESULT_TAGS = {"claimed": "claimed", "owned": "claimed", "skipped": "manual", "manual": "manual",
+                     "unsure": "manual", "failed": "failed", "aborted": "failed"}
+
+
+def event_tag(level: str, kind: str, message: str, data: Any = None) -> str:
+    """Which 紀錄 filter a line belongs to, from what every version has written. Lines written
+    now pass their tag; this also sorts the lines saved before tags existed."""
+    if kind == "claim":
+        results = [d.get("result") for d in data if isinstance(d, dict)] if isinstance(data, list) else []
+        if results and results[0] in CLAIM_RESULT_TAGS:
+            return CLAIM_RESULT_TAGS[results[0]]
+        # 0.1.0's 「已自動領取 N 款」 has no result; 「自動領取：…」 errors have no data
+        return {"info": "claimed", "warn": "manual"}.get(level, "failed")
+    if kind == "notify":
+        return "notify"
+    if kind == "source":
+        return "scan"
+    if kind == "steam":
+        return "login"  # signed in, or the sign-in stopped working
+    if kind == "epic" and ("登入" in message or "登出" in message) and "結帳頁" not in message:
+        return "login"
+    return "other"
+
+
+def _event_where(show: str, q: str) -> tuple[str, tuple]:
+    cond, args = EVENT_FILTERS.get(show, EVENT_FILTERS["all"])
+    conds, args = ([cond] if cond else []), list(args)
+    for word in (q or "").split()[:5]:
+        like = "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        # the message, or a game named under it (only titles: not urls, keys or technical details)
+        # (a damaged line reads as no games: SQLite doesn't promise to test json_valid first)
+        conds.append("(message LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_tree(CASE WHEN json_valid(data) "
+                     "THEN data ELSE '[]' END) WHERE key = 'title' AND type = 'text' AND path GLOB '$[[][0-9]*]' "
+                     "AND atom LIKE ? ESCAPE '\\'))")
+        args += [like, like]
+    return ("WHERE " + " AND ".join(conds) if conds else ""), tuple(args)
+
+
+def _json(text: str | None) -> Any:
+    try:
+        return json.loads(text) if text else None
+    except ValueError:
+        return None
 
 
 def _load(data: str) -> Deal:

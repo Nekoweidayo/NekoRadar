@@ -616,9 +616,9 @@ function chipSelect(options, selected, onchange) {
   const set = new Set(selected || []);
   const wrap = h("div", { class: "chips" });
   for (const [value, label] of options) {
-    const b = h("button", { type: "button", class: `chip ${set.has(value) ? "on" : ""}`, onclick: () => {
+    const b = h("button", { type: "button", class: `chip ${set.has(value) ? "on" : ""}`, "aria-pressed": String(set.has(value)), onclick: () => {
       set.has(value) ? set.delete(value) : set.add(value);
-      b.classList.toggle("on"); onchange && onchange(wrap.value());
+      b.classList.toggle("on"); b.setAttribute("aria-pressed", String(set.has(value))); onchange && onchange(wrap.value());
     } }, label);
     wrap.append(b);
   }
@@ -1599,16 +1599,7 @@ function epicGroup(group, row, raw, saveSetting) {
     if (!(await confirmBox("登出並刪除 Epic 登入？", "會刪除自動領取用的專用 Edge 資料夾（包含 Epic 的登入資料）。之後要自動領取得重新登入。", "登出並刪除", true))) return;
     try { await call("epic_logout"); await after("已登出 Epic，並刪除登入資料"); } catch {}
   } }, "登出並刪除 Epic 登入");
-  // Which kinds of giveaways to claim: chips filled in once the options arrive. None picked = all.
-  const picked = raw.settings?.auto_claim_epic_tags || [];
-  const tagBox = h("div", {}, h("span", { class: "muted", style: { fontSize: "13px" } }, "讀取中…"));
-  call("epic_tag_options").then((opts) => {
-    tagBox.replaceChildren(chipSelect(opts.map((o) => [o.key, o.count ? `${o.label}（${o.count}）` : o.label]), picked,
-      debounce(async (list) => {
-        try { await saveSetting("auto_claim_epic_tags", list, list.length ? `只自動領：${list.length} 種類型` : "所有類型都會自動領"); }
-        catch { rerender(); }
-      }, 600)));
-  }).catch(() => tagBox.replaceChildren(h("span", { class: "muted" }, "讀不到類型清單")));
+  const tagRow = on ? epicTagRow(saveSetting) : null;
   const state = st.login_running ? "登入視窗開著：登入完成後關掉那個視窗。視窗開著時自動領取暫停。"
     : st.logged_in === true ? `已登入${st.login_checked ? `（${fmtTime(st.login_checked)} 確認）` : ""}`
     : st.profile ? "登入狀態不明：可以按「登入 Epic」確認一次" : "還沒登入";
@@ -1619,11 +1610,46 @@ function epicGroup(group, row, raw, saveSetting) {
         ? "非官方功能，預設關閉。只領總價 0 元的限免，遇到驗證或異常就改成通知你、打開結帳頁。"
         : "這個版本沒有自動領取元件，開啟後只會通知你並打開結帳頁，讓你自己按「下訂單」。", withdraw ? h("br") : null, withdraw),
       sw),
-    on ? row("只自動領這些類型", "都不選＝所有限時免費都領。選了之後只領有選到的類型（符合任一個就領），其他的照常通知，但不會自動領。括號是目前限免裡有幾款。", tagBox) : null,
+    tagRow,
     st.automatic
       ? row("Epic 帳號", `${state}。登入資料只存在這台電腦，NekoRadar 不會讀出或另存。`,
         h("div", { class: "btns" }, loginBtn, st.profile ? logoutBtn : null))
       : (st.profile ? row("Epic 帳號", "以前留下的 Epic 登入資料還在這台電腦上。", logoutBtn) : null));
+}
+
+// 「只自動領這些類型」: text on top, the chips below across the whole row. Only built while
+// Epic auto-claim is on. Groups: 分類, 類型, and the rest folded under 更多標籤.
+function epicTagRow(saveSetting) {
+  const note = (t) => h("span", { class: "muted small-note" }, t);
+  const box = h("div", { class: "tag-picker" }, note("讀取中…"));
+  call("epic_tag_options").then((r) => {
+    const set = new Set(r.selected || []);
+    const save = debounce(async () => {
+      const list = r.options.map((o) => o.key).filter((k) => set.has(k));
+      try { await saveSetting("auto_claim_epic_tags", list, list.length ? `已儲存：只自動領 ${list.length} 種類型` : "已儲存：所有類型都會自動領"); }
+      catch { rerender(); }
+    }, 600);
+    const chip = (o) => {
+      const b = h("button", { type: "button", class: `chip ${set.has(o.key) ? "on" : ""} ${o.count ? "" : "zero"}`,
+        "aria-pressed": String(set.has(o.key)), title: o.hint || "", onclick: () => {
+          set.has(o.key) ? set.delete(o.key) : set.add(o.key);
+          b.classList.toggle("on", set.has(o.key)); b.setAttribute("aria-pressed", String(set.has(o.key)));
+          save();
+        } }, o.label, o.count ? h("span", { class: "count" }, `（${o.count}）`) : null);
+      return b;
+    };
+    const part = (title, list) => list.length ? h("div", { class: "tag-group" }, h("div", { class: "tag-head" }, title),
+      h("div", { class: "chips" }, list.map(chip))) : null;
+    const of = (g) => r.options.filter((o) => o.group === g);
+    const more = of("more");
+    box.replaceChildren(part("分類", of("category")), part("類型", of("genre")),
+      more.length ? h("details", { class: "tag-more" }, h("summary", {}, `更多標籤（${more.length}）`),
+        h("div", { class: "chips" }, more.map(chip))) : null);
+  }).catch(() => box.replaceChildren(note("讀不到類型清單")));
+  return h("div", { class: "setting stack" },
+    h("div", { class: "txt" }, h("b", {}, "只自動領這些類型"),
+      h("small", {}, "不選就全部都領。選了之後，只領符合任一個類型的；其他照常通知，但不會自動領。括號裡是目前限免有幾款。選了「遊戲」幾乎等於全部都領。")),
+    box);
 }
 
 function steamLogin() {

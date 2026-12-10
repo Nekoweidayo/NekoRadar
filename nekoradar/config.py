@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import registry
+from . import claim_filter, registry
 from .rules import Rule, RuleError
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -154,13 +154,7 @@ def load(path: Path | str) -> Config:
             re.compile(settings["ignore_title_regex"])
         except re.error as e:
             problems.append(f"ignore_title_regex 無效：{e}")
-    tags = settings["auto_claim_epic_tags"]
-    if isinstance(tags, str):
-        tags = [tags]
-    if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
-        problems.append("auto_claim_epic_tags 必須是文字清單，例如 [\"epic-tag:1216\"]")
-        tags = []
-    settings["auto_claim_epic_tags"] = tags
+    problems += claim_filter.problems(settings)
     if isinstance(settings["default_notify"], str):
         settings["default_notify"] = [settings["default_notify"]]
     for key, low in (("interval_minutes", 15), ("request_interval_seconds", 0.5)):

@@ -389,7 +389,7 @@ class App:
         Quiet hours: nothing at all (no Edge, no try recorded); the next scan after them tries."""
         if held or not self.epic.enabled():
             return set()
-        deals = [d for d in self.store.active_deals(self.sources) if not self.ignored(d)]
+        deals = [d for d in self.store.active_deals(self.sources, store="epic") if not self.ignored(d)]
         say = progress or (lambda stage, info: None)
         busy = self.interactive and self.epic.automatic() and any(epic_claim.claimable(d) for d in deals)
         if busy:

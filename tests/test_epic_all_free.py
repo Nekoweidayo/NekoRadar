@@ -4,6 +4,7 @@ name auto_claim_epic_tags load without errors."""
 import copy
 import tempfile
 import unittest
+from pathlib import Path
 
 import helpers  # noqa: F401  (puts the repo on sys.path)
 from test_epic_claim import NOW, Harness, giveaway, live_feed
@@ -44,7 +45,7 @@ class OldConfigTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         p = f"{tmp.name}/config.toml"
-        open(p, "w", encoding="utf-8").write("[settings]\n" + text)
+        Path(p).write_text("[settings]\n" + text, encoding="utf-8")
         return p
 
     def test_old_tags_setting_is_ignored_whatever_its_value(self):

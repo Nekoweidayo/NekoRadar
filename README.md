@@ -134,7 +134,7 @@ Epic 全自動領取要另外安裝 Playwright（選用，用電腦內建的 Edg
 沒裝的話程式照常運作，Epic 只有半自動（通知並打開結帳頁）。
 
 打包成 exe：`powershell -ExecutionPolicy Bypass -File build.ps1`（加上 `-WithEpicAutoClaim` 會把 Playwright 一起打包，安裝檔會大很多，見 build.ps1 的說明）
-跑測試：`python -m unittest discover -s tests`
+跑測試：`python -m unittest discover -s tests`（`tests/test_epic_driver.py` 會用真的 Edge 跑假的 Epic 結帳頁，需要先裝 `requirements-epic.txt`；沒裝 Playwright 或 Edge 開不起來時，這些測試會被略過，結果會顯示 skipped）
 
 ## 授權
 

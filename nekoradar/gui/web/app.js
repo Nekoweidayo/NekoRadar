@@ -1605,9 +1605,10 @@ function epicGroup(group, row, raw, saveSetting) {
   const semiTag = h("span", { class: "mode-tag" }, "只能半自動");
   // Agreed back when only semi-automatic was possible; the automatic part is installed now.
   const reconsent = st.needs_reconsent ? h("small", { class: "reconsent-line" },
-    "已升級成可以全自動領取的版本：升級後要重新同意才會繼續。打開右邊的開關，看完說明並同意就好。") : null;
+    "已換成可以全自動領取的版本，要重新同意一次才會繼續：打開右邊的開關，看完說明並同意。") : null;
+  const reconsentTag = st.needs_reconsent ? h("span", { class: "mode-tag" }, "待重新同意") : null;
   return group("Epic 自動領取",
-    row(h("span", {}, "自動領取 Epic 限時免費遊戲", st.automatic ? null : semiTag),
+    row(h("span", {}, "自動領取 Epic 限時免費遊戲", st.automatic ? null : semiTag, reconsentTag),
       h("span", {}, st.automatic
         ? "非官方功能，預設關閉。只領總價 0 元的限免，遇到驗證或異常就改成通知你、打開結帳頁。"
         : "這個版本沒有自動領取元件，開啟後只會通知你並打開結帳頁，讓你自己按「下訂單」。", withdraw ? h("br") : null, withdraw,
@@ -1850,6 +1851,38 @@ function updateBadge() {
   if (n) nav.append(h("span", { class: "count", title: `${n} 款限時免費` }, n));
 }
 
+// The toasts one finished check shows, as [text, kind, ms, tip]: pure, so tests can run it in Node.
+// Notes (worth saying, not errors: the Epic sign-in window was open...) ride along under the
+// summary or the errors, like the scan summary rides under a lost Steam sign-in; alone only
+// when there is nothing else to say.
+function scanToasts(data) {
+  const out = [];
+  const sent = Object.values(data.sent || {}).reduce((a, b) => a + b, 0);
+  const fetched = Object.values(data.fetched || {}).reduce((a, b) => a + b, 0);
+  const errs = Object.entries(data.errors || {}).filter(([k]) => !(data.steam_lost && k === "steam"));
+  const notes = Object.values(data.notes || {});
+  const noteText = notes.length ? `\n${notes.join("\n")}` : "";
+  const summary = Object.keys(data.fetched || {}).length
+    ? `檢查完成：找到 ${fetched} 款${sent ? `，送出 ${sent} 則通知` : ""}${data.held ? "。現在是勿擾時段，通知會在結束後送出" : ""}` : "";
+  const what = (k) => k.startsWith("claim:") ? `領取《${k.slice(6)}》` : k.startsWith("notify:") ? `通知管道「${k.slice(7)}」`
+    : k.startsWith("rule:") ? `規則「${k.slice(5)}」` : k === "steam" ? "Steam 帳號" : k === "epic" ? "Epic 自動領取" : k === "scan" ? "檢查" : `「${k}」`;
+  // Status codes stay out of the words: hovering the toast shows them.
+  const tip = errs.filter(([k]) => data.details?.[k]).map(([k]) => `技術資訊（${what(k)}）：${data.details[k]}`).join("\n");
+  if (data.claimed?.length) out.push([`已自動領取到收藏庫：\n${data.claimed.join("\n")}`, "ok", 9000, ""]);
+  if (data.steam_lost) {
+    // One toast: the sign-in problem, with the scan summary under it instead of a second toast.
+    out.push([`Steam 登入已失效：${data.steam_lost}。\n到「設定」→「Steam 帳號與自動領取」按「重新登入」，重新掃 QR Code。`
+      + (summary ? `\n${summary}` : "")
+      + (errs.length ? `\n其他沒有完成的：${errs.map(([k, v]) => `${what(k)}：${v}`).join("；")}` : "") + noteText,
+      "error", 15000, tip]);
+  } else if (errs.length) {
+    out.push([`${summary ? `${summary}。\n` : ""}有些項目沒有完成：\n${errs.map(([k, v]) => `${what(k)}：${v}`).join("\n")}${noteText}`,
+      "error", 12000, tip]);
+  } else if (summary) out.push([summary + noteText, notes.length ? "info" : "ok", notes.length ? 9000 : 3500, ""]);
+  else if (notes.length) out.push([notes.join("\n"), "info", 9000, ""]);
+  return out;
+}
+
 window.nd = {
   onEvent(kind, data) {
     if (kind === "scan_start" || kind === "scan_progress") showProgress(data);
@@ -1861,28 +1894,8 @@ window.nd = {
     }
     else if (kind === "scan_done") {
       setBusy(false);
-      const sent = Object.values(data.sent || {}).reduce((a, b) => a + b, 0);
-      const fetched = Object.values(data.fetched || {}).reduce((a, b) => a + b, 0);
-      const errs = Object.entries(data.errors || {}).filter(([k]) => !(data.steam_lost && k === "steam"));
-      const summary = Object.keys(data.fetched || {}).length
-        ? `檢查完成：找到 ${fetched} 款${sent ? `，送出 ${sent} 則通知` : ""}${data.held ? "。現在是勿擾時段，通知會在結束後送出" : ""}` : "";
-      const what = (k) => k.startsWith("claim:") ? `領取《${k.slice(6)}》` : k.startsWith("notify:") ? `通知管道「${k.slice(7)}」`
-        : k.startsWith("rule:") ? `規則「${k.slice(5)}」` : k === "steam" ? "Steam 帳號" : k === "epic" ? "Epic 自動領取" : k === "scan" ? "檢查" : `「${k}」`;
-      // Status codes stay out of the words: hovering the toast shows them.
-      const tip = errs.filter(([k]) => data.details?.[k]).map(([k]) => `技術資訊（${what(k)}）：${data.details[k]}`).join("\n");
-      if (data.claimed?.length) toast(`已自動領取到收藏庫：\n${data.claimed.join("\n")}`, "ok", 9000);
-      if (data.steam_lost) {
-        // One toast: the sign-in problem, with the scan summary under it instead of a second toast.
-        toast(`Steam 登入已失效：${data.steam_lost}。\n到「設定」→「Steam 帳號與自動領取」按「重新登入」，重新掃 QR Code。`
-          + (summary ? `\n${summary}` : "")
-          + (errs.length ? `\n其他沒有完成的：${errs.map(([k, v]) => `${what(k)}：${v}`).join("；")}` : ""),
-          "error", 15000, tip);
-        refreshSteam().then(() => { if (S.view === "settings") rerender(); }).catch(() => {});
-      } else if (errs.length) toast(`${summary ? `${summary}。\n` : ""}有些項目沒有完成：\n${errs.map(([k, v]) => `${what(k)}：${v}`).join("\n")}`, "error", 12000, tip);
-      else if (summary) toast(summary);
-      // Worth saying but not errors (e.g. the Epic sign-in window is open): the normal style.
-      const notes = Object.values(data.notes || {});
-      if (notes.length) toast(notes.join("\n"), "info", 9000);
+      for (const [msg, k, ms, tip] of scanToasts(data)) toast(msg, k, ms, tip);
+      if (data.steam_lost) refreshSteam().then(() => { if (S.view === "settings") rerender(); }).catch(() => {});
       (async () => {
         await refreshState(); await reloadDeals();
         if (S.view === "activity" || S.view === "sources") rerender();

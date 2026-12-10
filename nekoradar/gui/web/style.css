@@ -455,6 +455,8 @@ h3.sub { margin: 6px 0 0; font: 700 15px/1.3 var(--display); }
   animation: pop .18s ease; transition: opacity .18s, transform .18s; }
 .toast.out { opacity: 0; transform: translateX(12px); }
 .toast.error { border-left-color: var(--bad); }
+/* Worth saying, not a success or an error. `.info` is also the card's small grey line: undo that here. */
+.toast.info { display: block; font-size: 13px; color: var(--text); border-left-color: var(--accent); }
 
 /* Narrower windows (or Windows display scaling at 125-150%): step down gradually. */
 @media (max-width: 1180px) {

@@ -656,6 +656,50 @@ class EngineWiringTest(unittest.TestCase):
                 self.assertNotIn("正在自動領取 Epic 限免…", seen)
                 self.assertEqual(made, [])
 
+    def test_manual_notice_wording_reaches_each_notifier(self):
+        from nekoradar.notifiers import render
+        from nekoradar.notifiers.toast import WindowsToast
+        app = make_app(self, self.home)
+        app.epic.driver_factory = lambda: Matching(after=drv.CAPTCHA)
+        app.scan(now=self.now)
+        [(label, items, template)] = [s for s in app.notifiers["out"].sent if s[0] == "Epic 需要手動領取"]
+        for v in items:
+            self.assertIn("請在結帳頁自己按「下訂單」：https://store.epicgames.com/purchase?offers=1-", render(template, v))
+        t = WindowsToast("w", {"type": "windows_toast", "max_each": 99}, None, Path("."))
+        for shown in t.build(label, items, template):
+            self.assertNotIn("https://", shown["body"])
+            self.assertTrue(shown["body"].endswith("點這則通知打開結帳頁，自己按「下訂單」。"), shown["body"])
+
+    def test_no_progress_line_while_the_sign_in_window_holds_the_profile(self):
+        app = make_app(self, self.home)
+        seen = []
+        with epic_claim.BUSY:
+            app.scan(now=self.now, progress=lambda stage, info: seen.append(info.get("text")))
+        self.assertNotIn("正在自動領取 Epic 限免…", seen)
+
+    def test_needing_reconsent_is_said_once(self):
+        flag = {"v": False}
+        app = make_app(self, self.home, consent=False)
+        app.epic.installed = lambda: flag["v"]
+        app.epic.set_consent(True, NOW)   # agreed while only semi-automatic was possible
+        flag["v"] = True
+        first = app.scan(now=self.now)
+        self.assertIn("重新同意", first.notes.get("epic_reconsent", ""))
+        self.assertNotIn("epic_reconsent", app.scan(now=self.now + 60).notes)
+        app.epic.set_consent(True, NOW + 5)   # agreed again: nothing to say
+        self.assertNotIn("epic_reconsent", app.scan(now=self.now + 120).notes)
+
+    def test_removed_kind_filter_is_said_once(self):
+        with self.assertLogs("nekoradar.config", logging.INFO) as logs:
+            app = make_app(self, self.home, extra='auto_claim_epic_tags = ["epic-tag:1216"]\n')
+        self.assertIn("auto_claim_epic_tags", "\n".join(logs.output))
+        self.assertEqual(app.scan(now=self.now).notes.get("epic_tags"), "Epic 的類型篩選已拿掉，現在所有 0 元限免都會領")
+        self.assertNotIn("epic_tags", app.scan(now=self.now + 60).notes)
+
+    def test_empty_old_kind_filter_says_nothing(self):
+        app = make_app(self, self.home, extra="auto_claim_epic_tags = []\n")
+        self.assertNotIn("epic_tags", app.scan(now=self.now).notes)
+
     def test_pending_is_what_run_tries(self):
         h = Harness(self)
         g = giveaway()
@@ -710,8 +754,7 @@ class ToastTextTest(unittest.TestCase):
     def test_toast_does_not_word_the_hint_itself(self):
         from nekoradar.notifiers.toast import WindowsToast
         self.assertEqual(WindowsToast._short({"url_text": "x"}), {"url_text": "x"})
-        self.assertNotIn("Epic", Path(__import__("nekoradar.notifiers.toast", fromlist=["x"]).__file__)
-                         .read_text(encoding="utf-8"))
+        self.assertEqual(WindowsToast._short({"url_text": "x", "url_hint": "y"})["url_text"], "y")
 
 
 class ConsentModeTest(unittest.TestCase):
@@ -794,7 +837,11 @@ class ProfileGuardTest(unittest.TestCase):
             profile.ensure(folder, run=lambda a: R())
         self.assertTrue(profile.ours(folder))
         self.assertEqual((folder / profile.MARKER).read_text(encoding="utf-8"), "")  # no ACL text yet
-        profile.ensure(folder, run=lambda a: R())   # not refused on the next start
+        calls = []
+        with self.assertLogs("nekoradar.epic", logging.WARNING):
+            profile.ensure(folder, run=lambda a: calls.append(a) or R())   # not refused on the next start
+        if __import__("os").name == "nt":
+            self.assertTrue(any("/inheritance:r" in a for a in calls))   # the empty marker: tighten again
         self.assertTrue(profile.delete(folder))
 
     def test_icacls_itself_timing_out(self):
@@ -813,6 +860,26 @@ class ProfileGuardTest(unittest.TestCase):
             self.assertEqual(profile.ensure(folder, run=run), folder)
         self.assertIn("TimeoutExpired", "\n".join(logs.output))
         self.assertEqual((folder / profile.MARKER).read_text(encoding="utf-8"), "")  # not marked as tightened
+
+    def test_existing_profile_without_marker_is_tightened_and_marked(self):
+        if __import__("os").name != "nt":
+            self.skipTest("Windows permissions")
+        folder = self.tmp() / "epic-profile"
+        (folder / "Default").mkdir(parents=True)   # made by an older version: no marker
+        acl = "pc\\u:(OI)(CI)(F)"
+        calls = []
+
+        def run(args):
+            calls.append(args)
+
+            class R:
+                returncode = 0
+                stdout = ('"pc\\u","S-1-5-21-1"' if args[0] == "whoami"
+                          else f"{folder} {acl}\n\nSuccessfully processed 1 files")
+            return R()
+        profile.ensure(folder, run=run)
+        self.assertTrue(any("/inheritance:r" in a for a in calls))
+        self.assertEqual((folder / profile.MARKER).read_text(encoding="utf-8"), acl)
 
     def test_full_tightening_only_when_new_or_changed(self):
         folder = self.tmp() / "epic-profile"
@@ -863,6 +930,46 @@ class GuiInteractiveTest(unittest.TestCase):
         self.addCleanup(lambda: ctl.store and ctl.store.close())
         self.assertIsNone(ctl.config_error)
         self.assertIs(ctl.app.interactive, True)
+
+
+class NotesReachTheWindowTest(unittest.TestCase):
+    def test_last_scan_carries_the_notes(self):
+        import os
+        from unittest import mock
+        from nekoradar.gui.app import Controller
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with mock.patch.dict(os.environ, {"NEKORADAR_HOME": tmp.name}):
+            os.environ.pop("NEKORADAR_CONFIG", None)
+            ctl = Controller()
+        self.addCleanup(lambda: ctl.store and ctl.store.close())
+        ctl.push = mock.Mock()
+        app = make_app(self, tmp.name)
+        now = EngineTest.now_for_feed()
+        scan = app.scan
+        app.scan = lambda **kw: scan(now=now, **kw)
+        with epic_claim.BUSY:
+            ctl.run_scan(app, only=None, only_due=False)
+        self.assertEqual(ctl.last_scan["notes"]["epic"], "Epic 登入視窗還開著，這次先不自動領取")
+        self.assertEqual(ctl.push.call_args.args[0], "scan_done")
+
+    @unittest.skipUnless(__import__("jsrun").NODE, "Node.js is not installed")
+    def test_scan_done_with_notes_makes_an_info_toast(self):
+        import jsrun
+        run = lambda data: jsrun.call([jsrun.function("scanToasts")], "scanToasts", [[data]])[0]
+        note = {"epic": "Epic 登入視窗還開著，這次先不自動領取"}
+        [alone] = run({"fetched": {}, "errors": {}, "notes": note})
+        self.assertEqual(alone[:2], [note["epic"], "info"])
+        [merged] = run({"fetched": {"Epic 免費遊戲": 7}, "errors": {}, "notes": note})   # one toast, not two
+        self.assertEqual(merged[1], "info")
+        self.assertTrue(merged[0].startswith("檢查完成：找到 7 款") and merged[0].endswith(note["epic"]))
+        [err] = run({"fetched": {"x": 1}, "errors": {"scan": "壞了"}, "notes": note})
+        self.assertEqual(err[1], "error")
+        self.assertTrue(err[0].endswith(note["epic"]))
+        [lost] = run({"fetched": {"x": 1}, "errors": {}, "steam_lost": "過期", "notes": note})
+        self.assertTrue(lost[0].endswith(note["epic"]))
+        [plain] = run({"fetched": {"x": 1}, "errors": {}})
+        self.assertEqual(plain[1], "ok")
 
 
 class ApiTest(unittest.TestCase):

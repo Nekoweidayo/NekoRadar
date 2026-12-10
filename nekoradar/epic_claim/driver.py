@@ -62,7 +62,11 @@ class Driver:
 
     def place_order(self) -> str:
         """Read the total once more; when it is 0, press "Place order" and nothing else.
-        Returns DONE, NO_CONFIRMATION, CAPTCHA, LOGIN, NOT_FREE or NOT_PRESSED."""
+        Returns DONE, NO_CONFIRMATION, CAPTCHA, LOGIN, NOT_FREE or NOT_PRESSED.
+
+        DriverError may only be raised before pressing (the claimer then hands the giveaway to
+        the user). Once the press was attempted, any error returns NO_CONFIRMATION instead:
+        the order may have gone through, and the claimer must never press again."""
         raise NotImplementedError
 
     def close(self) -> None:

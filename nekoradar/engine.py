@@ -386,6 +386,22 @@ class App:
     EPIC_URL_TEXT = "請在結帳頁自己按「下訂單」：{url}"
     EPIC_URL_HINT = "點這則通知打開結帳頁，自己按「下訂單」。"
     EPIC_PAUSED = "Epic 登入視窗還開著，這次先不自動領取"
+    EPIC_RECONSENT = "Epic 自動領取停了：已換成可以全自動領取的版本，要到「設定」重新同意一次才會繼續"
+    EPIC_RECONSENT_KEY = "epic:reconsent_told"   # the consent (its ts) this was said for
+    EPIC_TAGS_GONE = "Epic 的類型篩選已拿掉，現在所有 0 元限免都會領"
+    EPIC_TAGS_GONE_KEY = "epic:tags_removed_told"
+
+    def epic_notes(self, report: ScanReport) -> None:
+        """Say once what changed under the user without them visiting the settings page."""
+        if self.epic.needs_reconsent():
+            ts = (self.epic.consent() or {}).get("ts")
+            if self.store.get(self.EPIC_RECONSENT_KEY) != ts:   # once per consent that went stale
+                self.store.put(self.EPIC_RECONSENT_KEY, ts)
+                report.notes["epic_reconsent"] = self.EPIC_RECONSENT
+        old = self.config.removed.get("auto_claim_epic_tags")
+        if isinstance(old, list) and old and not self.store.get(self.EPIC_TAGS_GONE_KEY):
+            self.store.put(self.EPIC_TAGS_GONE_KEY, True)
+            report.notes["epic_tags"] = self.EPIC_TAGS_GONE
 
     def auto_claim_epic(self, report: ScanReport, held: bool, now: float | None = None,
                         progress: Callable[[str, dict], None] | None = None) -> set[str]:
@@ -397,7 +413,8 @@ class App:
         deals = [d for d in self.store.active_deals(self.sources, store="epic") if not self.ignored(d)]
         say = progress or (lambda stage, info: None)
         when = time.time() if now is None else now
-        busy = self.interactive and self.epic.automatic() and bool(self.epic.pending(deals, when))
+        busy = (self.interactive and self.epic.automatic() and not epic_claim.BUSY.locked()
+                and bool(self.epic.pending(deals, when)))
         if busy:
             say("finish", {"text": "正在自動領取 Epic 限免…"})
         results = self.epic.run(deals, when, interactive=self.interactive)
@@ -562,6 +579,10 @@ class App:
                 log.exception("auto claim")
                 why = report.fail("steam", e)
                 self.store.log_event("error", "claim", f"自動領取：{why}", _detail(e))
+            try:
+                self.epic_notes(report)
+            except Exception as e:
+                log.warning("Epic notes: %s", type(e).__name__)
             try:
                 auto |= self.auto_claim_epic(report, held, now, progress)
             except Exception as e:  # never let Epic stop the notifications

@@ -1,6 +1,7 @@
 """Load and validate config.toml into ready-to-use objects."""
 from __future__ import annotations
 
+import logging
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -9,6 +10,8 @@ from typing import Any
 
 from . import registry
 from .rules import Rule, RuleError
+
+log = logging.getLogger("nekoradar.config")
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "interval_minutes": 360,
@@ -114,6 +117,7 @@ class Config:
     sources: dict[str, dict[str, Any]]
     notifiers: dict[str, dict[str, Any]]
     rules: list[Rule] = field(default_factory=list)
+    removed: dict[str, Any] = field(default_factory=dict)   # REMOVED_SETTINGS the file still had
 
     @property
     def base(self) -> Path:
@@ -156,8 +160,12 @@ def load(path: Path | str) -> Config:
             re.compile(settings["ignore_title_regex"])
         except re.error as e:
             problems.append(f"ignore_title_regex 無效：{e}")
+    removed: dict[str, Any] = {}
     for old in REMOVED_SETTINGS:  # settings of older versions: ignored, whatever their value
-        settings.pop(old, None)
+        if old in settings:
+            removed[old] = settings.pop(old)
+    if isinstance(removed.get("auto_claim_epic_tags"), list) and removed["auto_claim_epic_tags"]:
+        log.info("設定檔的 auto_claim_epic_tags 已不再使用：類型篩選已拿掉，所有 0 元限免都會領")
     if isinstance(settings["default_notify"], str):
         settings["default_notify"] = [settings["default_notify"]]
     for key, low in (("interval_minutes", 15), ("request_interval_seconds", 0.5)):
@@ -167,7 +175,7 @@ def load(path: Path | str) -> Config:
             problems.append(f"{key} 必須是數字（目前是 {settings[key]!r}）")
             settings[key] = DEFAULT_SETTINGS[key]
 
-    cfg = Config(path, settings, {}, {})
+    cfg = Config(path, settings, {}, {}, removed=removed)
     registry.load_builtins()
     registry.load_plugins(cfg.resolve(settings["plugins_dir"]))
 

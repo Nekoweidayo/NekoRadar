@@ -140,9 +140,7 @@ class EpicClaimer:
     def needs_reconsent(self) -> bool:
         """Switched on and agreed while only semi-automatic was possible, and the automatic part
         is installed now: nothing happens until the user agrees again, to the risk this time."""
-        c = self.consent()
-        return (bool(self.settings.get(SETTING)) and bool(c) and c.get("mode", AUTO) == SEMI
-                and self.mode() == AUTO)
+        return bool(self.settings.get(SETTING)) and bool(self.consent()) and not self.consented()
 
     def status(self) -> dict[str, Any]:
         login = self.store.get(LOGIN_KEY) or {}

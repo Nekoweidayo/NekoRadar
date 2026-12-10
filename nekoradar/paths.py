@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 FROZEN = getattr(sys, "frozen", False)
@@ -60,3 +62,39 @@ def ensure_config() -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(example_config().read_text(encoding="utf-8"), encoding="utf-8")
     return path
+
+
+# Waits between tries when the file is busy (os.replace on Windows fails while another program has
+# it open): growing, about 2 seconds in all.
+REPLACE_WAITS = (0.05, 0.1, 0.2, 0.4, 0.6, 0.65)
+
+
+def write_atomic(path: Path, data: str | bytes) -> None:
+    """Replace path with data so that a power cut leaves either the old file or the new one,
+    never half of each: write a temp file next to it, flush it to disk, then rename it over.
+    Text is written like Path.write_text(encoding="utf-8") (CRLF on Windows)."""
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    try:
+        if isinstance(data, str):
+            f = open(fd, "w", encoding="utf-8")
+        else:
+            f = open(fd, "wb")
+        with f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        for wait in (*REPLACE_WAITS, None):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:  # e.g. an antivirus scanner has the file open for a moment
+                if wait is None:
+                    raise
+                time.sleep(wait)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise

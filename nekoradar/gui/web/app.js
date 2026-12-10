@@ -68,7 +68,7 @@ function toast(msg, kind = "ok", ms = 3500, tip = "") {  // tip: technical detai
 async function call(name, ...args) {
   const res = await window.pywebview.api[name](...args);
   if (res && typeof res === "object" && !Array.isArray(res) && res.error) {
-    toast(res.error, "error", 8000);
+    if (!S.quiet) toast(res.error, "error", 8000);  // quiet: the boot notice says it instead
     throw new Error(res.error);
   }
   return res;
@@ -133,6 +133,7 @@ async function saveUi(patch) {
 const TITLES = { deals: "特價", rules: "提醒規則", sources: "資料來源", notifiers: "通知方式", activity: "紀錄", settings: "設定" };
 const VIEWS = {};
 function setView(name) {
+  if (!S.config || !S.info) return;  // the settings or program info could not be read: no page to draw
   S.view = name;
   $$(".nav").forEach((n) => n.classList.toggle("active", n.dataset.view === name));
   $("#view-title").textContent = TITLES[name];
@@ -148,6 +149,11 @@ function render() {
 function rerender() { S.keepScroll = true; render(); }
 
 async function saveConfig(raw, okMsg = "已儲存") {
+  // Never write config.toml from settings that were not read in: it would replace the real ones.
+  if (!S.config || !raw || typeof raw !== "object" || !Object.keys(raw).length) {
+    toast("設定還沒讀進來，這次沒有儲存。請按「重新載入」再試一次。", "error", 8000);
+    throw new Error("settings not loaded");
+  }
   const res = await call("save_config", raw);
   S.config = res.config;
   if (okMsg) toast(okMsg);
@@ -156,8 +162,12 @@ async function saveConfig(raw, okMsg = "已儲存") {
 }
 
 // ------------------------------------------------------------------ deals
-async function loadDeals() {
-  try { S.deals = (await call("deals", { sort: S.f.sort })).deals; } catch { S.deals = []; }
+async function loadDeals() {  // false when the list could not be read (it is left empty, S.dealsFailed)
+  try {
+    S.deals = (await call("deals", { sort: S.f.sort })).deals;
+    S.dealsFailed = false; bootRecovered("deals");
+    return true;
+  } catch { S.deals = []; S.dealsFailed = true; return false; }
 }
 
 function filteredDeals() {
@@ -262,6 +272,9 @@ VIEWS.deals = () => {
   const f = S.f;
   if (!S.deals.length) {
     if (S.state?.config_error) return h("div", { class: "empty" }, h("b", {}, "設定檔有錯誤"), "請看上方的說明，修正後才會繼續檢查。");
+    if (S.dealsFailed) return h("div", { class: "empty" }, h("b", {}, "特價清單暫時讀不到"),
+      "按「重新載入」再試一次；一直這樣的話，請結束 NekoRadar 再重新開啟。",
+      h("div", {}, h("button", { class: "btn primary", onclick: () => reloadDeals() }, "重新載入")));
     return h("div", { class: "empty" }, h("b", {}, "還沒有特價資料"),
       "按「立即檢查」抓取 Steam 和 Epic 目前的特價，大約要半分鐘。",
       h("div", {}, h("button", { class: "btn primary", onclick: () => startScan() }, "立即檢查")));
@@ -1450,7 +1463,7 @@ function itadRow(row) {
 
 // ------------------------------------------------------------------ Steam account
 async function refreshSteam() {
-  try { S.steam = await call("steam_status"); } catch { S.steam = null; }
+  try { S.steam = await call("steam_status"); bootRecovered("steam"); return true; } catch { S.steam = null; return false; }
 }
 
 function canClaim(d) {
@@ -1538,7 +1551,7 @@ function steamGroup(group, row, raw, saveSetting) {
 }
 
 async function refreshEpic() {
-  try { S.epic = await call("epic_status"); } catch { S.epic = null; }
+  try { S.epic = await call("epic_status"); bootRecovered("epic"); return true; } catch { S.epic = null; return false; }
 }
 
 // What the user agrees to before Epic auto-claim can switch on. Automatic mode warns about the
@@ -1873,7 +1886,9 @@ async function refreshState() {
       ban.replaceChildren(h("div", { class: "msg" }, `設定檔有錯誤，暫停檢查。\n${S.state.config_error}`),
         h("button", { class: "btn small", onclick: editRawConfig }, "編輯設定檔"));
     }
-  } catch {}
+    bootRecovered("state");
+    return true;
+  } catch { return false; }
 }
 async function reloadDeals() {
   await loadDeals();
@@ -2066,20 +2081,83 @@ function openFirstWindow(first, wn, ui = { showGuide, showWhatsNew, saveUi }) {
 }
 
 // ------------------------------------------------------------------ start
+// What the first screen needs, all at once (none waits for another). A part that fails is left
+// empty and listed in `failed` ({key, label}), so the rest of the window still shows. No error
+// toast per part while booting (S.quiet): the boot notice says it once.
+function bootParts() {
+  return [{ key: "info", label: "程式資訊", load: () => call("info") },
+    { key: "config", label: "設定", load: () => call("get_config") },
+    { key: "steam", label: "Steam 登入狀態", load: refreshSteam },
+    { key: "epic", label: "Epic 狀態", load: refreshEpic },
+    { key: "state", label: "檢查狀態", load: refreshState },
+    { key: "deals", label: "特價清單", load: loadDeals }];
+}
+async function bootLoad() {
+  const parts = bootParts();
+  S.quiet = true;
+  let done;
+  try { done = await Promise.allSettled(parts.map((p) => p.load())); } finally { S.quiet = false; }
+  const failed = parts.filter((_, i) => done[i].status === "rejected" || done[i].value === false)
+    .map(({ key, label }) => ({ key, label }));
+  const value = (i) => (done[i].status === "fulfilled" ? done[i].value : null);
+  return { info: value(0), config: value(1), failed };
+}
+
+// "讀不到" + labels, with a space where Chinese meets a Latin word (讀不到 Steam 登入狀態).
+function cantRead(labels) {
+  const what = labels.join("、");
+  return `讀不到${/^[A-Za-z0-9]/.test(what) ? " " : ""}${what}`;
+}
+// What to tell the user when bootLoad left something out: null when all is well. fatal: without
+// the program info or the settings no page can be drawn. A broken config.toml is already
+// explained by the red banner (refreshState), so its follow-on failures are not repeated.
+function bootTrouble(failed, configError) {
+  const fatal = failed.some((f) => f.key === "info" || f.key === "config");
+  if (!failed.length || (!fatal && configError)) return null;
+  const what = cantRead(failed.map((f) => f.label));
+  return { fatal, keys: failed.map((f) => f.key), text: fatal
+    ? `${what}，所以畫面沒辦法顯示。請按「重新載入」再試一次；一直這樣的話，請在右下角系統匣的 NekoRadar 貓咪圖示按右鍵，選「結束」，再重新開啟。`
+    : `${what}，這部分先空著，其他功能照常可以用。按「重新載入」可以再試一次。` };
+}
+function showBootTrouble(t) {
+  S.bootTrouble = t;
+  const reload = h("button", { class: "btn small", onclick: () => location.reload() }, "重新載入");
+  if (t.fatal) {  // no page can be drawn: the page is just this message, and nothing else works
+    $("#boot-notice").hidden = true;
+    $("#view").replaceChildren(h("div", { class: "boot-fatal", role: "alert" },
+      h("b", {}, "NekoRadar 現在沒辦法顯示"), h("p", {}, t.text), h("div", {}, reload)));
+    $("#scan-btn").disabled = true;
+    $$(".nav").forEach((n) => { n.setAttribute("aria-disabled", "true"); n.tabIndex = -1; });
+    document.body.classList.add("boot-failed");
+    return;
+  }
+  const box = $("#boot-notice");
+  box.replaceChildren(h("div", { class: "msg" }, t.text), reload);
+  box.hidden = false;
+}
+// A part that failed at start has loaded after all (the 30-second refresh, 重新載入 on the deals
+// page...): take it off the notice, and hide the notice once nothing is left.
+function bootRecovered(key) {
+  const t = S.bootTrouble;
+  if (!t || t.fatal || !t.keys.includes(key)) return;
+  const rest = bootParts().filter((p) => p.key !== key && t.keys.includes(p.key));
+  if (!rest.length) { S.bootTrouble = null; $("#boot-notice").hidden = true; return; }
+  showBootTrouble(bootTrouble(rest, null));
+}
+
 async function boot() {
   $$("[data-icon]").forEach((i) => i.append(icon(i.dataset.icon)));
   $("#scan-btn").prepend(icon("refresh"));
   $$(".nav").forEach((n) => { n.tabIndex = 0; n.setAttribute("data-click", ""); n.title = n.textContent.trim(); });
   $$(".nav").forEach((n) => n.addEventListener("click", () => setView(n.dataset.view)));
   $("#scan-btn").addEventListener("click", () => startScan());
-  S.info = await call("info");
-  const c = await call("get_config");
-  S.config = c.config; S.ui = c.ui;
+  const loaded = await bootLoad();
+  S.info = loaded.info;
+  if (loaded.config) { S.config = loaded.config.config; S.ui = loaded.config.ui; }
   applyTheme();
-  await refreshSteam();
-  await refreshEpic();
-  await refreshState();
-  await loadDeals();
+  const trouble = bootTrouble(loaded.failed, S.state?.config_error);
+  if (trouble) showBootTrouble(trouble);
+  if (trouble?.fatal) return;  // the pages need both; the notice says what to do
   updateBadge();
   setView("deals");
   setInterval(() => { if (!document.hidden) refreshState(); }, 30000);

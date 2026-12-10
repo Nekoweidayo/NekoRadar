@@ -16,7 +16,7 @@ from .history import History
 from .models import Deal
 from . import net
 from .net import Http, HttpError
-from .notifiers import PartialSend
+from .notifiers import PartialSend, maybe_sent
 from .rules import RuleError, sort_values
 from .sources import PROGRESS, Context, Source
 from .steam_account import NeedsBaseGame, SteamAccount, SteamError, SteamLoginLost
@@ -30,6 +30,8 @@ def friendly_error(e: Exception, notify: bool = False) -> str:
     (a Discord webhook...), not asking a store. Status codes go to error_detail(), shown as a tooltip."""
     if isinstance(e, HttpError):
         who = _store_of(e, "通知管道" if notify else "商店")
+        if notify and e.maybe_sent:
+            return f"{http_reason(e, who)}，可能已經送到；為了不重複通知，這次的通知不會再送"
         if e.status is None or e.status == 429 or e.status >= 500:
             return f"{http_reason(e, who)}，{'下次檢查時會再送一次' if notify else '稍後會自動再試'}"
         sp = " " if who[-1:].isascii() else ""
@@ -39,6 +41,19 @@ def friendly_error(e: Exception, notify: bool = False) -> str:
     if isinstance(e, (KeyError, TypeError, AttributeError)):
         return f"商店回傳的資料格式和預期不同（{type(e).__name__}: {e}）"
     return str(e) or type(e).__name__
+
+
+def unanswered_notice(name: str, e: Exception, rest_later: bool = False) -> str:
+    """The 紀錄 line for a notification that may have arrived (notifiers.maybe_sent): not a plain
+    failure, since sending it again could show it twice. rest_later: only one batch of several
+    was unsure; the batches after it did not go out and are sent at the next check."""
+    host = urllib.parse.urlsplit(getattr(e, "url", "") or "").hostname or ""
+    where = store_name(host) if host and store_name(host) != host else f"「{name}」的接收端"
+    reason = http_reason(e, where if where[:1] != "「" else "通知管道") if isinstance(e, HttpError) else str(e)
+    what = ("這批可能已經送到，為了不重複通知不會再送；其餘的下次檢查會補送" if rest_later
+            else "可能已經送到，為了不重複通知，這次的通知不會再送")
+    pre, post = (" " if where[:1].isascii() else ""), (" " if where[-1:].isascii() else "")
+    return f"用「{name}」通知時沒等到回應：{reason}，{what}。可以到{pre}{where}{post}確認有沒有收到"
 
 
 def error_detail(e: Exception) -> str:
@@ -67,6 +82,8 @@ def http_reason(err: Exception, store: str = "") -> str:
     s = store + (" " if store[-1:].isascii() else "")      # 「Steam 伺服器」, 「商店伺服器」
     status = getattr(err, "status", None)
     if status is None:
+        if getattr(err, "kind", "") == "bad_body":
+            return f"{s}回傳的內容不完整或看不懂"
         if getattr(err, "kind", "") == "connect_timeout":
             return f"{s}一直沒有接受連線（可能是網路或防火牆問題）"
         if getattr(err, "kind", "") == "timeout":
@@ -89,7 +106,7 @@ def http_detail(err: Exception) -> str:
         return f"HTTP {status}"
     kind = getattr(err, "kind", "")
     return ("連線逾時" if kind == "timeout" else "建立連線逾時" if kind == "connect_timeout"
-            else f"連線失敗：{err}")
+            else "回應不是 JSON" if kind == "bad_body" else f"連線失敗：{err}")
 
 
 def http_advice(err: Exception) -> str:
@@ -99,7 +116,7 @@ def http_advice(err: Exception) -> str:
     kind = getattr(err, "kind", "")
     if kind == "connect_timeout":
         return "如果一直這樣，請檢查這台電腦的網路"
-    if kind != "timeout":
+    if kind not in ("timeout", "bad_body"):
         return "如果一直連不上，請檢查這台電腦的網路"
     return "不用做任何事"
 
@@ -597,6 +614,7 @@ class App:
             if dry_run or held:
                 continue
             ok, partial, waiting = 0, 0, []
+            unsure = False  # a notifier may have delivered it (a POST timed out): never send it again
             for n in rule.notify or self.config.settings["default_notify"]:
                 notifier = self.notifiers.get(n)
                 if notifier is None:
@@ -611,18 +629,26 @@ class App:
                 except PartialSend as e:
                     partial = max(partial, e.sent)
                     why = report.fail(f"notify:{n}", e.cause, notify=True)
-                    self.store.log_event("error", "notify", f"用「{n}」通知時中斷：{why}", _detail(e.cause))
+                    if maybe_sent(e.cause):
+                        self.store.log_event("warn", "notify", unanswered_notice(n, e.cause, e.sent < len(items)),
+                                             _detail(e.cause))
+                    else:
+                        self.store.log_event("error", "notify", f"用「{n}」通知時中斷：{why}", _detail(e.cause))
                 except Exception as e:
                     why = report.fail(f"notify:{n}", e, notify=True)
                     log.warning("通知 %s 失敗：%s", n, e)
-                    self.store.log_event("error", "notify", f"用「{n}」通知失敗：{why}", _detail(e))
+                    if maybe_sent(e):
+                        unsure = True
+                        self.store.log_event("warn", "notify", unanswered_notice(n, e), _detail(e))
+                    else:
+                        self.store.log_event("error", "notify", f"用「{n}」通知失敗：{why}", _detail(e))
+            if not ok and (partial or unsure):  # don't send the part that may have arrived again
+                by_key = {d.key: d for d in new}
+                for v in (items if unsure else items[:partial]):
+                    self.store.mark_notified(rule.name, by_key[v["key"]], int(now))
             if not ok and waiting:  # decided after the batched notifiers have sent
                 deferred.append((rule, items, new, waiting))
                 continue
-            if not ok and partial:  # don't send the part that already arrived again
-                by_key = {d.key: d for d in new}
-                for v in items[:partial]:
-                    self.store.mark_notified(rule.name, by_key[v["key"]], int(now))
             if ok:
                 by_key = {d.key: d for d in new}
                 for v in items:

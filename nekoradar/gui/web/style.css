@@ -88,10 +88,16 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0;
 #top, #view > div { width: 100%; max-width: var(--content-max); margin-left: auto; margin-right: auto; }
 #top { box-sizing: border-box; }
 #view { scrollbar-gutter: stable; }
-#banner { margin: 0 32px 12px; padding: 12px 16px; border-radius: var(--r-m); font-size: 13px; white-space: pre-wrap;
+#banner, #boot-notice { margin: 0 32px 12px; padding: 12px 16px; border-radius: var(--r-m); font-size: 13px; white-space: pre-wrap;
   background: color-mix(in srgb, var(--bad) 12%, var(--panel)); border: 1px solid color-mix(in srgb, var(--bad) 35%, transparent);
   display: flex; gap: 12px; align-items: flex-start; }
-#banner .msg { flex: 1; }
+#banner .msg, #boot-notice .msg { flex: 1; }
+/* boot notice: some parts could not be read (warn); the whole page could not (.boot-fatal, bad) */
+#boot-notice { background: color-mix(in srgb, var(--warn) 12%, var(--panel)); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+.boot-fatal { margin: 48px auto; max-width: 560px; padding: 20px 24px; border-radius: var(--r-m); font-size: 14px;
+  background: color-mix(in srgb, var(--bad) 12%, var(--panel)); border: 1px solid color-mix(in srgb, var(--bad) 35%, transparent); }
+.boot-fatal p { margin: 8px 0 16px; line-height: 1.6; }
+body.boot-failed .nav { opacity: .45; pointer-events: none; }
 
 .intro { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 13px; margin: 0 0 16px; min-height: 34px; }
 .intro .grow { flex: 1; }

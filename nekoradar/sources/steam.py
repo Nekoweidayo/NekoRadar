@@ -15,7 +15,7 @@ from .. import local_steam
 from ..models import Deal
 from ..registry import source
 from ..rules import KIND_RULES_ONLY
-from . import Source
+from . import Context, Source
 
 SEARCH = "https://store.steampowered.com/search/results/"
 GET_ITEMS = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/"
@@ -52,6 +52,11 @@ class SteamSource(Source):
          "help": "包含這些遊戲、而且正在特價的組合包"},
         {"key": "interval_minutes", "label": "檢查間隔（分鐘）", "type": "number", "help": "留空＝用「設定」裡的預設值"},
     ]
+
+    def __init__(self, name: str, cfg: dict[str, Any], ctx: Context):
+        super().__init__(name, cfg, ctx)
+        self.failed_batches: list[int] = []   # with skip_failed_pages: GetItems batches given up on
+        self.batches_done = 0
 
     def app_ids(self) -> list[int]:
         raise NotImplementedError
@@ -120,8 +125,18 @@ class SteamSource(Source):
                                  "include_reviews": True, "include_assets": True,
                                  "include_all_purchase_options": True, "include_included_items": True},
             }
-            data = self.ctx.http.get_json(GET_ITEMS, {"input_json": json.dumps(payload)})
-            for item in (data.get("response") or {}).get("store_items") or []:
+            try:
+                data = self.ctx.http.get_json(GET_ITEMS, {"input_json": json.dumps(payload)})
+                store_items = (data.get("response") or {}).get("store_items") or []
+            except Exception as e:
+                if not self.cfg.get("skip_failed_pages"):
+                    raise
+                self.failed_batches.append(i // 50)
+                self.batches_done += 1
+                self.log.warning("store item batch %d (%d items) failed, skipped: %s", i // 50 + 1, len(chunk), e)
+                continue
+            self.batches_done += 1
+            for item in store_items:
                 try:
                     deal = item_to_deal(item, tags, self.name, self.cfg["review_scope"])
                 except (KeyError, TypeError, ValueError) as e:  # one odd item must not fail the whole scan
@@ -292,17 +307,46 @@ class SteamSearch(SteamSource):
         {"key": "pages", "label": "抓幾頁（每頁 50 款）", "type": "number"},
     ] + SteamSource.schema
 
+    # skip_failed_pages (not in the settings page; the price collector uses it): a page that still
+    # fails after the retries is skipped and listed in failed_pages instead of failing the whole
+    # search (GetItems batches likewise, in failed_batches; see _details). After this many failed
+    # pages in a row Steam is down: the rest count as failed too.
+    MAX_FAILED_IN_A_ROW = 5
+
     def targets(self) -> tuple[list[int], list[tuple[str, int]]]:
         ids: list[int] = []
         others: list[tuple[str, int]] = []
         size = int(self.cfg["page_size"])
         pages = int(self.cfg["pages"])
+        skip = bool(self.cfg.get("skip_failed_pages"))
+        self.failed_pages: list[int] = []   # 0-based
+        self.pages_done = 0                 # pages read or given up on
+        in_a_row = 0
         for page in range(pages):
+            if page >= pages:  # shrunk to the real count below, and the last page was skipped
+                break
             self.step(f"搜尋特價，第 {page + 1}/{pages} 頁", 0.3 * page / pages)
             params = {**self.cfg["params"], "cc": self.cfg["cc"], "l": self.cfg["language"],
                       "infinite": 1, "json": 1, "start": page * size, "count": size}
-            data = self.ctx.http.get_json(SEARCH, params)
-            rows = parse_search_html(data.get("results_html", ""))
+            try:
+                data = self.ctx.http.get_json(SEARCH, params)
+                rows = parse_search_html(data.get("results_html", ""))
+            except Exception as e:
+                if not skip:
+                    raise
+                self.failed_pages.append(page)
+                self.pages_done += 1
+                in_a_row += 1
+                self.log.warning("search page %d/%d failed, skipped: %s", page + 1, pages, e)
+                if in_a_row >= self.MAX_FAILED_IN_A_ROW:
+                    self.failed_pages += range(page + 1, pages)
+                    self.pages_done = pages
+                    self.log.error("%d search pages in a row failed; not trying the other %d",
+                                   in_a_row, pages - page - 1)
+                    break
+                continue
+            in_a_row = 0
+            self.pages_done += 1
             ids += [r["appid"] for r in rows]
             others += parse_search_others(data.get("results_html", ""))
             if (page + 1) * size >= int(data.get("total_count") or 0) or not rows:

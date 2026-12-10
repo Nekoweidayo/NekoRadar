@@ -73,9 +73,7 @@ class DiscordWebhook(Notifier):
             try:
                 self.http.post_json(target, body)
             except Exception as e:
-                if i == 0:
-                    raise
-                raise PartialSend(i, e) from e  # the first i already arrived
+                raise PartialSend.after(i, len(chunk), e) from e  # the first i already arrived
 
     def embed(self, rule: str, v: dict[str, Any], template: str = "") -> dict[str, Any]:
         title_fmt = self.cfg["embed_title"] if self.cfg["embed_title"] != OLD_TITLE else "{title}"

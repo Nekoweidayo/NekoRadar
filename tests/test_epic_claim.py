@@ -1221,6 +1221,59 @@ class CheckoutNavigatingTest(unittest.TestCase):
         with patch:
             self.assertEqual(real.open_checkout(NS, OFFER).kind, drv.LOGIN)
 
+    def test_still_navigating_at_the_deadline_is_unknown(self):
+        patch, real = self.driver([NAV_ERROR])
+        with patch:
+            st = real.open_checkout(NS, OFFER)
+        self.assertEqual(st.kind, drv.UNKNOWN)
+        self.assertGreater(self.clock.now, 20.0)   # it waited for FIND_TIMEOUT, not a busy loop
+
+    def test_closing_the_window_on_the_sign_in_page_fails_not_signed_out(self):
+        patch, real = self.driver(["login"])
+        real._page.wait_for_timeout.side_effect = RuntimeError("Target page, context or browser has been closed")
+        real._page.is_closed.return_value = True
+        with patch, self.assertRaises(drv.DriverError), self.assertLogs("nekoradar.epic", logging.WARNING):
+            real.open_checkout(NS, OFFER)
+        # And what the claimer makes of that failure leaves the sign-in status alone.
+        h = Harness(self, driver=FakeDriver(open_error=drv.DriverError("打開 Epic 結帳頁失敗")))
+        h.claimer._remember_login(True, NOW)
+        with self.assertLogs("nekoradar.epic", logging.INFO):
+            h.claimer.run([giveaway()], NOW)
+        self.assertIs(h.claimer.status()["logged_in"], True)
+
+
+class PauseTest(unittest.TestCase):
+    def pause(self, error, closed):
+        from unittest import mock
+        clock, page = FakeTime(), mock.Mock()
+        page.wait_for_timeout.side_effect = error
+        if isinstance(closed, Exception):
+            page.is_closed.side_effect = closed
+        else:
+            page.is_closed.return_value = closed
+        with mock.patch.object(pwd, "time", clock):
+            pwd._pause(page, 500)
+        return clock.slept
+
+    def test_navigating_or_still_open_sleeps(self):
+        self.assertEqual(self.pause(NAV_ERROR, closed=True), [0.5])
+        self.assertEqual(self.pause(RuntimeError("Timeout"), closed=False), [0.5])
+
+    def test_a_closed_page_raises(self):
+        closed = RuntimeError("Target page, context or browser has been closed")
+        with self.assertRaises(RuntimeError):
+            self.pause(closed, closed=True)
+        with self.assertRaises(RuntimeError):
+            self.pause(closed, closed=RuntimeError("gone"))   # can't even ask: treat as closed
+
+    def test_only_the_first_line_says_navigating(self):
+        timeout = RuntimeError("Timeout 5000ms exceeded.\nCall log:\n  - waiting for scheduled navigations to finish")
+        self.assertFalse(pwd._navigating(timeout))
+        # A call log line about an earlier hop doesn't make this error a navigation either.
+        self.assertFalse(pwd._navigating(RuntimeError("Timeout 5000ms exceeded.\nCall log:\n  - retrying: frame was detached")))
+        self.assertTrue(pwd._navigating(NAV_ERROR))
+        self.assertTrue(pwd._navigating(RuntimeError("Frame was detached\nCall log:\n  - ...")))
+
 
 class DriverWindowTest(unittest.TestCase):
     def make(self, headless):
@@ -1278,7 +1331,8 @@ class ClaimerLoginTest(unittest.TestCase):
         self.assertIs(got["on_check"], tell)
 
     def test_waiting_too_long_says_what_to_do(self):
-        self.assertEqual(pwd.LOGIN_WAIT_TEXT, "登入視窗開太久，已停止等待；要登入請再按一次「登入 Epic」")
+        # The window is still open: close it first, or the next press only hands off to it.
+        self.assertEqual(pwd.LOGIN_WAIT_TEXT, "登入視窗開太久，已停止等待。登入完成後關掉那個 Edge 視窗，再按一次「登入 Epic」")
 
 
 class LoginStatusTest(unittest.TestCase):
@@ -1378,6 +1432,70 @@ class CheckingToastTest(unittest.TestCase):
         self.assertIn("disabled: !!(st.login_running || st.login_checking)", jsrun.function("epicGroup"))
 
 
+class BetaTest(unittest.TestCase):
+    """Epic auto-claim is marked Beta: a tag by the settings group's title, a sentence in the
+    group, and one in the consent dialog. Drawn by app.js itself in Node, on a fake DOM."""
+    FAKE_DOM = """
+class Node { constructor(tag) { this.tag = tag; this.kids = []; this.attrs = {}; this.style = {}; }
+  append(...k) { this.kids.push(...k); } setAttribute(k, v) { this.attrs[k] = v; }
+  addEventListener() {} }
+class Text extends Node { constructor(t) { super("#text"); this.text = t; } }
+const document = { createElement: (t) => new Node(t), createTextNode: (t) => new Text(t) };
+const dump = (n) => n.tag === "#text" ? n.text : { tag: n.tag, cls: n.className || "", kids: n.kids.map(dump) };
+function switchEl() { return new Node("label"); }
+function fmtTime() { return "12/10 10:00"; }
+const row = (...kids) => h("div", { class: "row" }, ...kids);
+"""
+
+    def draw(self, automatic):
+        import jsrun
+        group = jsrun.source().split("\n")
+        group = next(line for line in group if "const group = (title, ...rows) =>" in line).strip()
+        consts = [jsrun.const(n) for n in ("EPIC_BETA", "EPIC_BETA_SEMI", "EPIC_BETA_CONSENT",
+                                           "EPIC_CHECKING", "EPIC_UNKNOWN_HINT")]
+        run = f"""function run(st) {{ {group} S.epic = st; return dump(epicGroup(group, row, {{settings: {{}}}}, null)); }}
+let modal = null; function openModal(title, body) {{ modal = body; return () => {{}}; }}
+function consent(st) {{ epicConsentBox(st); return dump(modal); }}"""
+        st = {"automatic": automatic, "consented": False, "consent_text": "說明", "profile": False}
+        pieces = [self.FAKE_DOM, "const S = {};", *consts, jsrun.function("h"), jsrun.function("epicGroup"),
+                  jsrun.function("epicConsentBox"), run, "const setTimeout = () => 0;"]
+        return (jsrun.call(pieces, "run", [[st]])[0], jsrun.call(pieces, "consent", [[st]])[0])
+
+    @staticmethod
+    def text(tree):
+        return tree if isinstance(tree, str) else "".join(BetaTest.text(k) for k in tree["kids"])
+
+    @staticmethod
+    def find(tree, tag):
+        if isinstance(tree, str):
+            return []
+        return ([tree] if tree["tag"] == tag else []) + [f for k in tree["kids"] for f in BetaTest.find(k, tag)]
+
+    @unittest.skipUnless(__import__("jsrun").NODE, "Node.js is not installed")
+    def test_beta_tag_and_sentence_are_on_the_screen(self):
+        for automatic in (True, False):
+            tree, dialog = self.draw(automatic)
+            [title] = self.find(tree, "h3")
+            self.assertEqual(self.text(title), "Epic 自動領取Beta")
+            [tag] = [k for k in title["kids"][0]["kids"] if not isinstance(k, str)]
+            self.assertEqual((tag["cls"], self.text(tag)), ("mode-tag", "Beta"))   # the existing tag style
+            body = self.text(tree)
+            self.assertIn("試驗性功能：Epic 改版時可能會失效", body)
+            # Only automatic mode can fail over to opening the checkout page.
+            self.assertEqual("失效時會改成打開結帳頁讓你自己按" in body, automatic)
+            self.assertIn("這是試驗性（Beta）功能，Epic 改版時可能會失效。", self.text(dialog))
+
+    def test_the_consent_itself_is_unchanged(self):
+        # The Beta sentence explains, it doesn't widen what is agreed to: no new consent version.
+        self.assertEqual(epic_claim.CONSENT_VERSION, 1)
+        self.assertNotIn("試驗性", "".join(epic_claim.CONSENT_TEXT.values()))
+
+    def test_readme_says_beta(self):
+        readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+        self.assertIn("**自動領 Epic 免費遊戲（Beta）**", readme)
+        self.assertIn("Epic 自動領取（Beta）是試驗性功能", readme)
+
+
 class ApiTest(unittest.TestCase):
     def api(self, installed=True, consent=False):
         from unittest import mock
@@ -1427,6 +1545,14 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(pushed, ["epic_login_checking", "epic_login"])
         self.assertIs(seen["checking"], True)
         self.assertFalse(api.epic_status()["login_checking"])
+
+    def test_no_logout_while_signing_in_or_checking(self):
+        from unittest import mock
+        api, app = self.api()
+        for flag in ("_epic_login_running", "_epic_login_checking"):
+            with mock.patch.object(type(api), flag, True), mock.patch.object(profile, "delete") as delete:
+                self.assertIn("等它結束", api.epic_logout()["error"])
+            delete.assert_not_called()
 
     def test_logout_refusal_is_plain_words(self):
         from unittest import mock

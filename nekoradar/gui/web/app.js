@@ -1555,6 +1555,7 @@ function epicConsentBox(st) {
     const tick = h("input", { type: "checkbox", onchange: (e) => { ok.disabled = !e.target.checked; } });
     const close = openModal(auto ? "開啟 Epic 自動領取前請先看完" : "開啟 Epic 領取提醒", h("div", { class: "consent" },
       h("p", {}, st.consent_text || ""),
+      h("p", { class: "beta-line" }, EPIC_BETA_CONSENT),
       auto ? h("ul", {},
         h("li", {}, "只會領總價 0 元的限時免費遊戲。下單前確認 Epic 的折扣是 100%、結帳網址的商品就是偵測到的那款、結帳頁總價是 0，任何一項不符就停止。"),
         h("li", {}, "只按「下訂單」，不會碰付款方式或其他按鈕。"),
@@ -1569,6 +1570,10 @@ function epicConsentBox(st) {
   });
 }
 
+// Beta: the sentences shown with the "Beta" tag. Only explains; what is agreed to stays the same.
+const EPIC_BETA = "試驗性功能：Epic 改版時可能會失效，失效時會改成打開結帳頁讓你自己按";
+const EPIC_BETA_SEMI = "試驗性功能：Epic 改版時可能會失效";
+const EPIC_BETA_CONSENT = "這是試驗性（Beta）功能，Epic 改版時可能會失效。";
 const EPIC_CHECKING = "正在確認是否已登入：工作列上縮小的 Edge 是 NekoRadar 開的，請不要關掉，幾秒後會自己關閉";
 const EPIC_UNKNOWN_HINT = "按「登入 Epic」打開視窗看看，已登入的話直接關掉就好";
 
@@ -1613,11 +1618,13 @@ function epicGroup(group, row, raw, saveSetting) {
   const reconsent = st.needs_reconsent ? h("small", { class: "reconsent-line" },
     "已換成可以全自動領取的版本，要重新同意一次才會繼續：打開右邊的開關，看完說明並同意。") : null;
   const reconsentTag = st.needs_reconsent ? h("span", { class: "mode-tag" }, "待重新同意") : null;
-  return group("Epic 自動領取",
+  const beta = h("small", { class: "beta-line" }, `${st.automatic ? EPIC_BETA : EPIC_BETA_SEMI}。`);
+  return group(h("span", {}, "Epic 自動領取", h("span", { class: "mode-tag" }, "Beta")),
     row(h("span", {}, "自動領取 Epic 限時免費遊戲", st.automatic ? null : semiTag, reconsentTag),
       h("span", {}, st.automatic
         ? "非官方功能，預設關閉。只領總價 0 元的限免，遇到驗證或異常就改成通知你、打開結帳頁。"
-        : "這個版本沒有自動領取元件，開啟後只會通知你並打開結帳頁，讓你自己按「下訂單」。", withdraw ? h("br") : null, withdraw,
+        : "這個版本沒有自動領取元件，開啟後只會通知你並打開結帳頁，讓你自己按「下訂單」。",
+        beta, withdraw,   // both <small> lines are blocks here (.setting .txt small): no <br> between
         reconsent ? h("br") : null, reconsent),
       sw),
     st.automatic

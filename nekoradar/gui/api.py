@@ -308,6 +308,8 @@ class Api:
     @safe
     def epic_logout(self) -> dict[str, Any]:
         app = self._c.require_app()
+        if self._epic_login_running or self._epic_login_checking:
+            raise ValueError("Epic 登入視窗還開著或正在確認登入，等它結束再登出")
         if not app.epic.logout():
             raise ValueError("Epic 登入資料沒有完全刪除，請關掉所有 Edge 視窗後再試一次")
         return app.epic.status()

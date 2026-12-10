@@ -49,7 +49,9 @@ LOAD_TIMEOUT = 45_000      # ms
 # /id/ for a moment to renew the session and come back by itself.
 LOGIN_SETTLE = 6.0
 # Playwright's words for "the page went away under this call" (it is navigating): wait and look again.
-NAVIGATING = re.compile(r"execution context was destroyed|navigat|frame was detached", re.I)
+# Only the message's first line counts: the call log under it can say "waiting for scheduled
+# navigations to finish" about any call that timed out.
+NAVIGATING = re.compile(r"most likely because of a navigation|frame was detached|execution context was destroyed", re.I)
 FIND_TIMEOUT = 20_000      # ms, for the order summary to appear
 RESULT_TIMEOUT = 40        # s, after pressing Place order
 
@@ -218,11 +220,12 @@ class PlaywrightDriver(d.Driver):
                         break
                     text = self._body_text()
                 except Exception as e:
-                    if not NAVIGATING.search(str(e)):
+                    if not _navigating(e):
                         raise
-                    # Coming back from /id/ (or another hop): still navigating, look again.
+                    # Coming back from /id/ (or another hop): still navigating, look again. Only the
+                    # look at the checkout page gets here (the /id/ check reads the URL, which can't
+                    # fail), so the sign-in timer is already off.
                     log.debug("Epic 結帳頁：頁面正在跳轉（%s）", _plain(e))
-                    on_login = None
                     text = ""
                 if OWNED_TEXT.search(text) and not NEEDS_BASE_TEXT.search(text):
                     return d.PageState(d.OWNED, offer=offer_of(self._page.url))
@@ -287,7 +290,7 @@ EDGE_PATHS = (r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
               r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe")
 HANDED_OFF = 3.0   # s: Edge returning this fast (exit code 0) passed the address to a window already open
 LOGIN_WAIT = 15 * 60   # s: stop waiting for the sign-in window after this (the BUSY lock is released)
-LOGIN_WAIT_TEXT = "登入視窗開太久，已停止等待；要登入請再按一次「登入 Epic」"
+LOGIN_WAIT_TEXT = "登入視窗開太久，已停止等待。登入完成後關掉那個 Edge 視窗，再按一次「登入 Epic」"
 CHECK_TIMEOUT = 25.0   # s, for the account page to settle
 SETTLE = 6.0           # s on the account page (not a verification page) before it counts as signed in
 CHALLENGE_TITLE = re.compile(r"just a moment|attention required|請稍候|请稍候|稍候|checking your browser", re.I)
@@ -362,11 +365,25 @@ def login_window(folder: Path | None = None, popen=None, check=None, clock=time.
     return check(folder)
 
 
+def _navigating(e: Exception) -> bool:
+    return bool(NAVIGATING.search(str(e).partition("\n")[0]))
+
+
+def _closed(page) -> bool:
+    try:
+        return bool(page.is_closed())
+    except Exception:
+        return True
+
+
 def _pause(page, ms: int) -> None:
-    """Wait on the page; a page in the middle of navigating can refuse, then just sleep."""
+    """Wait on the page; a page in the middle of navigating can refuse, then just sleep. A page
+    the user closed raises on: waiting it out would read the last page seen as the answer."""
     try:
         page.wait_for_timeout(ms)
-    except Exception:
+    except Exception as e:
+        if not _navigating(e) and _closed(page):
+            raise
         time.sleep(ms / 1000)
 
 

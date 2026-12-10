@@ -64,6 +64,11 @@ def ensure_config() -> Path:
     return path
 
 
+# Waits between tries when the file is busy (os.replace on Windows fails while another program has
+# it open): growing, about 2 seconds in all.
+REPLACE_WAITS = (0.05, 0.1, 0.2, 0.4, 0.6, 0.65)
+
+
 def write_atomic(path: Path, data: str | bytes) -> None:
     """Replace path with data so that a power cut leaves either the old file or the new one,
     never half of each: write a temp file next to it, flush it to disk, then rename it over.
@@ -79,14 +84,14 @@ def write_atomic(path: Path, data: str | bytes) -> None:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        for attempt in range(5):
+        for wait in (*REPLACE_WAITS, None):
             try:
                 os.replace(tmp, path)
                 return
             except PermissionError:  # e.g. an antivirus scanner has the file open for a moment
-                if attempt == 4:
+                if wait is None:
                     raise
-                time.sleep(0.1)
+                time.sleep(wait)
     except BaseException:
         try:
             os.unlink(tmp)

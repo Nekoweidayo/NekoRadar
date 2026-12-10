@@ -68,6 +68,19 @@ class WriteAtomicTest(unittest.TestCase):
             paths.write_atomic(self.path, "x")
         self.assertEqual((len(calls), self.path.read_text(encoding="utf-8")), (2, "x"))
 
+    def test_a_file_that_stays_busy_waits_longer_each_time_about_2_seconds(self):
+        self.path.write_text("old", encoding="utf-8")
+        with mock.patch("os.replace", side_effect=PermissionError(13, "in use")) as replace, \
+                mock.patch("time.sleep") as sleep:
+            with self.assertRaises(PermissionError):
+                paths.write_atomic(self.path, "new")
+        waits = [c.args[0] for c in sleep.call_args_list]
+        self.assertEqual(waits, sorted(waits))
+        self.assertAlmostEqual(sum(waits), 2.0, delta=0.2)
+        self.assertEqual(replace.call_count, len(waits) + 1)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "old")
+        self.assertEqual(self.leftovers(), [])
+
 
 class ControllerFilesTest(unittest.TestCase):
     def setUp(self):

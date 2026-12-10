@@ -351,6 +351,14 @@ def login_window(folder: Path | None = None, popen=None, check=None, clock=time.
     return check(folder)
 
 
+def _pause(page, ms: int) -> None:
+    """Wait on the page; a page in the middle of navigating can refuse, then just sleep."""
+    try:
+        page.wait_for_timeout(ms)
+    except Exception:
+        time.sleep(ms / 1000)
+
+
 def judge_login(path: str, title: str, challenge: bool, on_account_for: float, on_login_for: float = 0.0) -> bool | None:
     """One look at the account page: False = the sign-in page stayed up (LOGIN_SETTLE), True =
     the account page itself stayed up (SETTLE), None = can't tell yet (a verification page, an
@@ -386,11 +394,19 @@ def check_login(folder: Path | None = None, headless: bool = False, route=None) 
                 start = time.monotonic()
                 calm_since = login_since = None
                 while time.monotonic() - start < CHECK_TIMEOUT:
-                    parts = urllib.parse.urlsplit(page.url)
-                    if not trail or trail[-1] != parts.path:
-                        trail.append(parts.path)
-                    challenge = any(h in (f.url or "") for f in page.frames for h in CHALLENGE_HOSTS)
-                    title = page.title()
+                    try:
+                        parts = urllib.parse.urlsplit(page.url)
+                        if not trail or trail[-1] != parts.path:
+                            trail.append(parts.path)
+                        challenge = any(h in (f.url or "") for f in page.frames for h in CHALLENGE_HOSTS)
+                        title = page.title()
+                    except Exception as e:
+                        # The page is navigating (e.g. Cloudflare just let it through): "Execution
+                        # context was destroyed". Start the settling over and look again.
+                        log.debug("Epic 登入檢查：頁面正在跳轉（%s）", _plain(e))
+                        calm_since = login_since = None
+                        _pause(page, 1000)
+                        continue
                     now = time.monotonic()
                     calm = parts.path.startswith("/account/") and not challenge and not CHALLENGE_TITLE.search(title)
                     calm_since = (calm_since or now) if calm else None
@@ -399,7 +415,7 @@ def check_login(folder: Path | None = None, headless: bool = False, route=None) 
                                          now - login_since if login_since else 0.0)
                     if result is not None:
                         break
-                    page.wait_for_timeout(1000)
+                    _pause(page, 1000)
             finally:
                 ctx.close()
     except Exception as e:

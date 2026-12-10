@@ -1043,6 +1043,53 @@ class MinimizedWindowTest(unittest.TestCase):
         self.assertNotIn("args", pw.chromium.launch_persistent_context.call_args.kwargs)
 
 
+class CheckLoginNavigatingTest(unittest.TestCase):
+    """A page that is navigating (Cloudflare just let it through) makes title()/frames raise:
+    the check starts settling over and keeps looking, instead of giving up with None."""
+
+    def run_check(self, fails, timeout=5.0):
+        import contextlib
+        import sys
+        from unittest import mock
+        count = {"title": 0}
+
+        class Page:
+            url = "https://www.epicgames.com/account/personal"
+            frames = []
+
+            def goto(self, *a, **k):
+                pass
+
+            def title(self):
+                count["title"] += 1
+                if count["title"] <= fails:
+                    raise RuntimeError("Execution context was destroyed, most likely because of a navigation")
+                return "個人資料 | Epic Games"
+
+            def wait_for_timeout(self, ms):
+                time.sleep(0.02)
+
+        ctx = mock.Mock(pages=[Page()])
+        fake_api = mock.Mock(sync_playwright=lambda: contextlib.nullcontext(mock.Mock()))
+        saved = (pwd.SETTLE, pwd.CHECK_TIMEOUT)
+        pwd.SETTLE, pwd.CHECK_TIMEOUT = 0.05, timeout
+        self.addCleanup(lambda: (setattr(pwd, "SETTLE", saved[0]), setattr(pwd, "CHECK_TIMEOUT", saved[1])))
+        with mock.patch.dict(sys.modules, {"playwright.sync_api": fake_api}), \
+                mock.patch.object(pwd, "_launch", return_value=ctx), \
+                mock.patch.object(pwd, "_first_page", side_effect=lambda c, minimized: c.pages[0]), \
+                mock.patch.object(profile, "ensure", side_effect=lambda f=None: f):
+            return pwd.check_login(Path("x"), headless=True), count["title"]
+
+    def test_navigation_errors_are_waited_out(self):
+        result, looks = self.run_check(fails=3)
+        self.assertIs(result, True)
+        self.assertGreater(looks, 3)
+
+    def test_still_navigating_at_the_deadline_is_unknown(self):
+        result, _ = self.run_check(fails=10 ** 6, timeout=0.3)
+        self.assertIsNone(result)
+
+
 class LoginStatusTest(unittest.TestCase):
     def test_checks_from_before_the_fix_are_not_trusted(self):
         h = Harness(self)

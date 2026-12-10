@@ -730,7 +730,7 @@ function tagPicker(values, onChange) {
       onclick: () => { picked = picked.filter((x) => x !== t); draw(); onChange(); } }, t)), input);
     const q = input.value.trim().toLowerCase();
     const list = popular.filter((t) => !picked.includes(t) && (!q || t.toLowerCase().includes(q))).slice(0, 16);
-    suggest.replaceChildren(list.length ? h("span", { class: "help" }, q ? "符合：" : "常見：") : null,
+    suggest.replaceChildren(...(list.length ? [h("span", { class: "help" }, q ? "符合：" : "常見：")] : []),
       ...list.map((t) => h("button", { type: "button", class: "chip", onclick: () => { input.value = ""; add(t); } }, t)));
   }
   input.addEventListener("input", draw);
@@ -790,7 +790,7 @@ function simpleEditor(values, onChange) {
     list.replaceChildren(...(on.length ? on
       : [h("div", { class: "sc-empty" }, "還沒有條件，從下面加一個吧。")]));
     const off = rows.filter((r) => !r.on());
-    addBar.replaceChildren(off.length ? h("span", { class: "help" }, "加條件") : null,
+    addBar.replaceChildren(...(off.length ? [h("span", { class: "help" }, "加條件")] : []),
       ...off.map((r) => h("button", { type: "button", class: "chip add", onclick: () => r.add() }, "＋ ", r.s.text.replace(/（.*）/, ""))));
   }
   sync();
@@ -1599,7 +1599,7 @@ function epicGroup(group, row, raw, saveSetting) {
     if (!(await confirmBox("登出並刪除 Epic 登入？", "會刪除自動領取用的專用 Edge 資料夾（包含 Epic 的登入資料）。之後要自動領取得重新登入。", "登出並刪除", true))) return;
     try { await call("epic_logout"); await after("已登出 Epic，並刪除登入資料"); } catch {}
   } }, "登出並刪除 Epic 登入");
-  const tagRow = on ? epicTagRow(saveSetting) : null;
+  const tagRow = on ? epicTagRow(saveSetting, st.automatic) : null;
   const state = st.login_running ? "登入視窗開著：登入完成後關掉那個視窗。視窗開著時自動領取暫停。"
     : st.logged_in === true ? `已登入${st.login_checked ? `（${fmtTime(st.login_checked)} 確認）` : ""}`
     : st.profile ? "登入狀態不明：可以按「登入 Epic」確認一次" : "還沒登入";
@@ -1617,16 +1617,20 @@ function epicGroup(group, row, raw, saveSetting) {
       : (st.profile ? row("Epic 帳號", "以前留下的 Epic 登入資料還在這台電腦上。", logoutBtn) : null));
 }
 
-// 「只自動領這些類型」: text on top, the chips below across the whole row. Only built while
-// Epic auto-claim is on. Groups: 分類, 類型, and the rest folded under 更多標籤.
-function epicTagRow(saveSetting) {
+// 「只自動領這些類型」(半自動時是「只對這些類型打開結帳頁」): text on top, the chips below
+// across the whole row. Only built while Epic auto-claim is on. Groups: 分類, 類型, and the
+// rest folded under 更多標籤.
+function epicTagRow(saveSetting, automatic) {
   const note = (t) => h("span", { class: "muted small-note" }, t);
   const box = h("div", { class: "tag-picker" }, note("讀取中…"));
   call("epic_tag_options").then((r) => {
     const set = new Set(r.selected || []);
     const save = debounce(async () => {
       const list = r.options.map((o) => o.key).filter((k) => set.has(k));
-      try { await saveSetting("auto_claim_epic_tags", list, list.length ? `已儲存：只自動領 ${list.length} 種類型` : "已儲存：所有類型都會自動領"); }
+      const msg = automatic
+        ? (list.length ? `已儲存：只自動領 ${list.length} 種類型` : "已儲存：所有類型都會自動領")
+        : (list.length ? `已儲存：只對 ${list.length} 種類型打開結帳頁` : "已儲存：每款都會打開結帳頁");
+      try { await saveSetting("auto_claim_epic_tags", list, msg); }
       catch { rerender(); }
     }, 600);
     const chip = (o) => {
@@ -1642,13 +1646,17 @@ function epicTagRow(saveSetting) {
       h("div", { class: "chips" }, list.map(chip))) : null;
     const of = (g) => r.options.filter((o) => o.group === g);
     const more = of("more");
-    box.replaceChildren(part("分類", of("category")), part("類型", of("genre")),
+    // replaceChildren would turn a null into the text "null", so drop the empty parts first.
+    box.replaceChildren(...[part("分類", of("category")), part("類型", of("genre")),
       more.length ? h("details", { class: "tag-more" }, h("summary", {}, `更多標籤（${more.length}）`),
-        h("div", { class: "chips" }, more.map(chip))) : null);
+        h("div", { class: "chips" }, more.map(chip))) : null].filter(Boolean));
   }).catch(() => box.replaceChildren(note("讀不到類型清單")));
   return h("div", { class: "setting stack" },
-    h("div", { class: "txt" }, h("b", {}, "只自動領這些類型"),
-      h("small", {}, "不選就全部都領。選了之後，只領符合任一個類型的；其他照常通知，但不會自動領。括號裡是目前限免有幾款。選了「遊戲」幾乎等於全部都領。")),
+    h("div", { class: "txt" }, h("b", {}, automatic ? "只自動領這些類型" : "只對這些類型打開結帳頁"),
+      h("small", {}, automatic
+        ? "不選就全部都領。選了之後，只領符合任一個類型的；其他照常通知，但不會自動領。括號裡是目前限免有幾款。"
+        : "不選就每款都打開。選了之後，只有符合任一個類型的才會打開結帳頁；其他照常通知。括號裡是目前限免有幾款。"),
+      h("small", { class: "tag-tip" }, automatic ? "選了「遊戲」幾乎等於全部都領。" : "選了「遊戲」幾乎等於每款都打開。")),
     box);
 }
 

@@ -178,6 +178,10 @@ class EpicClaimer:
         return gone
 
     # ------------------------------------------------------------ claiming
+    def wants(self, deal: Deal) -> bool:
+        """A live Epic giveaway of a kind the user picked (any kind when none picked)."""
+        return claimable(deal) and claim_filter.allows(deal, claim_filter.normalize(self.settings.get(TAGS_SETTING)))
+
     def run(self, deals: Iterable[Deal], now: float | None = None, interactive: bool = True) -> list[ClaimResult]:
         """Claim the live Epic giveaways among deals; returns what happened, for the caller to announce.
 

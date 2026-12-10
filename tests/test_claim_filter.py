@@ -108,6 +108,13 @@ class OptionsTest(unittest.TestCase):
         opts = claim_filter.options("epic", self.deals)
         self.assertGreater({o["key"]: o["count"] for o in opts}["epic-cat:bundles"], 0)
 
+    def test_default_counts_skip_other_stores(self):
+        # The default countable takes every deal, so only the store check keeps the Steam one out.
+        steam = Deal(store="steam", id="9", title="s", extra={"epic_tag_ids": ["1216"]})
+        alone = {o["key"]: o["count"] for o in claim_filter.options("epic", self.deals)}
+        mixed = {o["key"]: o["count"] for o in claim_filter.options("epic", self.deals + [steam])}
+        self.assertEqual(mixed["epic-tag:1216"], alone["epic-tag:1216"])
+
 
 class FeedTest(unittest.TestCase):
     def test_feed_keeps_tag_ids_and_categories(self):

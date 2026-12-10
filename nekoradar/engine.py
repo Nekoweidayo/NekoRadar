@@ -391,7 +391,7 @@ class App:
             return set()
         deals = [d for d in self.store.active_deals(self.sources, store="epic") if not self.ignored(d)]
         say = progress or (lambda stage, info: None)
-        busy = self.interactive and self.epic.automatic() and any(epic_claim.claimable(d) for d in deals)
+        busy = self.interactive and self.epic.automatic() and any(self.epic.wants(d) for d in deals)
         if busy:
             say("finish", {"text": "正在自動領取 Epic 限免…"})
         results = self.epic.run(deals, now, interactive=self.interactive)

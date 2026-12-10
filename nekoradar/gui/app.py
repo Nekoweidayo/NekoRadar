@@ -34,7 +34,7 @@ class Controller:
         self.config_path = paths.ensure_config()
         self.home = self.config_path.parent
         self.ui_path = self.home / "ui.json"
-        self.ui = {**UI_DEFAULTS, **self._read_json(self.ui_path)}
+        self.ui = {**UI_DEFAULTS, **self._read_ui(self.ui_path)}
         self.start_hidden = start_hidden or self.ui.get("start_minimized", False)
         self.raw: dict[str, Any] = {}
         self.app: App | None = None
@@ -56,11 +56,24 @@ class Controller:
 
     # ------------------------------------------------------------ config
     @staticmethod
-    def _read_json(p: Path) -> dict[str, Any]:
+    def _read_ui(p: Path) -> dict[str, Any]:
+        """The saved window preferences; {} (the defaults) when there are none. A damaged file is
+        kept as ui.json.bad for a look later, and the app starts with the defaults."""
         try:
-            return json.loads(p.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
+            ui = json.loads(p.read_text(encoding="utf-8-sig"))
+        except OSError:
             return {}
+        except ValueError as e:
+            ui = e
+        if isinstance(ui, dict):
+            return ui
+        log.warning("%s is damaged (%s); kept as %s.bad, using the default preferences", p.name,
+                    ui if isinstance(ui, Exception) else type(ui).__name__, p.name)
+        try:
+            os.replace(p, p.with_name(p.name + ".bad"))
+        except OSError:
+            log.exception("keeping the damaged %s", p.name)
+        return {}
 
     def reload(self) -> None:
         try:
@@ -109,7 +122,7 @@ class Controller:
     def save_text(self, text: str) -> dict[str, Any]:
         validate_text(text)
         backup(self.config_path)
-        self.config_path.write_text(text, encoding="utf-8")
+        paths.write_atomic(self.config_path, text)
         self.reload()
         return {"ok": True, "config": self.raw}
 
@@ -118,7 +131,7 @@ class Controller:
 
     def save_ui(self, ui: dict[str, Any]) -> None:
         self.ui = {**UI_DEFAULTS, **self.ui, **ui}
-        self.ui_path.write_text(json.dumps(self.ui, ensure_ascii=False, indent=1), encoding="utf-8")
+        paths.write_atomic(self.ui_path, json.dumps(self.ui, ensure_ascii=False, indent=1))
         self.apply_titlebar()
 
     # ------------------------------------------------------------ scanning

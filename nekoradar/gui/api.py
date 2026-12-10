@@ -8,7 +8,6 @@ from __future__ import annotations
 import copy
 import functools
 import logging
-import shutil
 import tempfile
 import threading
 import time
@@ -18,7 +17,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-from .. import AUTHOR, HOMEPAGE, __version__, autostart, local_steam, qr, registry, selfupdate, tomlw
+from .. import AUTHOR, HOMEPAGE, __version__, autostart, local_steam, paths, qr, registry, selfupdate, tomlw
 from ..config import DEFAULT_SETTINGS, ConfigError, builtin_about, builtin_sources, load
 from ..engine import App
 from ..models import Deal
@@ -573,7 +572,7 @@ def validate_text(text: str) -> None:
 
 def backup(path: Path) -> None:
     if path.exists():
-        shutil.copyfile(path, path.with_suffix(".toml.bak"))
+        paths.write_atomic(path.with_suffix(".toml.bak"), path.read_bytes())
 
 
 def dump(raw: dict[str, Any]) -> str:

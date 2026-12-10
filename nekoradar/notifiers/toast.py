@@ -109,8 +109,9 @@ class WindowsToast(Notifier):
 
     @staticmethod
     def _short(v):
-        """A long link ({url_text}) reads badly in a notification; clicking it opens {url} anyway."""
-        return {**v, "url_text": "點這則通知打開結帳頁"} if v.get("url_text") else v
+        """A long link ({url_text}) reads badly in a notification, and clicking it opens {url}
+        anyway: show the caller's {url_hint} in its place (the caller words it)."""
+        return {**v, "url_text": v["url_hint"]} if v.get("url_text") and v.get("url_hint") else v
 
     def build_batch(self, groups):
         """Everything from one check as a single toast."""

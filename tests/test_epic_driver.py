@@ -3,6 +3,7 @@
 Every request the browser makes is answered by context.route() from the pages below,
 so nothing reaches the network or Epic. Skipped when Playwright isn't installed
 (requirements-epic.txt) or Microsoft Edge can't start."""
+import logging
 import os
 import tempfile
 import unittest
@@ -22,6 +23,7 @@ except ImportError:
 NS, OFFER = "a" * 32, "b" * 32
 OTHER = "c" * 32
 DONE_JS = "document.body.innerHTML='<h1>Thanks for your order!</h1>'"
+LOGIN_JS = "location.href='https://www.epicgames.com/id/login?redirectUrl=x'"
 CAPTCHA_JS = ("var f=document.createElement('iframe');f.id='talon_frame_checkout';f.src='about:blank';"
               "f.style.width='300px';f.style.height='300px';document.body.appendChild(f)")
 
@@ -52,6 +54,7 @@ PAGES = {
     "no_button": "<p>Something new</p>" + total("NT$0"),
     "no_total": button(DONE_JS),
     "no_confirmation": total("NT$0") + button(""),
+    "login_after": total("NT$0") + button(LOGIN_JS),
     "price_flips": total("NT$0") + '<button class="payment-order-confirm__btn">Place Order</button>'
                    "<script>setTimeout(function(){document.querySelector('.payment-price__value').textContent='NT$268'},300)</script>",
 }
@@ -62,12 +65,12 @@ class RealDriverTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        cls.saved = (pwd.FIND_TIMEOUT, pwd.RESULT_TIMEOUT)
-        pwd.FIND_TIMEOUT, pwd.RESULT_TIMEOUT = 2500, 3
+        cls.saved = (pwd.FIND_TIMEOUT, pwd.RESULT_TIMEOUT, pwd.LOGIN_SETTLE)
+        pwd.FIND_TIMEOUT, pwd.RESULT_TIMEOUT, pwd.LOGIN_SETTLE = 6000, 3, 1.5
         try:
             cls.drv = pwd.PlaywrightDriver(Path(cls.tmp.name) / "epic-profile", headless=True)
         except d.DriverUnavailable as e:
-            pwd.FIND_TIMEOUT, pwd.RESULT_TIMEOUT = cls.saved
+            pwd.FIND_TIMEOUT, pwd.RESULT_TIMEOUT, pwd.LOGIN_SETTLE = cls.saved
             cls.tmp.cleanup()
             raise unittest.SkipTest(f"Edge can't start here: {e}")
         cls.page = "ok"
@@ -77,13 +80,17 @@ class RealDriverTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.drv.close()
-        pwd.FIND_TIMEOUT, pwd.RESULT_TIMEOUT = cls.saved
+        pwd.FIND_TIMEOUT, pwd.RESULT_TIMEOUT, pwd.LOGIN_SETTLE = cls.saved
         cls.tmp.cleanup()
 
     @classmethod
     def answer(cls, route):
         url = route.request.url
         cls.requests.append(url)
+        if "/id/login" in url and "bounce=1" in url:   # a saved sign-in: Epic sends the browser back
+            back = f"https://store.epicgames.com/purchase?offers=1-{NS}-{OFFER}"
+            return route.fulfill(status=200, content_type="text/html",
+                                 body=f"<script>setTimeout(function(){{location.replace('{back}')}},800)</script>")
         if "/id/login" in url:
             return route.fulfill(status=200, content_type="text/html", body="<p>Sign in</p>")
         if "/purchase" in url:
@@ -138,6 +145,12 @@ class RealDriverTest(unittest.TestCase):
         PAGES["to_login"] = "<script>location.replace('https://www.epicgames.com/id/login?redirectUrl=x')</script>"
         self.assertEqual(self.open("to_login").kind, d.LOGIN)
 
+    def test_passing_through_sign_in_is_not_login(self):
+        PAGES["bounce"] = ("<script>if(!sessionStorage.bounced){sessionStorage.bounced='1';"
+                           "location.replace('https://www.epicgames.com/id/login?bounce=1')}</script>"
+                           + total("NT$0") + button(DONE_JS))
+        self.assertEqual(self.open("bounce").kind, d.READY)
+
     def test_owned(self):
         self.assertEqual(self.open("owned").kind, d.OWNED)
 
@@ -149,6 +162,10 @@ class RealDriverTest(unittest.TestCase):
     def test_redesign_missing_parts(self):
         self.assertEqual(self.open("no_button").missing, "「下訂單」按鈕")
         self.assertEqual(self.open("no_total").missing, "總價")
+
+    def test_sent_to_sign_in_after_pressing(self):
+        self.assertEqual(self.open("login_after").kind, d.READY)
+        self.assertEqual(self.drv.place_order(), d.LOGIN)
 
     def test_no_confirmation_after_pressing(self):
         self.open("no_confirmation")
@@ -163,13 +180,72 @@ class RealDriverTest(unittest.TestCase):
         self.assertEqual((st.kind, st.offer), (d.READY, f"{OTHER}-{OTHER}"))
 
 
+ACCOUNT_PAGES = {
+    "signed_out": "<html><head><title>Epic Games</title></head><body>"
+                  "<script>location.replace('https://www.epicgames.com/id/login?redirectUrl=x')</script></body></html>",
+    "signed_in": "<html><head><title>個人資料 | Epic Games</title></head><body><h1>Account</h1></body></html>",
+    "cloudflare": "<html><head><title>請稍候...</title></head><body>Checking</body></html>",
+    "renewing": "<html><head><title>個人資料 | Epic Games</title></head><body><script>"
+                "if(!sessionStorage.renewed){sessionStorage.renewed='1';"
+                "location.replace('https://www.epicgames.com/id/login?bounce=1')}</script><h1>Account</h1></body></html>",
+}
+
+
+@unittest.skipUnless(HAVE_PLAYWRIGHT, "Playwright is not installed (requirements-epic.txt)")
+class CheckLoginTest(unittest.TestCase):
+    """check_login against fake account pages (route), in its own temporary profile."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.folder = Path(t.name) / "epic-profile"
+        saved = (pwd.SETTLE, pwd.CHECK_TIMEOUT, pwd.LOGIN_SETTLE)
+        pwd.SETTLE, pwd.CHECK_TIMEOUT, pwd.LOGIN_SETTLE = 2.0, 8.0, 2.0
+        self.addCleanup(lambda: (setattr(pwd, "SETTLE", saved[0]), setattr(pwd, "CHECK_TIMEOUT", saved[1]),
+                                 setattr(pwd, "LOGIN_SETTLE", saved[2])))
+
+    def check(self, page):
+        def answer(route):
+            url = route.request.url
+            if "/id/login" in url and "bounce=1" in url:   # a saved sign-in renewing the session
+                return route.fulfill(status=200, content_type="text/html; charset=utf-8",
+                                     body="<script>setTimeout(function(){location.replace("
+                                          "'https://www.epicgames.com/account/personal')},800)</script>")
+            if "/id/login" in url:
+                return route.fulfill(status=200, content_type="text/html; charset=utf-8",
+                                     body="<html><head><title>登入</title></head><body>Sign in</body></html>")
+            if "/account/" in url:
+                return route.fulfill(status=200, content_type="text/html; charset=utf-8", body=ACCOUNT_PAGES[page])
+            return route.fulfill(status=404, body="")
+        result = pwd.check_login(self.folder, headless=True, route=answer)
+        if result is None and page != "cloudflare" and not self.folder.exists():
+            self.skipTest("Edge can't start here")
+        return result
+
+    def test_signed_out(self):
+        self.assertIs(self.check("signed_out"), False)
+
+    def test_signed_in(self):
+        self.assertIs(self.check("signed_in"), True)
+
+    def test_passing_through_sign_in_to_renew_is_signed_in(self):
+        with self.assertLogs("nekoradar.epic", logging.INFO) as logs:
+            self.assertIs(self.check("renewing"), True)
+        self.assertIn("/id/login → /account/personal", "\n".join(logs.output))
+        self.assertNotIn("bounce", "\n".join(logs.output))   # paths only, never query strings
+
+    def test_stuck_on_a_verification_page_is_unknown_not_signed_in(self):
+        self.assertIsNone(self.check("cloudflare"))
+
+
 class ParsePriceTest(unittest.TestCase):
     """The same rules without a browser (parse_price is pure)."""
 
     def test_formats(self):
         for text, want in [("NT$0", 0.0), ("$0.00", 0.0), ("0,00 €", 0.0), ("免費", 0.0), ("Free", 0.0),
                            ("NT$268", 268.0), ("US$1,299.00", 1299.0), ("0 items · NT$268", None),
-                           ("1 件 NT$268", None), ("0 items", None), ("", None), ("—", None)]:
+                           ("1 件 NT$268", None), ("0 items", None), ("", None), ("—", None),
+                           ("$0.00 $19.99", None)]:
             self.assertEqual(pwd.parse_price(text), want, text)
 
 

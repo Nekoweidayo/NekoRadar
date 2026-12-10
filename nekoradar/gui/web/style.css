@@ -138,6 +138,8 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
 .mode-tag { display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
   color: var(--warn); border: 1px solid currentColor; vertical-align: 1px; }
 .consent-line { color: var(--muted); }
+.mode-tag.neutral { color: var(--muted); }   /* a label, not something to act on (orange is) */
+.beta-line { color: var(--muted); }
 .consent-line .linkish { font-weight: 500; }
 
 .switch { position: relative; width: 40px; height: 22px; flex: none; display: inline-block; }
@@ -455,6 +457,8 @@ h3.sub { margin: 6px 0 0; font: 700 15px/1.3 var(--display); }
   animation: pop .18s ease; transition: opacity .18s, transform .18s; }
 .toast.out { opacity: 0; transform: translateX(12px); }
 .toast.error { border-left-color: var(--bad); }
+/* Worth saying, not a success or an error. `.info` is also the card's small grey line: undo that here. */
+.toast.info { display: block; font-size: 13px; color: var(--text); border-left-color: var(--accent); }
 
 /* Narrower windows (or Windows display scaling at 125-150%): step down gradually. */
 @media (max-width: 1180px) {
@@ -525,15 +529,4 @@ h3.sub { margin: 6px 0 0; font: 700 15px/1.3 var(--display); }
 .release-notes:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 900px) { .update-pill span { display: none; } .update-pill { justify-content: center; align-self: center; width: 40px; height: 36px; margin: 0 auto 6px; padding: 0; } }
 
-/* 「只自動領這些類型」: text on top, chips below across the row */
-.setting.stack { flex-direction: column; align-items: stretch; gap: 10px; }
-.tag-picker { display: flex; flex-direction: column; gap: 10px; }
-.tag-head { font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
-.tag-picker .chips { justify-content: flex-start; }
-.tag-picker .chip .count { margin-left: 2px; font-size: 11.5px; color: var(--muted); font-weight: 500; }
-.tag-picker .chip.on .count { color: inherit; opacity: .75; }
-/* 0 款的類型：字用 --muted 淡一點，但不降整個 chip 的不透明度，免得對比低於 4.5:1 */
-.tag-picker .chip.zero:not(.on) { color: var(--muted); }
-.setting .txt small.tag-tip { margin-top: 4px; }
-.tag-more summary { cursor: pointer; font-size: 12.5px; color: var(--muted); margin-bottom: 6px; }
-.small-note { font-size: 13px; }
+.setting .txt .reconsent-line { display: inline-block; margin-top: 4px; color: var(--text); }

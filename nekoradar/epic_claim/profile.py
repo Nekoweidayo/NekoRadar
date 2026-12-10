@@ -87,14 +87,17 @@ def ensure(folder: Path | None = None, run=_run) -> Path:
         raise ProfileRefused(f"{folder} 不是 NekoRadar 的 Epic 專用資料夾")
     folder.mkdir(parents=True, exist_ok=True)
     marker = folder / MARKER
+    if new or not marker.exists():
+        # Mark it as ours at once: a folder with another name must stay recognizable (to tighten
+        # later, or to delete on sign-out) even when tightening below fails. An empty marker
+        # never matches the root's permissions, so the next start tries to tighten again.
+        marker.write_text("", encoding="utf-8")
     if os.name != "nt":
         os.chmod(folder, 0o700)
-        if not marker.exists():
-            marker.write_text("", encoding="utf-8")
         return folder
     try:
-        before = marker.read_text(encoding="utf-8") if marker.exists() else None
-        if not new and before is not None and before == _root_acl(folder, run):
+        before = marker.read_text(encoding="utf-8")
+        if not new and before and before == _root_acl(folder, run):
             return folder  # still as NekoRadar left it
         sid = current_user_sid(run)
         if not sid:
@@ -107,7 +110,7 @@ def ensure(folder: Path | None = None, run=_run) -> Path:
         if any(p.name != MARKER for p in folder.iterdir()):
             if run(contents).returncode != 0:
                 log.warning("Epic 登入資料夾：部分檔案沒有改成繼承權限")
-        marker.write_text(_root_acl(folder, run), encoding="utf-8")
+        marker.write_text(_root_acl(folder, run), encoding="utf-8")  # only once tightening worked
     except (OSError, subprocess.SubprocessError) as e:
         log.warning("Epic 登入資料夾：檢查或收緊權限時出錯（%s）", type(e).__name__)
     return folder

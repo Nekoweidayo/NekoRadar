@@ -1555,6 +1555,7 @@ function epicConsentBox(st) {
     const tick = h("input", { type: "checkbox", onchange: (e) => { ok.disabled = !e.target.checked; } });
     const close = openModal(auto ? "開啟 Epic 自動領取前請先看完" : "開啟 Epic 領取提醒", h("div", { class: "consent" },
       h("p", {}, st.consent_text || ""),
+      h("p", { class: "beta-line" }, EPIC_BETA_CONSENT),
       auto ? h("ul", {},
         h("li", {}, "只會領總價 0 元的限時免費遊戲。下單前確認 Epic 的折扣是 100%、結帳網址的商品就是偵測到的那款、結帳頁總價是 0，任何一項不符就停止。"),
         h("li", {}, "只按「下訂單」，不會碰付款方式或其他按鈕。"),
@@ -1568,6 +1569,12 @@ function epicConsentBox(st) {
     setTimeout(() => tick.focus(), 0);
   });
 }
+
+// Beta: the sentences shown with the "Beta" tag. Only explains; what is agreed to stays the same.
+const EPIC_BETA = "試驗性功能：Epic 改版時可能會失效";   // what happens then: the line above says
+const EPIC_BETA_CONSENT = "這是試驗性（Beta）功能，Epic 改版時可能會失效。";
+const EPIC_CHECKING = "正在確認是否已登入：工作列上縮小的 Edge 是 NekoRadar 開的，請不要關掉，幾秒後會自己關閉";
+const EPIC_UNKNOWN_HINT = "按「登入 Epic」打開視窗看看，已登入的話直接關掉就好";
 
 function epicGroup(group, row, raw, saveSetting) {
   const st = S.epic;
@@ -1595,69 +1602,34 @@ function epicGroup(group, row, raw, saveSetting) {
     try { await call("epic_login"); toast("已打開 Epic 登入視窗。登入完成後關掉那個視窗就好。", "ok", 9000); await after(); }
     catch { loginBtn.disabled = false; }
   } }, st.logged_in === true ? "重新登入" : "登入 Epic");
-  const logoutBtn = h("button", { class: "btn plain", onclick: async () => {
+  const logoutBtn = h("button", { class: "btn plain", disabled: !!(st.login_running || st.login_checking), onclick: async () => {
     if (!(await confirmBox("登出並刪除 Epic 登入？", "會刪除自動領取用的專用 Edge 資料夾（包含 Epic 的登入資料）。之後要自動領取得重新登入。", "登出並刪除", true))) return;
     try { await call("epic_logout"); await after("已登出 Epic，並刪除登入資料"); } catch {}
   } }, "登出並刪除 Epic 登入");
-  const tagRow = on ? epicTagRow(saveSetting, st.automatic) : null;
-  const state = st.login_running ? "登入視窗開著：登入完成後關掉那個視窗。視窗開著時自動領取暫停。"
+  // No 。 at the end: the row adds it.
+  const state = st.login_checking ? `${EPIC_CHECKING}，這段時間自動領取暫停`
+    : st.login_running ? "登入視窗開著：登入完成後關掉那個視窗。視窗開著時自動領取暫停"
     : st.logged_in === true ? `已登入${st.login_checked ? `（${fmtTime(st.login_checked)} 確認）` : ""}`
-    : st.profile ? "登入狀態不明：可以按「登入 Epic」確認一次" : "還沒登入";
+    : st.logged_in === false ? `還沒登入${st.login_checked ? `（${fmtTime(st.login_checked)} 確認）` : ""}`
+    : st.profile ? `登入狀態不明：${EPIC_UNKNOWN_HINT}` : "還沒登入";
   const semiTag = h("span", { class: "mode-tag" }, "只能半自動");
-  return group("Epic 自動領取",
-    row(h("span", {}, "自動領取 Epic 限時免費遊戲", st.automatic ? null : semiTag),
+  // Agreed back when only semi-automatic was possible; the automatic part is installed now.
+  const reconsent = st.needs_reconsent ? h("small", { class: "reconsent-line" },
+    "已換成可以全自動領取的版本，要重新同意一次才會繼續：打開右邊的開關，看完說明並同意。") : null;
+  const reconsentTag = st.needs_reconsent ? h("span", { class: "mode-tag" }, "待重新同意") : null;
+  const beta = h("small", { class: "beta-line" }, `${EPIC_BETA}。`);
+  return group(h("span", {}, "Epic 自動領取", h("span", { class: "mode-tag neutral" }, "Beta")),
+    row(h("span", {}, "自動領取 Epic 限時免費遊戲", st.automatic ? null : semiTag, reconsentTag),
       h("span", {}, st.automatic
         ? "非官方功能，預設關閉。只領總價 0 元的限免，遇到驗證或異常就改成通知你、打開結帳頁。"
-        : "這個版本沒有自動領取元件，開啟後只會通知你並打開結帳頁，讓你自己按「下訂單」。", withdraw ? h("br") : null, withdraw),
+        : "這個版本沒有自動領取元件，開啟後只會通知你並打開結帳頁，讓你自己按「下訂單」。",
+        beta, withdraw,   // both <small> lines are blocks here (.setting .txt small): no <br> between
+        reconsent),
       sw),
-    tagRow,
     st.automatic
       ? row("Epic 帳號", `${state}。登入資料只存在這台電腦，NekoRadar 不會讀出或另存。`,
         h("div", { class: "btns" }, loginBtn, st.profile ? logoutBtn : null))
       : (st.profile ? row("Epic 帳號", "以前留下的 Epic 登入資料還在這台電腦上。", logoutBtn) : null));
-}
-
-// 「只自動領這些類型」(半自動時是「只對這些類型打開結帳頁」): text on top, the chips below
-// across the whole row. Only built while Epic auto-claim is on. Groups: 分類, 類型, and the
-// rest folded under 更多標籤.
-function epicTagRow(saveSetting, automatic) {
-  const note = (t) => h("span", { class: "muted small-note" }, t);
-  const box = h("div", { class: "tag-picker" }, note("讀取中…"));
-  call("epic_tag_options").then((r) => {
-    const set = new Set(r.selected || []);
-    const save = debounce(async () => {
-      const list = r.options.map((o) => o.key).filter((k) => set.has(k));
-      const msg = automatic
-        ? (list.length ? `已儲存：只自動領 ${list.length} 種類型` : "已儲存：所有類型都會自動領")
-        : (list.length ? `已儲存：只對 ${list.length} 種類型打開結帳頁` : "已儲存：每款都會打開結帳頁");
-      try { await saveSetting("auto_claim_epic_tags", list, msg); }
-      catch { rerender(); }
-    }, 600);
-    const chip = (o) => {
-      const b = h("button", { type: "button", class: `chip ${set.has(o.key) ? "on" : ""} ${o.count ? "" : "zero"}`,
-        "aria-pressed": String(set.has(o.key)), title: o.hint || "", onclick: () => {
-          set.has(o.key) ? set.delete(o.key) : set.add(o.key);
-          b.classList.toggle("on", set.has(o.key)); b.setAttribute("aria-pressed", String(set.has(o.key)));
-          save();
-        } }, o.label, o.count ? h("span", { class: "count" }, `（${o.count}）`) : null);
-      return b;
-    };
-    const part = (title, list) => list.length ? h("div", { class: "tag-group" }, h("div", { class: "tag-head" }, title),
-      h("div", { class: "chips" }, list.map(chip))) : null;
-    const of = (g) => r.options.filter((o) => o.group === g);
-    const more = of("more");
-    // replaceChildren would turn a null into the text "null", so drop the empty parts first.
-    box.replaceChildren(...[part("分類", of("category")), part("類型", of("genre")),
-      more.length ? h("details", { class: "tag-more" }, h("summary", {}, `更多標籤（${more.length}）`),
-        h("div", { class: "chips" }, more.map(chip))) : null].filter(Boolean));
-  }).catch(() => box.replaceChildren(note("讀不到類型清單")));
-  return h("div", { class: "setting stack" },
-    h("div", { class: "txt" }, h("b", {}, automatic ? "只自動領這些類型" : "只對這些類型打開結帳頁"),
-      h("small", {}, automatic
-        ? "不選就全部都領。選了之後，只領符合任一個類型的；其他照常通知，但不會自動領。括號裡是目前限免有幾款。"
-        : "不選就每款都打開。選了之後，只有符合任一個類型的才會打開結帳頁；其他照常通知。括號裡是目前限免有幾款。"),
-      h("small", { class: "tag-tip" }, automatic ? "選了「遊戲」幾乎等於全部都領。" : "選了「遊戲」幾乎等於每款都打開。")),
-    box);
 }
 
 function steamLogin() {
@@ -1891,36 +1863,58 @@ function updateBadge() {
   if (n) nav.append(h("span", { class: "count", title: `${n} 款限時免費` }, n));
 }
 
+// The toasts one finished check shows, as [text, kind, ms, tip]: pure, so tests can run it in Node.
+// Notes (worth saying, not errors: the Epic sign-in window was open...) ride along under the
+// summary or the errors, like the scan summary rides under a lost Steam sign-in; alone only
+// when there is nothing else to say.
+function scanToasts(data) {
+  const out = [];
+  const sent = Object.values(data.sent || {}).reduce((a, b) => a + b, 0);
+  const fetched = Object.values(data.fetched || {}).reduce((a, b) => a + b, 0);
+  const errs = Object.entries(data.errors || {}).filter(([k]) => !(data.steam_lost && k === "steam"));
+  const notes = Object.values(data.notes || {});
+  const noteText = notes.length ? `\n${notes.join("\n")}` : "";
+  const noteAfterErrors = notes.length ? `\n\n另外：${notes.join("\n")}` : "";
+  const summary = Object.keys(data.fetched || {}).length
+    ? `檢查完成：找到 ${fetched} 款${sent ? `，送出 ${sent} 則通知` : ""}${data.held ? "。現在是勿擾時段，通知會在結束後送出" : ""}` : "";
+  const what = (k) => k.startsWith("claim:") ? `領取《${k.slice(6)}》` : k.startsWith("notify:") ? `通知管道「${k.slice(7)}」`
+    : k.startsWith("rule:") ? `規則「${k.slice(5)}」` : k === "steam" ? "Steam 帳號" : k === "epic" ? "Epic 自動領取" : k === "scan" ? "檢查" : `「${k}」`;
+  // Status codes stay out of the words: hovering the toast shows them.
+  const tip = errs.filter(([k]) => data.details?.[k]).map(([k]) => `技術資訊（${what(k)}）：${data.details[k]}`).join("\n");
+  if (data.claimed?.length) out.push([`已自動領取到收藏庫：\n${data.claimed.join("\n")}`, "ok", 9000, ""]);
+  if (data.steam_lost) {
+    // One toast: the sign-in problem, with the scan summary under it instead of a second toast.
+    out.push([`Steam 登入已失效：${data.steam_lost}。\n到「設定」→「Steam 帳號與自動領取」按「重新登入」，重新掃 QR Code。`
+      + (summary ? `\n${summary}` : "")
+      + (errs.length ? `\n其他沒有完成的：${errs.map(([k, v]) => `${what(k)}：${v}`).join("；")}` : "")
+      + (errs.length ? noteAfterErrors : noteText),
+      "error", 15000, tip]);
+  } else if (errs.length) {
+    out.push([`${summary ? `${summary}。\n` : ""}有些項目沒有完成：\n${errs.map(([k, v]) => `${what(k)}：${v}`).join("\n")}${noteAfterErrors}`,
+      "error", 12000, tip]);
+  } else if (summary) out.push([summary + noteText, notes.length ? "info" : "ok", notes.length ? 9000 : 3500, ""]);
+  else if (notes.length) out.push([notes.join("\n"), "info", 9000, ""]);
+  return out;
+}
+
 window.nd = {
   onEvent(kind, data) {
     if (kind === "scan_start" || kind === "scan_progress") showProgress(data);
+    else if (kind === "epic_login_checking") {
+      toast(`${EPIC_CHECKING}。`, "info", 9000);
+      refreshEpic().then(() => { if (S.view === "settings") rerender(); }).catch(() => {});
+    }
     else if (kind === "epic_login") {
       if (data.error) toast(data.error, "error", 9000);
-      else toast(data.ok === true ? "已登入 Epic" : data.ok === false ? "Epic 登入視窗已關閉，但還沒有登入" : "Epic 登入視窗已關閉，無法確認是否已登入",
+      else toast(data.ok === true ? "已登入 Epic" : data.ok === false ? "Epic 登入視窗已關閉，但還沒有登入"
+        : `Epic 登入視窗已關閉，無法確認是否已登入。${EPIC_UNKNOWN_HINT}。`,
         data.ok === true ? "ok" : data.ok === false ? "error" : "info", 9000);
       refreshEpic().then(() => { if (S.view === "settings") rerender(); }).catch(() => {});
     }
     else if (kind === "scan_done") {
       setBusy(false);
-      const sent = Object.values(data.sent || {}).reduce((a, b) => a + b, 0);
-      const fetched = Object.values(data.fetched || {}).reduce((a, b) => a + b, 0);
-      const errs = Object.entries(data.errors || {}).filter(([k]) => !(data.steam_lost && k === "steam"));
-      const summary = Object.keys(data.fetched || {}).length
-        ? `檢查完成：找到 ${fetched} 款${sent ? `，送出 ${sent} 則通知` : ""}${data.held ? "。現在是勿擾時段，通知會在結束後送出" : ""}` : "";
-      const what = (k) => k.startsWith("claim:") ? `領取《${k.slice(6)}》` : k.startsWith("notify:") ? `通知管道「${k.slice(7)}」`
-        : k.startsWith("rule:") ? `規則「${k.slice(5)}」` : k === "steam" ? "Steam 帳號" : k === "epic" ? "Epic 自動領取" : k === "scan" ? "檢查" : `「${k}」`;
-      // Status codes stay out of the words: hovering the toast shows them.
-      const tip = errs.filter(([k]) => data.details?.[k]).map(([k]) => `技術資訊（${what(k)}）：${data.details[k]}`).join("\n");
-      if (data.claimed?.length) toast(`已自動領取到收藏庫：\n${data.claimed.join("\n")}`, "ok", 9000);
-      if (data.steam_lost) {
-        // One toast: the sign-in problem, with the scan summary under it instead of a second toast.
-        toast(`Steam 登入已失效：${data.steam_lost}。\n到「設定」→「Steam 帳號與自動領取」按「重新登入」，重新掃 QR Code。`
-          + (summary ? `\n${summary}` : "")
-          + (errs.length ? `\n其他沒有完成的：${errs.map(([k, v]) => `${what(k)}：${v}`).join("；")}` : ""),
-          "error", 15000, tip);
-        refreshSteam().then(() => { if (S.view === "settings") rerender(); }).catch(() => {});
-      } else if (errs.length) toast(`${summary ? `${summary}。\n` : ""}有些項目沒有完成：\n${errs.map(([k, v]) => `${what(k)}：${v}`).join("\n")}`, "error", 12000, tip);
-      else if (summary) toast(summary);
+      for (const [msg, k, ms, tip] of scanToasts(data)) toast(msg, k, ms, tip);
+      if (data.steam_lost) refreshSteam().then(() => { if (S.view === "settings") rerender(); }).catch(() => {});
       (async () => {
         await refreshState(); await reloadDeals();
         if (S.view === "activity" || S.view === "sources") rerender();

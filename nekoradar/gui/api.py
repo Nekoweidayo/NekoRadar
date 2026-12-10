@@ -254,7 +254,8 @@ class Api:
     # ------------------------------------------------------------ Epic auto-claim
     @safe
     def epic_status(self) -> dict[str, Any]:
-        return {**self._c.require_app().epic.status(), "login_running": self._epic_login_running}
+        return {**self._c.require_app().epic.status(), "login_running": self._epic_login_running,
+                "login_checking": self._epic_login_checking}
 
     @safe
     def epic_consent(self, agree: bool) -> dict[str, Any]:
@@ -270,18 +271,8 @@ class Api:
             app = self._c.require_app()
         return app.epic.status()
 
-    @safe
-    def epic_tag_options(self) -> dict[str, Any]:
-        """The kinds the user can limit Epic auto-claim to, and what is picked now (normalized:
-        a single string in config.toml is one item). Counts only giveaways that can be claimed now."""
-        from .. import claim_filter, epic_claim
-        app = self._c.require_app()
-        picked = claim_filter.normalize(app.config.settings.get(epic_claim.TAGS_SETTING))
-        deals = app.store.active_deals(app.sources, store="epic")
-        return {"selected": picked,
-                "options": claim_filter.options("epic", deals, picked, countable=epic_claim.claimable)}
-
     _epic_login_running = False
+    _epic_login_checking = False   # the sign-in window is closed; a minimized Edge is checking
 
     @safe
     def epic_login(self) -> dict[str, Any]:
@@ -296,15 +287,19 @@ class Api:
 
         def run() -> None:
             ok, error = None, ""
+
+            def checking() -> None:
+                Api._epic_login_checking = True
+                self._c.push("epic_login_checking", {})
             try:
-                ok = app.epic.login()
+                ok = app.epic.login(on_check=checking)
             except DriverError as e:
                 error = str(e)
             except Exception as e:
                 log.error("Epic login window: %s", type(e).__name__)
                 error = "Epic 登入視窗發生錯誤"
             finally:
-                Api._epic_login_running = False
+                Api._epic_login_running = Api._epic_login_checking = False
             self._c.push("epic_login", {"ok": ok, "error": error})
 
         threading.Thread(target=run, name="epic-login", daemon=True).start()
@@ -313,6 +308,8 @@ class Api:
     @safe
     def epic_logout(self) -> dict[str, Any]:
         app = self._c.require_app()
+        if self._epic_login_running or self._epic_login_checking:
+            raise ValueError("Epic 登入視窗還開著或正在確認登入，等它結束再登出")
         if not app.epic.logout():
             raise ValueError("Epic 登入資料沒有完全刪除，請關掉所有 Edge 視窗後再試一次")
         return app.epic.status()

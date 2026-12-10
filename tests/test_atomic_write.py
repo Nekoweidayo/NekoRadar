@@ -111,6 +111,30 @@ class ControllerFilesTest(unittest.TestCase):
         self.assertEqual(self.c.config_path.read_text(encoding="utf-8"), text)
         self.assertEqual((self.dir / "config.toml.bak").read_text(encoding="utf-8"), "# old\n")
 
+    def test_settings_that_were_not_read_never_overwrite_config_toml(self):
+        """A broken config.toml (raw is {}) or an empty save: refused, the file is left alone.
+        The ignore button, the Epic 撤回 and every settings page go through save_raw."""
+        self.c.config_path.write_text("[settings\nbroken = 1\n", encoding="utf-8")
+        for loaded, raw in ((False, {"settings": {"ignore": ["steam:1"]}}), (True, {}), (True, None)):
+            with self.subTest(loaded=loaded, raw=raw):
+                self.c.raw_loaded = loaded
+                with self.assertRaises(ValueError) as cm:
+                    self.c.save_raw(raw)
+                self.assertIn("為了不蓋掉原本的設定", str(cm.exception))
+                self.assertEqual(self.c.config_path.read_text(encoding="utf-8"), "[settings\nbroken = 1\n")
+                self.assertFalse((self.dir / "config.toml.bak").exists())
+
+    def test_reload_says_whether_the_settings_were_read(self):
+        c = self.c
+        c._lock, c._wake, c.store, c.app = __import__("threading").RLock(), mock.Mock(), None, None
+        c.config_path.write_text("[settings\nbroken = 1\n", encoding="utf-8")
+        Controller._reload(c)
+        self.assertFalse(c.raw_loaded)
+        c.config_path.write_text(paths.example_config().read_text(encoding="utf-8"), encoding="utf-8")
+        with mock.patch("nekoradar.gui.app.App"), mock.patch("nekoradar.gui.app.Store"):
+            Controller._reload(c)
+        self.assertTrue(c.raw_loaded)
+
     def test_backup_copies_the_bytes(self):
         self.c.config_path.write_bytes(b"\xff\xfe not utf-8")
         backup(self.c.config_path)

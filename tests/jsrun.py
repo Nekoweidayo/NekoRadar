@@ -29,6 +29,18 @@ def function(name: str, src: str | None = None) -> str:
     raise ValueError(name)
 
 
+def block(start: str, src: str | None = None) -> str:
+    """The text from `start` (e.g. "VIEWS.deals = () => {") to its matching closing brace."""
+    src = src or source()
+    i = src.index(start)
+    depth = 0
+    for j in range(src.index("{", i), len(src)):
+        depth += {"{": 1, "}": -1}.get(src[j], 0)
+        if depth == 0:
+            return src[i:j + 1] + ";"
+    raise ValueError(start)
+
+
 def const(name: str, src: str | None = None) -> str:
     """A one-line `const name = ...;` from app.js."""
     return re.search(rf"^const {name} = .*$", src or source(), re.M).group(0)
@@ -46,5 +58,7 @@ def run(code: str):
     """Run code in Node; it ends by calling done(result) (it may await first). JSON out."""
     code = "\n".join(["const done = (r) => process.stdout.write(JSON.stringify(r));",
                       f"(async () => {{ {code}\n}})().catch((e) => {{ console.error(e); process.exit(1); }});"])
-    out = subprocess.run([NODE, "-e", code], capture_output=True, check=True)
+    out = subprocess.run([NODE, "-e", code], capture_output=True)
+    if out.returncode:
+        raise AssertionError("Node failed:\n" + out.stderr.decode("utf-8", "replace")[-2000:])
     return json.loads(out.stdout.decode("utf-8"))

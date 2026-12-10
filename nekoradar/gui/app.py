@@ -37,6 +37,7 @@ class Controller:
         self.ui = {**UI_DEFAULTS, **self._read_ui(self.ui_path)}
         self.start_hidden = start_hidden or self.ui.get("start_minimized", False)
         self.raw: dict[str, Any] = {}
+        self.raw_loaded = False  # self.raw is config.toml as read (False while it cannot be parsed)
         self.app: App | None = None
         self.store: Store | None = None
         self.config_error: str | None = None
@@ -84,6 +85,7 @@ class Controller:
 
     def _reload(self) -> None:
         with self._lock:
+            self.raw_loaded = False
             try:
                 text = self.config_path.read_text(encoding="utf-8-sig")
             except UnicodeDecodeError:
@@ -92,6 +94,7 @@ class Controller:
                 return
             try:
                 self.raw = tomllib.loads(text)
+                self.raw_loaded = True
             except tomllib.TOMLDecodeError as e:
                 self.raw, self.config_error, self.app = {}, f"TOML 語法錯誤：{e}", None
                 return
@@ -127,6 +130,12 @@ class Controller:
         return {"ok": True, "config": self.raw}
 
     def save_raw(self, raw: dict[str, Any]) -> dict[str, Any]:
+        """Save settings edited from what was read. Refused while config.toml could not be read
+        (self.raw is then {}), or for nothing at all: that would replace the real settings.
+        The raw text editor (save_text) is how a broken file gets fixed."""
+        if not self.raw_loaded or not isinstance(raw, dict) or not raw:
+            raise ValueError("設定檔現在讀不進來，為了不蓋掉原本的設定，這次沒有儲存。"
+                             "請先用「編輯設定檔」修正，或按「重新載入」再試一次。")
         return self.save_text(dump(raw))
 
     def save_ui(self, ui: dict[str, Any]) -> None:

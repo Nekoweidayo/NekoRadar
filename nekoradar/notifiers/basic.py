@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from ..registry import notifier
-from . import Notifier
+from . import Notifier, PartialSend
 
 
 @notifier("console")
@@ -66,10 +66,13 @@ class Webhook(Notifier):
         if not url:
             raise ValueError(f"通知「{self.name}」沒有設定 url")
         if self.cfg["body_template"]:
-            for v in items:
+            for i, v in enumerate(items):
                 body = self.text(v, self.cfg["body_template"]).encode("utf-8")
-                self.http.request(url, method="POST", data=body,
-                                  headers={"Content-Type": "text/plain; charset=utf-8", **self.cfg["headers"]})
+                try:
+                    self.http.request(url, method="POST", data=body,
+                                      headers={"Content-Type": "text/plain; charset=utf-8", **self.cfg["headers"]})
+                except Exception as e:
+                    raise PartialSend.after(i, 1, e) from e  # the first i already arrived
         else:
             self.http.post_json(url, {"rule": rule, "deals": items}, headers=self.cfg["headers"])
 

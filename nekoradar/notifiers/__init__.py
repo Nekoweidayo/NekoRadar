@@ -49,6 +49,15 @@ class PartialSend(Exception):
         super().__init__(str(cause))
         self.sent, self.cause = sent, cause
 
+    @staticmethod
+    def after(sent: int, size: int, cause: Exception) -> Exception:
+        """What to raise when the part after the first `sent` items (`size` of them) failed.
+        If that part may have arrived anyway (cause.maybe_sent: a POST timed out), count it as sent
+        so it is never sent twice. Nothing sent: the cause itself."""
+        if getattr(cause, "maybe_sent", False):
+            sent += size
+        return PartialSend(sent, cause) if sent else cause
+
 
 class Notifier:
     # batch = True: the engine collects everything from one scan and calls

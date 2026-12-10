@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 import logging
 import contextvars
+import errno
 import random
+import socket
 import threading
 import time
 import urllib.error
@@ -42,15 +44,19 @@ class HttpError(Exception):
     """status is the HTTP status, or None when no answer came back. Then kind says why:
     "timeout" (connected, but no answer within `after` seconds), "connect_timeout" (the connection
     itself timed out, e.g. WinError 10060: mostly this computer's network or firewall) or
-    "connect" (could not reach the host)."""
+    "connect" (could not reach the host).
+    maybe_sent: a POST failed after it may already have reached the server (a timeout, a dropped
+    connection, a 5xx). It was not retried, so a notification is never sent twice; it may have
+    arrived or not."""
 
     def __init__(self, url: str, status: int | None, message: str, kind: str = "",
-                 after: float | None = None):
+                 after: float | None = None, maybe_sent: bool = False):
         super().__init__(f"{status or 'ERR'} {message} ({_short(url)})")
         self.url = url
         self.status = status
         self.kind = kind or ("" if status is not None else "connect")
         self.after = after
+        self.maybe_sent = maybe_sent
 
 
 def _failure_kind(e: BaseException) -> str:
@@ -61,6 +67,22 @@ def _failure_kind(e: BaseException) -> str:
     if isinstance(e, urllib.error.URLError):
         return "connect_timeout" if timed_out else "connect"
     return "timeout" if timed_out else "connect"
+
+
+# Methods that may be sent again without doing the thing twice (RFC 9110 idempotent methods).
+_IDEMPOTENT = ("GET", "HEAD", "OPTIONS", "PUT", "DELETE")
+_UNREACHABLE = {errno.ENETUNREACH, errno.EHOSTUNREACH}
+
+
+def _never_sent(e: BaseException) -> bool:
+    """True only when the request surely never left this computer: the host name did not resolve,
+    the connection was refused, or there is no route to the host. A timeout or a dropped
+    connection may come after the server already got the request, so it is not one of these."""
+    if not isinstance(e, urllib.error.URLError) or isinstance(e, urllib.error.HTTPError):
+        return False
+    reason = e.reason
+    return (isinstance(reason, (socket.gaierror, ConnectionRefusedError))
+            or (isinstance(reason, OSError) and reason.errno in _UNREACHABLE))
 
 
 class Http:
@@ -92,6 +114,10 @@ class Http:
         host = parts.hostname or ""
         hdrs = {"User-Agent": self.user_agent, "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8"}
         hdrs.update(headers or {})
+        # A POST (a Discord or webhook notification) is retried only when the server surely did not
+        # get it: never sent (see _never_sent) or turned away with 429. After a timeout or a 5xx it
+        # may already have arrived, and sending it again would show the notification twice.
+        idempotent = method.upper() in _IDEMPOTENT
         last_err: HttpError | None = None
         for attempt in range(self.retries + 1):
             self._wait_turn(host)
@@ -100,14 +126,21 @@ class Http:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     return resp.read()
             except urllib.error.HTTPError as e:
-                last_err = HttpError(url, e.code, e.reason)
-                if e.code not in (429, 500, 502, 503, 504):
+                last_err = HttpError(url, e.code, e.reason,
+                                     maybe_sent=not idempotent and e.code >= 500)
+                if e.code not in (429, 500, 502, 503, 504) or last_err.maybe_sent:
+                    if last_err.maybe_sent:
+                        log.warning("%s %s failed after it may have been sent; not retrying: %s", method, host, last_err)
                     raise last_err from None
                 retry_after = e.headers.get("Retry-After") if e.headers else None
                 delay = min(60.0, float(retry_after)) if retry_after and retry_after.isdigit() else 0
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
                 last_err = HttpError(url, None, str(getattr(e, "reason", e)),
-                                     kind=_failure_kind(e), after=self.timeout)
+                                     kind=_failure_kind(e), after=self.timeout,
+                                     maybe_sent=not idempotent and not _never_sent(e))
+                if last_err.maybe_sent:
+                    log.warning("%s %s failed after it may have been sent; not retrying: %s", method, host, last_err)
+                    raise last_err from None
                 delay = 0
             if attempt < self.retries:
                 delay = max(delay, 2 ** (attempt + 1) + random.random())

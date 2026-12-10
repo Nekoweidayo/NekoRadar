@@ -30,6 +30,8 @@ def friendly_error(e: Exception, notify: bool = False) -> str:
     (a Discord webhook...), not asking a store. Status codes go to error_detail(), shown as a tooltip."""
     if isinstance(e, HttpError):
         who = _store_of(e, "通知管道" if notify else "商店")
+        if notify and e.maybe_sent:
+            return f"{http_reason(e, who)}，可能已經送到；為了不重複通知，這則不會再送"
         if e.status is None or e.status == 429 or e.status >= 500:
             return f"{http_reason(e, who)}，{'下次檢查時會再送一次' if notify else '稍後會自動再試'}"
         sp = " " if who[-1:].isascii() else ""
@@ -597,6 +599,7 @@ class App:
             if dry_run or held:
                 continue
             ok, partial, waiting = 0, 0, []
+            unsure = False  # a notifier may have delivered it (a POST timed out): never send it again
             for n in rule.notify or self.config.settings["default_notify"]:
                 notifier = self.notifiers.get(n)
                 if notifier is None:
@@ -613,16 +616,17 @@ class App:
                     why = report.fail(f"notify:{n}", e.cause, notify=True)
                     self.store.log_event("error", "notify", f"用「{n}」通知時中斷：{why}", _detail(e.cause))
                 except Exception as e:
+                    unsure = unsure or getattr(e, "maybe_sent", False)
                     why = report.fail(f"notify:{n}", e, notify=True)
                     log.warning("通知 %s 失敗：%s", n, e)
                     self.store.log_event("error", "notify", f"用「{n}」通知失敗：{why}", _detail(e))
+            if not ok and (partial or unsure):  # don't send the part that may have arrived again
+                by_key = {d.key: d for d in new}
+                for v in (items if unsure else items[:partial]):
+                    self.store.mark_notified(rule.name, by_key[v["key"]], int(now))
             if not ok and waiting:  # decided after the batched notifiers have sent
                 deferred.append((rule, items, new, waiting))
                 continue
-            if not ok and partial:  # don't send the part that already arrived again
-                by_key = {d.key: d for d in new}
-                for v in items[:partial]:
-                    self.store.mark_notified(rule.name, by_key[v["key"]], int(now))
             if ok:
                 by_key = {d.key: d for d in new}
                 for v in items:

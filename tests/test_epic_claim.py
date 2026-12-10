@@ -595,6 +595,15 @@ class EngineWiringTest(unittest.TestCase):
         app.scan(now=self.now, progress=lambda stage, info: seen.append(info.get("text")))
         self.assertIn("正在自動領取 Epic 限免…", seen)
 
+    def test_progress_quiet_when_no_giveaway_is_a_picked_kind(self):
+        app = make_app(self, self.home)
+        app.epic.settings[epic_claim.TAGS_SETTING] = ["epic-cat:bundles"]   # none of the live ones
+        made, seen = [], []
+        app.epic.driver_factory = lambda: made.append(1) or FakeDriver()
+        app.scan(now=self.now, progress=lambda stage, info: seen.append(info.get("text")))
+        self.assertNotIn("正在自動領取 Epic 限免…", seen)
+        self.assertEqual(made, [])
+
     def test_unsure_has_its_own_notice(self):
         app = make_app(self, self.home, driver=FakeDriver(after=drv.NO_CONFIRMATION))
         app.epic.driver_factory = lambda: Matching(after=drv.NO_CONFIRMATION)

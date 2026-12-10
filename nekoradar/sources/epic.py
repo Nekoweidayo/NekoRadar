@@ -76,6 +76,24 @@ def _image(e: dict[str, Any]) -> str:
     return ""
 
 
+def tag_ids(raw) -> list[str]:
+    """Feed tags [{"id": "1216"}, ...] -> ["1216", ...]; ids must be text or whole numbers."""
+    out = []
+    for t in raw if isinstance(raw, list) else []:
+        tid = t.get("id") if isinstance(t, dict) else None
+        if isinstance(tid, bool):
+            continue
+        if isinstance(tid, int) or (isinstance(tid, str) and tid.strip()):
+            out.append(str(tid).strip())
+    return out
+
+
+def category_paths(raw) -> list[str]:
+    """Feed categories [{"path": "games"}, ...] -> ["games", ...]; paths must be text."""
+    return [c["path"] for c in (raw if isinstance(raw, list) else [])
+            if isinstance(c, dict) and isinstance(c.get("path"), str) and c["path"]]
+
+
 def parse_feed(data: dict[str, Any], source_name: str, locale: str, include_upcoming: bool) -> list[Deal]:
     elements = (((data.get("data") or {}).get("Catalog") or {}).get("searchStore") or {}).get("elements") or []
     deals = []
@@ -120,6 +138,9 @@ def parse_feed(data: dict[str, Any], source_name: str, locale: str, include_upco
             publishers=[seller] if seller else [],
             source=source_name,
             extra={"epic_slug": slug, "epic_namespace": e.get("namespace"), "epic_offer_id": e.get("id"),
-                   "mystery": not slug and original == 0},
+                   "mystery": not slug and original == 0,
+                   # for the auto-claim tag choice (claim_filter): genre tag ids and category paths
+                   "epic_tag_ids": tag_ids(e.get("tags")),
+                   "epic_categories": category_paths(e.get("categories"))},
         ))
     return deals

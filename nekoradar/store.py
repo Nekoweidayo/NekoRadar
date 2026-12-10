@@ -106,12 +106,13 @@ class Store:
                         (d.key, at, last["price_original"], last["price_original"], 0, d.currency))
 
     @locked
-    def active_deals(self, sources: Iterable[str] | None = None) -> list[Deal]:
+    def active_deals(self, sources: Iterable[str] | None = None, store: str | None = None) -> list[Deal]:
         """Deals still on sale. With sources, only those found by these sources
-        (a removed or renamed source leaves its old rows behind)."""
+        (a removed or renamed source leaves its old rows behind). With store, only that store's."""
+        where, args = ("AND d.store = ?", [store]) if store else ("", [])
         rows = self.db.execute(
             "SELECT d.source, d.data, (SELECT group_concat(s.source, char(31)) FROM deal_sources s "
-            "WHERE s.key = d.key) AS srcs FROM deals d WHERE d.active=1").fetchall()
+            f"WHERE s.key = d.key) AS srcs FROM deals d WHERE d.active=1 {where}", args).fetchall()
         keep = None if sources is None else set(sources)
         out = []
         for r in rows:

@@ -30,6 +30,8 @@ import webbrowser
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
+from .. import claim_filter
+from . import labels as _labels  # noqa: F401  (registers Epic with claim_filter)
 from ..models import Deal
 from . import driver as drv
 from . import profile
@@ -38,6 +40,7 @@ from .driver import DriverError, DriverUnavailable  # noqa: F401  (for the GUI)
 log = logging.getLogger("nekoradar.epic")
 
 SETTING = "auto_claim_epic"
+TAGS_SETTING = "auto_claim_epic_tags"   # claim_filter labels; empty = claim every giveaway
 CONSENT_KEY = "epic:consent"
 CONSENT_VERSION = 1
 LOGIN_KEY = "epic:login"
@@ -175,6 +178,10 @@ class EpicClaimer:
         return gone
 
     # ------------------------------------------------------------ claiming
+    def wants(self, deal: Deal) -> bool:
+        """A live Epic giveaway of a kind the user picked (any kind when none picked)."""
+        return claimable(deal) and claim_filter.allows(deal, claim_filter.normalize(self.settings.get(TAGS_SETTING)))
+
     def run(self, deals: Iterable[Deal], now: float | None = None, interactive: bool = True) -> list[ClaimResult]:
         """Claim the live Epic giveaways among deals; returns what happened, for the caller to announce.
 
@@ -188,6 +195,7 @@ class EpicClaimer:
         today = _day(now)
         todo: list[tuple[Deal, dict[str, Any]]] = []
         seen: set[str] = set()
+        picked = claim_filter.normalize(self.settings.get(TAGS_SETTING))
         for deal in deals:
             if not claimable(deal) or deal.key in seen or (deal.ends_at and deal.ends_at < now):
                 continue
@@ -195,6 +203,13 @@ class EpicClaimer:
             mark = self.store.get(MARK + deal.key) or {}
             if mark.get("ends_at") != deal.ends_at:  # a new giveaway of the same game
                 mark = {}
+            if not claim_filter.allows(deal, picked):  # not a kind the user wants: notified, not claimed
+                if not mark.get("kind_skipped") and not mark.get("done"):  # say so once per giveaway
+                    self.store.put(MARK + deal.key, {**mark, "ends_at": deal.ends_at, "kind_skipped": True})
+                    self.store.log_event("info", "claim", f"《{deal.title}》不在所選類型，沒有自動領（Epic）",
+                                         [{"key": deal.key, "title": deal.title, "url": deal.url, "store": "epic",
+                                           "result": "skipped", "how": "自動"}])
+                continue
             if mark.get("done") or mark.get("day") == today:  # dedupe; one automatic try a day
                 continue
             if not interactive and mark.get("told"):

@@ -270,6 +270,17 @@ class Api:
             app = self._c.require_app()
         return app.epic.status()
 
+    @safe
+    def epic_tag_options(self) -> dict[str, Any]:
+        """The kinds the user can limit Epic auto-claim to, and what is picked now (normalized:
+        a single string in config.toml is one item). Counts only giveaways that can be claimed now."""
+        from .. import claim_filter, epic_claim
+        app = self._c.require_app()
+        picked = claim_filter.normalize(app.config.settings.get(epic_claim.TAGS_SETTING))
+        deals = app.store.active_deals(app.sources, store="epic")
+        return {"selected": picked,
+                "options": claim_filter.options("epic", deals, picked, countable=epic_claim.claimable)}
+
     _epic_login_running = False
 
     @safe

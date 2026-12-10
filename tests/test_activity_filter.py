@@ -89,6 +89,31 @@ class OldDatabase(unittest.TestCase):
         s = self.open()
         self.assertEqual([e["tag"] for e in reversed(s.events(500))], EXPECTED)
 
+    def test_older_versions_can_still_write_and_their_lines_are_sorted(self):
+        s = self.open()
+        cols = [r[1] for r in s.db.execute("PRAGMA table_info(events)")]
+        self.assertEqual(cols, ["ts", "level", "kind", "message", "data"])  # the table older versions write to
+        # what 0.1.1 does on the same database (a downgrade, or two versions sharing a folder)
+        s.db.execute("INSERT INTO events VALUES (?,?,?,?,?)", (200, "error", "notify", "用「x」通知失敗", None))
+        s.db.commit()
+        [line] = s.events(1)
+        self.assertEqual(line["tag"], "notify")                        # sorted when read
+        self.assertEqual(s.event_counts()["notify"], 3)
+        s.close()
+        s = self.open()                                                # and stored the next time
+        self.assertEqual(s.db.execute("SELECT tag FROM event_tags WHERE ts=200").fetchone()[0], "notify")
+
+    def test_a_tag_never_sticks_to_another_line(self):
+        s = self.open()
+        # an older version removed lines and wrote new ones; a stale tag must not label them
+        s.db.execute("DELETE FROM events WHERE ts=103")
+        s.db.execute("INSERT INTO events(rowid, ts, level, kind, message, data) VALUES (4, 300, 'info', 'source', '檢查', NULL)")
+        s.db.commit()
+        self.assertEqual(s.events(1)[0]["tag"], "scan")                # the claim tag on rowid 4 was for ts 103
+        s.close()
+        s = self.open()
+        self.assertEqual(tuple(s.db.execute("SELECT ts, tag FROM event_tags WHERE id=4").fetchone()), (300, "scan"))
+
     def test_filters_and_counts(self):
         s = self.open()
         def ts(show, q=""):

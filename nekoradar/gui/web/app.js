@@ -156,8 +156,8 @@ async function saveConfig(raw, okMsg = "已儲存") {
 }
 
 // ------------------------------------------------------------------ deals
-async function loadDeals() {
-  try { S.deals = (await call("deals", { sort: S.f.sort })).deals; } catch { S.deals = []; }
+async function loadDeals() {  // false when the list could not be read (it is left empty)
+  try { S.deals = (await call("deals", { sort: S.f.sort })).deals; return true; } catch { S.deals = []; return false; }
 }
 
 function filteredDeals() {
@@ -1450,7 +1450,7 @@ function itadRow(row) {
 
 // ------------------------------------------------------------------ Steam account
 async function refreshSteam() {
-  try { S.steam = await call("steam_status"); } catch { S.steam = null; }
+  try { S.steam = await call("steam_status"); return true; } catch { S.steam = null; return false; }
 }
 
 function canClaim(d) {
@@ -1538,7 +1538,7 @@ function steamGroup(group, row, raw, saveSetting) {
 }
 
 async function refreshEpic() {
-  try { S.epic = await call("epic_status"); } catch { S.epic = null; }
+  try { S.epic = await call("epic_status"); return true; } catch { S.epic = null; return false; }
 }
 
 // What the user agrees to before Epic auto-claim can switch on. Automatic mode warns about the
@@ -1873,7 +1873,8 @@ async function refreshState() {
       ban.replaceChildren(h("div", { class: "msg" }, `設定檔有錯誤，暫停檢查。\n${S.state.config_error}`),
         h("button", { class: "btn small", onclick: editRawConfig }, "編輯設定檔"));
     }
-  } catch {}
+    return true;
+  } catch { return false; }
 }
 async function reloadDeals() {
   await loadDeals();
@@ -2066,20 +2067,48 @@ function openFirstWindow(first, wn, ui = { showGuide, showWhatsNew, saveUi }) {
 }
 
 // ------------------------------------------------------------------ start
+// What the first screen needs, all at once (none waits for another). A part that fails is left
+// empty and named in `failed`, so the rest of the window still shows.
+async function bootLoad() {
+  const parts = [["程式資訊", () => call("info")], ["設定", () => call("get_config")],
+    ["Steam 登入狀態", refreshSteam], ["Epic 狀態", refreshEpic], ["檢查狀態", refreshState], ["特價清單", loadDeals]];
+  const done = await Promise.allSettled(parts.map(([, load]) => load()));
+  const failed = parts.filter((_, i) => done[i].status === "rejected" || done[i].value === false).map(([what]) => what);
+  const value = (i) => (done[i].status === "fulfilled" ? done[i].value : null);
+  return { info: value(0), config: value(1), failed };
+}
+
+// What to tell the user when bootLoad left something out: null when all is well. fatal: without
+// the program info or the settings no page can be drawn. A broken config.toml is already
+// explained by the red banner (refreshState), so its follow-on failures are not repeated.
+function bootTrouble(failed, configError) {
+  const fatal = failed.includes("程式資訊") || failed.includes("設定");
+  if (!failed.length || (!fatal && configError)) return null;
+  const what = failed.join("、");
+  return { fatal, text: fatal
+    ? `讀不到${what}，所以畫面沒辦法顯示。請按「重新載入」再試一次；一直這樣的話，請從右下角系統匣的 NekoRadar 圖示選「結束」，再重新開啟。`
+    : `讀不到${what}，這部分先空著，其他功能照常可以用。按「重新載入」可以再試一次。` };
+}
+function showBootTrouble(t) {
+  const box = $("#boot-notice");
+  box.replaceChildren(h("div", { class: "msg" }, t.text),
+    h("button", { class: "btn small", onclick: () => location.reload() }, "重新載入"));
+  box.hidden = false;
+}
+
 async function boot() {
   $$("[data-icon]").forEach((i) => i.append(icon(i.dataset.icon)));
   $("#scan-btn").prepend(icon("refresh"));
   $$(".nav").forEach((n) => { n.tabIndex = 0; n.setAttribute("data-click", ""); n.title = n.textContent.trim(); });
   $$(".nav").forEach((n) => n.addEventListener("click", () => setView(n.dataset.view)));
   $("#scan-btn").addEventListener("click", () => startScan());
-  S.info = await call("info");
-  const c = await call("get_config");
-  S.config = c.config; S.ui = c.ui;
+  const loaded = await bootLoad();
+  S.info = loaded.info;
+  if (loaded.config) { S.config = loaded.config.config; S.ui = loaded.config.ui; }
   applyTheme();
-  await refreshSteam();
-  await refreshEpic();
-  await refreshState();
-  await loadDeals();
+  const trouble = bootTrouble(loaded.failed, S.state?.config_error);
+  if (trouble) showBootTrouble(trouble);
+  if (trouble?.fatal) return;  // the pages need both; the notice says what to do
   updateBadge();
   setView("deals");
   setInterval(() => { if (!document.hidden) refreshState(); }, 30000);

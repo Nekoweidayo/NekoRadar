@@ -69,6 +69,8 @@ def http_reason(err: Exception, store: str = "") -> str:
     s = store + (" " if store[-1:].isascii() else "")      # 「Steam 伺服器」, 「商店伺服器」
     status = getattr(err, "status", None)
     if status is None:
+        if getattr(err, "kind", "") == "bad_body":
+            return f"{s}回傳的內容不完整或看不懂"
         if getattr(err, "kind", "") == "connect_timeout":
             return f"{s}一直沒有接受連線（可能是網路或防火牆問題）"
         if getattr(err, "kind", "") == "timeout":
@@ -91,7 +93,7 @@ def http_detail(err: Exception) -> str:
         return f"HTTP {status}"
     kind = getattr(err, "kind", "")
     return ("連線逾時" if kind == "timeout" else "建立連線逾時" if kind == "connect_timeout"
-            else f"連線失敗：{err}")
+            else "回應不是 JSON" if kind == "bad_body" else f"連線失敗：{err}")
 
 
 def http_advice(err: Exception) -> str:
@@ -101,7 +103,7 @@ def http_advice(err: Exception) -> str:
     kind = getattr(err, "kind", "")
     if kind == "connect_timeout":
         return "如果一直這樣，請檢查這台電腦的網路"
-    if kind != "timeout":
+    if kind not in ("timeout", "bad_body"):
         return "如果一直連不上，請檢查這台電腦的網路"
     return "不用做任何事"
 

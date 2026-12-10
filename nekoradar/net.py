@@ -44,7 +44,8 @@ class HttpError(Exception):
     """status is the HTTP status, or None when no answer came back. Then kind says why:
     "timeout" (connected, but no answer within `after` seconds), "connect_timeout" (the connection
     itself timed out, e.g. WinError 10060: mostly this computer's network or firewall) or
-    "connect" (could not reach the host).
+    "connect" (could not reach the host) or "bad_body" (an answer came, but not the JSON asked for:
+    e.g. an empty page while Steam is busy; then status is None too).
     maybe_sent: a POST failed after it may already have reached the server (a timeout, a dropped
     connection, a 5xx). It was not retried, so a notification is never sent twice; it may have
     arrived or not."""
@@ -103,7 +104,10 @@ class Http:
             self._last[host] = time.monotonic()
 
     def request(self, url: str, params: dict[str, Any] | None = None, *, method: str = "GET",
-                data: bytes | None = None, headers: dict[str, str] | None = None) -> bytes:
+                data: bytes | None = None, headers: dict[str, str] | None = None,
+                parse: Callable[[bytes], Any] | None = None) -> Any:
+        """The answer's bytes, or parse(bytes). A ValueError from parse (an empty or cut-off answer)
+        counts as a failed try, retried like a 5xx: a GET only, never a POST."""
         if params:
             url += ("&" if "?" in url else "?") + urllib.parse.urlencode(params, doseq=True)
         parts = urllib.parse.urlsplit(url)
@@ -124,7 +128,7 @@ class Http:
             req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    return resp.read()
+                    body = resp.read()
             except urllib.error.HTTPError as e:
                 last_err = HttpError(url, e.code, e.reason,
                                      maybe_sent=not idempotent and e.code >= 500)
@@ -142,6 +146,17 @@ class Http:
                     log.warning("%s %s failed after it may have been sent; not retrying: %s", method, host, last_err)
                     raise last_err from None
                 delay = 0
+            else:
+                if parse is None:
+                    return body
+                try:
+                    return parse(body)
+                except ValueError as e:  # the answer came, but is not what was asked for (empty, cut off)
+                    last_err = HttpError(url, None, f"回應的內容看不懂（{len(body)} bytes）：{e}",
+                                         kind="bad_body", maybe_sent=not idempotent)
+                    if last_err.maybe_sent:
+                        raise last_err from None
+                delay = 0
             if attempt < self.retries:
                 delay = max(delay, 2 ** (attempt + 1) + random.random())
                 log.warning("retry %s in %.1fs: %s", host, delay, last_err)
@@ -156,7 +171,7 @@ class Http:
         raise last_err
 
     def get_json(self, url: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
-        return json.loads(self.request(url, params, **kw).decode("utf-8"))
+        return self.request(url, params, parse=lambda b: json.loads(b.decode("utf-8")), **kw)
 
     def post_json(self, url: str, payload: Any, headers: dict[str, str] | None = None) -> bytes:
         hdrs = {"Content-Type": "application/json"}

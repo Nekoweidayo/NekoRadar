@@ -290,7 +290,7 @@ EDGE_PATHS = (r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
               r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe")
 HANDED_OFF = 3.0   # s: Edge returning this fast (exit code 0) passed the address to a window already open
 LOGIN_WAIT = 15 * 60   # s: stop waiting for the sign-in window after this (the BUSY lock is released)
-LOGIN_WAIT_TEXT = "登入視窗開太久，已停止等待。登入完成後關掉那個 Edge 視窗，再按一次「登入 Epic」"
+LOGIN_WAIT_TEXT = "登入視窗開太久，已停止等待。還要登入的話，在那個 Edge 視窗登入後關掉它，再按一次「登入 Epic」確認。"
 CHECK_TIMEOUT = 25.0   # s, for the account page to settle
 SETTLE = 6.0           # s on the account page (not a verification page) before it counts as signed in
 CHALLENGE_TITLE = re.compile(r"just a moment|attention required|請稍候|请稍候|稍候|checking your browser", re.I)

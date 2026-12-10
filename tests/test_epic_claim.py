@@ -1332,7 +1332,7 @@ class ClaimerLoginTest(unittest.TestCase):
 
     def test_waiting_too_long_says_what_to_do(self):
         # The window is still open: close it first, or the next press only hands off to it.
-        self.assertEqual(pwd.LOGIN_WAIT_TEXT, "登入視窗開太久，已停止等待。登入完成後關掉那個 Edge 視窗，再按一次「登入 Epic」")
+        self.assertEqual(pwd.LOGIN_WAIT_TEXT, "登入視窗開太久，已停止等待。還要登入的話，在那個 Edge 視窗登入後關掉它，再按一次「登入 Epic」確認。")
 
 
 class LoginStatusTest(unittest.TestCase):
@@ -1451,7 +1451,7 @@ const row = (...kids) => h("div", { class: "row" }, ...kids);
         import jsrun
         group = jsrun.source().split("\n")
         group = next(line for line in group if "const group = (title, ...rows) =>" in line).strip()
-        consts = [jsrun.const(n) for n in ("EPIC_BETA", "EPIC_BETA_SEMI", "EPIC_BETA_CONSENT",
+        consts = [jsrun.const(n) for n in ("EPIC_BETA", "EPIC_BETA_CONSENT",
                                            "EPIC_CHECKING", "EPIC_UNKNOWN_HINT")]
         run = f"""function run(st) {{ {group} S.epic = st; return dump(epicGroup(group, row, {{settings: {{}}}}, null)); }}
 let modal = null; function openModal(title, body) {{ modal = body; return () => {{}}; }}
@@ -1478,12 +1478,20 @@ function consent(st) {{ epicConsentBox(st); return dump(modal); }}"""
             [title] = self.find(tree, "h3")
             self.assertEqual(self.text(title), "Epic 自動領取Beta")
             [tag] = [k for k in title["kids"][0]["kids"] if not isinstance(k, str)]
-            self.assertEqual((tag["cls"], self.text(tag)), ("mode-tag", "Beta"))   # the existing tag style
+            # The existing tag, in grey: orange is for states the user has to act on.
+            self.assertEqual((tag["cls"], self.text(tag)), ("mode-tag neutral", "Beta"))
             body = self.text(tree)
-            self.assertIn("試驗性功能：Epic 改版時可能會失效", body)
-            # Only automatic mode can fail over to opening the checkout page.
-            self.assertEqual("失效時會改成打開結帳頁讓你自己按" in body, automatic)
+            self.assertIn("試驗性功能：Epic 改版時可能會失效。", body)
+            self.assertNotIn("失效時會改成", body)   # the line above already says what happens
             self.assertIn("這是試驗性（Beta）功能，Epic 改版時可能會失效。", self.text(dialog))
+
+    def test_tag_and_reconsent_colors(self):
+        import jsrun
+        css = (jsrun.APP_JS.parent / "style.css").read_text(encoding="utf-8")
+        self.assertIn(".mode-tag.neutral { color: var(--muted); }", css)
+        # More specific than `.setting .txt small` (grey), so the reconsent line keeps --text.
+        self.assertRegex(css, r"\.setting \.txt \.reconsent-line \{[^}]*color: var\(--text\)")
+        self.assertNotIn('reconsent ? h("br")', jsrun.function("epicGroup"))   # it's a block already
 
     def test_the_consent_itself_is_unchanged(self):
         # The Beta sentence explains, it doesn't widen what is agreed to: no new consent version.

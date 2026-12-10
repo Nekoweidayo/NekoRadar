@@ -90,6 +90,7 @@ class Controller:
             if self.store is None:
                 self.store = Store(paths.db_file(cfg.resolve(cfg.settings["data_dir"])))
             self.app = App(cfg, store=self.store)
+            self.app.interactive = True
             self.config_error = None
         self._wake.set()  # intervals may have changed
 

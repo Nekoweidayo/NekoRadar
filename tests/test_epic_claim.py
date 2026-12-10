@@ -968,6 +968,7 @@ class LoginWindowTest(unittest.TestCase):
             self.open(60, wait_error=subprocess.TimeoutExpired("msedge", 900),
                       check=lambda folder: self.fail("checked after giving up"))
         self.assertNotIsInstance(e.exception, drv.DriverUnavailable)
+        self.assertEqual(str(e.exception), pwd.LOGIN_WAIT_TEXT)
         self.assertEqual(pwd.LOGIN_WAIT, 15 * 60)
 
     def test_timeout_releases_the_busy_lock(self):
@@ -1186,6 +1187,9 @@ class CheckoutNavigatingTest(unittest.TestCase):
             return s == "login"
 
         def button():
+            self.buttons = getattr(self, "buttons", 0) + 1
+            if self.buttons > 1000:
+                raise AssertionError("open_checkout keeps looking without waiting")
             s = step() if not looks else looks[-1]
             if isinstance(s, Exception):
                 raise s
@@ -1227,6 +1231,21 @@ class CheckoutNavigatingTest(unittest.TestCase):
             st = real.open_checkout(NS, OFFER)
         self.assertEqual(st.kind, drv.UNKNOWN)
         self.assertGreater(self.clock.now, 20.0)   # it waited for FIND_TIMEOUT, not a busy loop
+        self.assertLessEqual(self.buttons, 25)     # about one look a second
+
+    def test_its_waits_fall_back_to_sleeping(self):
+        # The checkout wait goes through _pause too: wait_for_timeout refusing mid-navigation sleeps.
+        patch, real = self.driver(["wait", "wait", "ready"])
+        real._page.wait_for_timeout.side_effect = NAV_ERROR
+        with patch:
+            self.assertEqual(real.open_checkout(NS, OFFER).kind, drv.READY)
+        self.assertEqual(self.clock.slept, [1.0, 1.0])
+
+    def test_a_navigation_between_two_sign_in_stretches_restarts_the_timer(self):
+        # LOGIN_SETTLE 2 s, 0.5 s per look on /id/: 1.5 s, a navigation, 1.5 s, then the order page.
+        patch, real = self.driver(["login"] * 3 + [NAV_ERROR] + ["login"] * 3 + ["ready"])
+        with patch:
+            self.assertEqual(real.open_checkout(NS, OFFER).kind, drv.READY)
 
     def test_closing_the_window_on_the_sign_in_page_fails_not_signed_out(self):
         patch, real = self.driver(["login"])
@@ -1273,6 +1292,18 @@ class PauseTest(unittest.TestCase):
         self.assertFalse(pwd._navigating(RuntimeError("Timeout 5000ms exceeded.\nCall log:\n  - retrying: frame was detached")))
         self.assertTrue(pwd._navigating(NAV_ERROR))
         self.assertTrue(pwd._navigating(RuntimeError("Frame was detached\nCall log:\n  - ...")))
+
+    def test_each_navigation_phrase(self):
+        for msg in ("Execution context was destroyed, most likely because of a navigation",
+                    "page.title: Execution context was destroyed",
+                    "locator.count: Frame was detached",
+                    "Protocol error: most likely because of a navigation"):
+            with self.subTest(msg):
+                self.assertTrue(pwd._navigating(RuntimeError(msg)))
+        for phrase in ("most likely because of a navigation", "frame was detached", "execution context was destroyed"):
+            with self.subTest(phrase):
+                self.assertRegex(phrase, pwd.NAVIGATING)
+                self.assertTrue(pwd._navigating(RuntimeError(phrase.capitalize())))
 
 
 class DriverWindowTest(unittest.TestCase):
@@ -1420,8 +1451,13 @@ class CheckingToastTest(unittest.TestCase):
         stubs = ("const window = {}; const toasts = []; const S = { view: 'x' };"
                  "function toast(msg, kind) { toasts.push([msg, kind]); }"
                  "function refreshEpic() { return Promise.resolve(); } function rerender() {}")
-        run = "function run() { window.nd.onEvent('epic_login_checking', {}); return toasts; }"
-        [toasts] = jsrun.call([stubs, jsrun.const("EPIC_CHECKING"), nd, run], "run", [[]])
+        run = "function run(kind, data) { toasts.length = 0; window.nd.onEvent(kind, data); return toasts.slice(); }"
+        pieces = [stubs, jsrun.const("EPIC_CHECKING"), jsrun.const("EPIC_UNKNOWN_HINT"), nd, run]
+        toasts, unknown = jsrun.call(pieces, "run", [["epic_login_checking", {}], ["epic_login", {"ok": None}]])
+        self.assertEqual(len(unknown), 1)
+        self.assertEqual(unknown[0][1], "info")
+        self.assertIn("無法確認是否已登入", unknown[0][0])
+        self.assertIn("打開視窗看看", unknown[0][0])
         self.assertEqual(len(toasts), 1)
         self.assertEqual(toasts[0][1], "info")
         self.assertIn("請不要關掉", toasts[0][0])
@@ -1447,7 +1483,7 @@ function fmtTime() { return "12/10 10:00"; }
 const row = (...kids) => h("div", { class: "row" }, ...kids);
 """
 
-    def draw(self, automatic):
+    def draw(self, automatic, **status):
         import jsrun
         group = jsrun.source().split("\n")
         group = next(line for line in group if "const group = (title, ...rows) =>" in line).strip()
@@ -1456,7 +1492,7 @@ const row = (...kids) => h("div", { class: "row" }, ...kids);
         run = f"""function run(st) {{ {group} S.epic = st; return dump(epicGroup(group, row, {{settings: {{}}}}, null)); }}
 let modal = null; function openModal(title, body) {{ modal = body; return () => {{}}; }}
 function consent(st) {{ epicConsentBox(st); return dump(modal); }}"""
-        st = {"automatic": automatic, "consented": False, "consent_text": "說明", "profile": False}
+        st = {"automatic": automatic, "consented": False, "consent_text": "說明", "profile": False, **status}
         pieces = [self.FAKE_DOM, "const S = {};", *consts, jsrun.function("h"), jsrun.function("epicGroup"),
                   jsrun.function("epicConsentBox"), run, "const setTimeout = () => 0;"]
         return (jsrun.call(pieces, "run", [[st]])[0], jsrun.call(pieces, "consent", [[st]])[0])
@@ -1484,6 +1520,16 @@ function consent(st) {{ epicConsentBox(st); return dump(modal); }}"""
             self.assertIn("試驗性功能：Epic 改版時可能會失效。", body)
             self.assertNotIn("失效時會改成", body)   # the line above already says what happens
             self.assertIn("這是試驗性（Beta）功能，Epic 改版時可能會失效。", self.text(dialog))
+
+    @unittest.skipUnless(__import__("jsrun").NODE, "Node.js is not installed")
+    def test_the_account_row_while_checking(self):
+        tree, _ = self.draw(True, profile=True, logged_in=True, login_checking=True)
+        body = self.text(tree)
+        self.assertIn("正在確認是否已登入", body)
+        self.assertIn("這段時間自動領取暫停", body)
+        self.assertNotIn("已登入（", body)   # not the last result while a new check runs
+        tree, _ = self.draw(True, profile=True, logged_in=None)
+        self.assertIn("登入狀態不明：按「登入 Epic」打開視窗看看", self.text(tree))
 
     def test_tag_and_reconsent_colors(self):
         import jsrun

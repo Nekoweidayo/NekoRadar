@@ -40,7 +40,11 @@ jobs:
             git worktree add --orphan -b price-data data
           fi
 
+      # A run where too many search pages failed exits with 1 after saving what it did collect:
+      # commit that anyway, then mark the run failed (last step) so it shows in the Actions tab.
       - name: Collect prices
+        id: collect
+        continue-on-error: true
         run: python tools/price_collector.py --data data --cc tw
 
       - name: Commit
@@ -52,3 +56,9 @@ jobs:
           if git diff --cached --quiet; then echo "no changes"; exit 0; fi
           git commit -q -m "Prices $(date -u +'%Y-%m-%d %H:%M') UTC"
           git push origin HEAD:price-data
+
+      - name: Fail the run if collecting failed
+        if: steps.collect.outcome == 'failure'
+        run: |
+          echo "::error::price_collector.py failed; what it collected (if anything) was committed. See the Collect prices step."
+          exit 1

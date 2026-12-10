@@ -292,17 +292,45 @@ class SteamSearch(SteamSource):
         {"key": "pages", "label": "抓幾頁（每頁 50 款）", "type": "number"},
     ] + SteamSource.schema
 
+    # skip_failed_pages (not in the settings page; the price collector uses it): a page that still
+    # fails after the retries is skipped and listed in failed_pages instead of failing the whole
+    # search. After this many failed pages in a row Steam is down: the rest count as failed too.
+    MAX_FAILED_IN_A_ROW = 5
+
     def targets(self) -> tuple[list[int], list[tuple[str, int]]]:
         ids: list[int] = []
         others: list[tuple[str, int]] = []
         size = int(self.cfg["page_size"])
         pages = int(self.cfg["pages"])
+        skip = bool(self.cfg.get("skip_failed_pages"))
+        self.failed_pages: list[int] = []   # 0-based
+        self.pages_done = 0                 # pages read or given up on
+        in_a_row = 0
         for page in range(pages):
+            if page >= pages:  # shrunk to the real count below, and the last page was skipped
+                break
             self.step(f"搜尋特價，第 {page + 1}/{pages} 頁", 0.3 * page / pages)
             params = {**self.cfg["params"], "cc": self.cfg["cc"], "l": self.cfg["language"],
                       "infinite": 1, "json": 1, "start": page * size, "count": size}
-            data = self.ctx.http.get_json(SEARCH, params)
-            rows = parse_search_html(data.get("results_html", ""))
+            try:
+                data = self.ctx.http.get_json(SEARCH, params)
+                rows = parse_search_html(data.get("results_html", ""))
+            except Exception as e:
+                if not skip:
+                    raise
+                self.failed_pages.append(page)
+                self.pages_done += 1
+                in_a_row += 1
+                self.log.warning("search page %d/%d failed, skipped: %s", page + 1, pages, e)
+                if in_a_row >= self.MAX_FAILED_IN_A_ROW:
+                    self.failed_pages += range(page + 1, pages)
+                    self.pages_done = pages
+                    self.log.error("%d search pages in a row failed; not trying the other %d",
+                                   in_a_row, pages - page - 1)
+                    break
+                continue
+            in_a_row = 0
+            self.pages_done += 1
             ids += [r["appid"] for r in rows]
             others += parse_search_others(data.get("results_html", ""))
             if (page + 1) * size >= int(data.get("total_count") or 0) or not rows:

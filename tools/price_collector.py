@@ -28,6 +28,9 @@ from nekoradar.store import Store  # noqa: E402
 
 log = logging.getLogger("collector")
 FORMAT = 1
+# More search pages than this share failed (after the retries): the run is marked failed so it shows
+# in the Actions tab, after saving what it did collect.
+MAX_FAILED_SHARE = 0.5
 
 
 class PatientHttp(Http):
@@ -93,25 +96,45 @@ def main(argv: list[str] | None = None) -> int:
     cfg = {"cc": args.cc, "language": "english", "params": {"specials": 1},
            "pages": args.max_pages, "page_size": 100, "only_discounted": True,
            "bundles": False}  # the shared data is per app id; bundles have none
+    # A search page that still fails after the retries (an empty answer from a busy Steam) is
+    # skipped, so one bad page does not throw away the whole run.
+    search = SteamSearch("collector", {**cfg, "skip_failed_pages": True}, ctx)
     # Only games: the shared data is per app id, so packages and bundles ("sub1", "bundle2") are left out
     # even if the source ever returns them.
-    on_sale = [d for d in SteamSearch("collector", cfg, ctx).fetch() if d.extra.get("steam_appid")]
+    on_sale = [d for d in search.fetch() if d.extra.get("steam_appid")]
+    failed, tried = len(search.failed_pages), search.pages_done
+    if failed:
+        log.error("%d of %d search pages failed and were skipped: %s", failed, tried,
+                  ", ".join(str(p + 1) for p in search.failed_pages[:50]))
     if not on_sale:
         log.error("Steam returned no discounted games; not touching the data")
         return 1
     log.info("%d games on sale", len(on_sale))
 
     # games that were on sale last time but no longer show up: look them up again
+    # (this also covers the games on a skipped page: looked up one by one instead)
     current = {int(d.extra.get("steam_appid") or d.id) for d in on_sale}
     gone = [a for a in index.get("on_sale", []) if a not in current]
-    ended = SteamApps("collector", {**cfg, "appids": gone, "only_discounted": False}, ctx).fetch() if gone else []
-    log.info("%d left the sale list, %d found again", len(gone), len(ended))
+    ok = True
+    try:
+        ended = SteamApps("collector", {**cfg, "appids": gone, "only_discounted": False}, ctx).fetch() if gone else []
+        log.info("%d left the sale list, %d found again", len(gone), len(ended))
+        # still discounted (their search page was skipped): keep them in the index to check next time
+        current |= {int(d.extra.get("steam_appid") or d.id) for d in ended if d.discount_pct > 0}
+    except Exception as e:
+        log.error("looking up the %d games that left the sale list failed: %s", len(gone), e)
+        ended, ok = [], False
+        current |= set(gone)  # look them up again next time
 
     written = sum(record(folder, d, now) for d in on_sale + ended)
     index_path.write_text(json.dumps({"format": FORMAT, "cc": args.cc, "updated": now,
                                       "on_sale": sorted(current)}, separators=(",", ":")), encoding="utf-8")
     log.info("%d files changed", written)
-    return 0
+    if tried and failed / tried > MAX_FAILED_SHARE:
+        log.error("more than %d%% of the search pages failed; the data collected is saved, but this run "
+                  "counts as failed", MAX_FAILED_SHARE * 100)
+        return 1
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

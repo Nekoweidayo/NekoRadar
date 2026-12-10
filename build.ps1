@@ -4,8 +4,9 @@
 # -WithEpicAutoClaim: bundle Playwright (requirements-epic.txt) so Epic giveaways can be claimed
 #   fully automatically. Without it Playwright is left out even if the venv has it, and the app
 #   offers only the semi-automatic Epic claim (notify + open the checkout page). Playwright's
-#   Windows wheel carries its own Node.js driver: expect roughly +40 MB in the installer / zip
-#   and +115 MB installed (Playwright 1.65.3). No browser is bundled either way; it uses the system Microsoft Edge.
+#   Windows wheel carries its own Node.js driver. Measured with Playwright 1.65.3: the app folder
+#   grows from about 40 MB to 154 MB (+114 MB) and the zip from 21.7 MB to 65.3 MB (+44 MB);
+#   the installer grows by a similar amount as the zip. No browser is bundled either way; it uses the system Microsoft Edge.
 param([switch]$WithEpicAutoClaim)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot

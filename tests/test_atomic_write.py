@@ -38,6 +38,15 @@ class WriteAtomicTest(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), b"\x00new")
         self.assertEqual(self.leftovers(), [])
 
+    def test_the_temp_file_is_in_the_same_folder(self):
+        """os.replace is only a quick, whole swap within one folder (one drive)."""
+        real_replace = os.replace
+        with mock.patch("os.replace", side_effect=real_replace) as replace:
+            paths.write_atomic(self.path, "x")
+        src, dst = replace.call_args.args
+        self.assertEqual(Path(src).parent, Path(dst).parent)
+        self.assertEqual(Path(dst), self.path)
+
     def test_flushes_to_disk_before_the_rename(self):
         order = []
         real_fsync, real_replace = os.fsync, os.replace

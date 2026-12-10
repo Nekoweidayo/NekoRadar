@@ -54,6 +54,13 @@ class HistoryTest(unittest.TestCase):
         h.http.routes.clear()  # second call must come from the cache
         self.assertEqual(h.merged(DEAL, []), [])
 
+    def test_an_unreadable_shared_file_is_nothing_and_not_offline(self):
+        """Not JSON (net: kind "bad_body"): no points, and the next chart still asks (not offline)."""
+        bad = HttpError(f"{SHARED_URL}/steam/tw/10.json", None, "回應的內容看不懂", kind="bad_body")
+        h, _ = history({f"{SHARED_URL}/steam/tw/10.json": bad})
+        self.assertEqual(h.merged(DEAL, []), [])
+        self.assertTrue(h._online())
+
     def test_itad_history(self):
         lookup = {"found": True, "game": {"id": "abc-123"}}
         hist = [{"timestamp": "2024-11-21T18:00:00+00:00", "shop": {"id": 61},

@@ -125,6 +125,15 @@ class SkipFailedPagesTest(unittest.TestCase):
         self.assertEqual(steam.searched, [0, 1, 2])
         self.assertEqual((s.failed_pages, s.pages_done), ([2], 3))
 
+    def test_a_good_page_resets_the_count_in_a_row(self):
+        """12 pages, every other one of the first ten broken: never 5 in a row, so all 12 are tried."""
+        steam = FakeSteam(12, bad={0, 2, 4, 6, 8})
+        with self.assertLogs("nekoradar.source.t", "WARNING"):
+            s, ids = self.search(steam, pages=12)
+        self.assertEqual(steam.searched, list(range(12)))
+        self.assertEqual(s.failed_pages, [0, 2, 4, 6, 8])
+        self.assertEqual(len(ids), 7 * 3)
+
     def test_many_failures_in_a_row_stop_the_search(self):
         steam = FakeSteam(20, bad=set(range(2, 20)))
         with self.assertLogs("nekoradar.source.t", "WARNING"):
@@ -228,9 +237,33 @@ class FailedBatchTest(CollectorCase):
         steam = FakeSteam(1, bad_batches={1})                       # batch 0: search, batch 1: the lookup
         with self.assertLogs("collector", "ERROR"):
             code, files, index = self.run_collector(steam, index=[5001, 5002])
+        self.assertEqual(code, 0)                                   # 1 failed of 1 page + 2 batches
         self.assertEqual(files, [1, 2, 3])
         self.assertEqual(index["on_sale"], [1, 2, 3, 5001, 5002])
         self.assertEqual(self.saved, "saved=true\n")
+
+    def test_a_lookup_that_fails_too_often_fails_the_run_and_keeps_the_games(self):
+        """Looking up the games that left the sale list fails (both batches): the run returns 1,
+        those games stay in the index for next time, and what the search found is written."""
+        steam = FakeSteam(1, bad_batches={1, 2, 3})                 # batch 0: search, 1-3: the lookup
+        gone = list(range(5001, 5121))                              # 120 games: batches of 50, 50, 20
+        with self.assertLogs("collector", "ERROR"):
+            code, files, index = self.run_collector(steam, index=gone)
+        self.assertEqual(code, 1)                                   # 3 failed of 1 page + 4 batches
+        self.assertEqual(files, [1, 2, 3])
+        self.assertEqual(index["on_sale"], [1, 2, 3, *gone])
+        self.assertEqual(self.saved, "saved=true\n")
+
+    def test_exactly_half_failing_still_counts_as_a_good_run(self):
+        """2 of 4 requests failed (page 2 of 2, and the one lookup batch): half is not "more than
+        half", so the run is still good (MAX_FAILED_SHARE = 0.5)."""
+        steam = FakeSteam(2, size=30, bad={1}, bad_batches={1})      # batch 0: search, 1: the lookup
+        with self.assertLogs("collector", "ERROR"):
+            code, files, _ = self.run_collector(steam, index=list(range(5001, 5011)))
+        self.assertEqual((steam.searched, steam.batches), ([0, 1], 2))
+        self.assertEqual(code, 0)
+        self.assertEqual(len(files), 30)
+        self.assertEqual(price_collector.MAX_FAILED_SHARE, 0.5)
 
     def test_saved_is_only_written_once_the_index_is(self):
         steam = FakeSteam(2)

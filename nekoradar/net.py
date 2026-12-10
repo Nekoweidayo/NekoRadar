@@ -82,7 +82,14 @@ def _never_sent(e: BaseException) -> bool:
     the connection was refused or timed out (kind "connect_timeout"), there is no route to the
     host, or the TLS handshake failed (a bad certificate too). urllib wraps all of these in
     URLError. A dropped connection (reset, aborted) or a timeout while waiting for the answer may
-    come after the server already got the request, so it is not one of these."""
+    come after the server already got the request, so it is not one of these.
+
+    The trade-off: urllib wraps in URLError whatever fails in h.request(), which is connecting
+    *and* sending the request. So a timeout or TLS error there could in theory come after part of
+    the body went out. A notification is a few KB, which the socket buffer takes in one go, so a
+    send that times out halfway practically never happens; treating every such timeout as "may
+    have arrived" would instead lose, for good, notifications that surely never left (e.g. a
+    firewall dropping the connection). So these are retried."""
     if not isinstance(e, urllib.error.URLError) or isinstance(e, urllib.error.HTTPError):
         return False
     reason = e.reason

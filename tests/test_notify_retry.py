@@ -102,6 +102,19 @@ class PostRetryTest(unittest.TestCase):
             self.assertEqual(client.get_json("https://store.steampowered.com/x"), {})
         self.assertEqual(urlopen.call_count, 2)
 
+    def test_a_real_connect_timeout_is_retried(self):
+        """A real socket to an address that never answers (10.255.255.1, not routed): the connection
+        times out (or is unreachable) before anything is sent, so the POST is tried again."""
+        import urllib.request
+        http = Http(min_interval=0, retries=1, timeout=0.3)
+        with mock.patch("urllib.request.urlopen", wraps=urllib.request.urlopen) as urlopen, \
+                mock.patch("time.sleep"):
+            with self.assertRaises(HttpError) as cm:
+                http.post_json("http://10.255.255.1:9/hook", {"a": 1})
+        self.assertEqual(urlopen.call_count, 2)
+        self.assertFalse(cm.exception.maybe_sent)
+        self.assertIn(cm.exception.kind, ("connect_timeout", "connect"))
+
     def test_a_get_still_retries_a_timeout(self):
         http = Http(min_interval=0, retries=2)
         with mock.patch("urllib.request.urlopen",
@@ -150,6 +163,57 @@ class PartialSendTest(unittest.TestCase):
         with self.assertRaises(PartialSend) as cm:
             n.send("r", [{"title": str(i)} for i in range(5)])
         self.assertEqual(cm.exception.sent, 2)
+        with self.subTest("the third may have arrived"):
+            calls.clear()
+
+            class Unsure:
+                def request(self, url, **kw):
+                    calls.append(kw["data"])
+                    if len(calls) == 3:
+                        raise HttpError(url, None, "timed out", kind="timeout", maybe_sent=True)
+            n.http = Unsure()
+            with self.assertRaises(PartialSend) as cm:
+                n.send("r", [{"title": str(i)} for i in range(5)])
+            self.assertEqual(cm.exception.sent, 3)
+
+
+class BatchedWithUnsureTest(unittest.TestCase):
+    """notify = ["hook", "toast"]: the hook times out (may have arrived), the toast waits for the
+    batch. The deals are marked notified before the batch decides, so they never go out again."""
+
+    def test_an_unsure_hook_is_not_resent_after_the_batch(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "config.toml"
+        path.write_text(CONFIG.replace('default_notify = ["hook"]', 'default_notify = ["hook", "toast"]')
+                        + '\n[notifiers.toast]\ntype = "windows_toast"\n', encoding="utf-8")
+        app = App(load(path), http=FakeHttp(), store=Store(":memory:"))
+        self.addCleanup(app.store.close)
+        app.notifiers["hook"].http = Http(min_interval=0, retries=3)
+        toast = app.notifiers["toast"]
+        self.assertTrue(toast.batch)
+        for batch_ok in (False, True):
+            with self.subTest(batch_ok=batch_ok):
+                app.store.db.execute("DELETE FROM notified")
+                batches = []
+                fail = OSError("toast down")
+
+                def send_batch(groups):
+                    batches.append(groups)
+                    if not batch_ok:
+                        raise fail
+                with mock.patch.object(toast, "send_batch", side_effect=send_batch), \
+                        mock.patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")) as urlopen, \
+                        mock.patch("time.sleep"):
+                    app.scan()
+                self.assertEqual(urlopen.call_count, 1)
+                self.assertEqual(len(batches), 1)
+                self.assertTrue(app.store.notified_keys())        # marked although the toast failed
+                with mock.patch.object(toast, "send_batch") as again, \
+                        mock.patch("urllib.request.urlopen") as urlopen:
+                    app.scan()
+                self.assertEqual(urlopen.call_count, 0)           # the hook is not sent again
+                again.assert_not_called()
 
 
 class NoticeWordsTest(unittest.TestCase):

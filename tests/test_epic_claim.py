@@ -1043,51 +1043,242 @@ class MinimizedWindowTest(unittest.TestCase):
         self.assertNotIn("args", pw.chromium.launch_persistent_context.call_args.kwargs)
 
 
-class CheckLoginNavigatingTest(unittest.TestCase):
-    """A page that is navigating (Cloudflare just let it through) makes title()/frames raise:
-    the check starts settling over and keeps looking, instead of giving up with None."""
+class FakeTime:
+    """A clock that only moves when the code under test waits: timing tests without real waits.
+    Gives up (raises) when it is asked too often without moving, so a busy loop fails, not hangs."""
 
-    def run_check(self, fails, timeout=5.0):
+    def __init__(self):
+        self.now, self.idle, self.slept = 0.0, 0, []
+
+    def monotonic(self):
+        self.idle += 1
+        if self.idle > 10_000:
+            raise AssertionError("the loop spins without waiting")
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+        self.idle = 0
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.advance(seconds)
+
+    def time(self):
+        return NOW + self.now
+
+
+ACCOUNT_URL = "https://www.epicgames.com/account/personal"
+LOGIN_URL = "https://www.epicgames.com/id/login"
+NAV_ERROR = RuntimeError("Execution context was destroyed, most likely because of a navigation")
+
+
+class CheckLoginNavigatingTest(unittest.TestCase):
+    """check_login against a scripted page on a fake clock. Each look at the page takes one step
+    of the script: a URL (title 個人資料), or an exception raised while reading the page."""
+
+    def run_check(self, script, headless=False, settle=2.5, login_settle=2.5, timeout=25.0, page_waits=True):
         import contextlib
         import sys
         from unittest import mock
-        count = {"title": 0}
+        clock, looks, minimized = FakeTime(), [], []
 
         class Page:
-            url = "https://www.epicgames.com/account/personal"
             frames = []
 
             def goto(self, *a, **k):
                 pass
 
+            def _step(self):
+                return script[min(len(looks), len(script) - 1)]
+
+            @property
+            def url(self):
+                step = self._step()
+                return ACCOUNT_URL if isinstance(step, Exception) else step
+
             def title(self):
-                count["title"] += 1
-                if count["title"] <= fails:
-                    raise RuntimeError("Execution context was destroyed, most likely because of a navigation")
+                step = self._step()
+                looks.append(step)
+                if isinstance(step, Exception):
+                    raise step
                 return "個人資料 | Epic Games"
 
             def wait_for_timeout(self, ms):
-                time.sleep(0.02)
+                if not page_waits:
+                    raise NAV_ERROR
+                clock.advance(ms / 1000)
+
+        def minimized_seen(c, flag):
+            minimized.append(flag)
+            return c.pages[0]
 
         ctx = mock.Mock(pages=[Page()])
         fake_api = mock.Mock(sync_playwright=lambda: contextlib.nullcontext(mock.Mock()))
-        saved = (pwd.SETTLE, pwd.CHECK_TIMEOUT)
-        pwd.SETTLE, pwd.CHECK_TIMEOUT = 0.05, timeout
-        self.addCleanup(lambda: (setattr(pwd, "SETTLE", saved[0]), setattr(pwd, "CHECK_TIMEOUT", saved[1])))
+        saved = (pwd.SETTLE, pwd.CHECK_TIMEOUT, pwd.LOGIN_SETTLE)
+        pwd.SETTLE, pwd.CHECK_TIMEOUT, pwd.LOGIN_SETTLE = settle, timeout, login_settle
+        self.addCleanup(lambda: (setattr(pwd, "SETTLE", saved[0]), setattr(pwd, "CHECK_TIMEOUT", saved[1]),
+                                 setattr(pwd, "LOGIN_SETTLE", saved[2])))
         with mock.patch.dict(sys.modules, {"playwright.sync_api": fake_api}), \
+                mock.patch.object(pwd, "time", clock), \
                 mock.patch.object(pwd, "_launch", return_value=ctx), \
-                mock.patch.object(pwd, "_first_page", side_effect=lambda c, minimized: c.pages[0]), \
+                mock.patch.object(pwd, "_first_page", side_effect=lambda c, minimized: minimized_seen(c, minimized)), \
                 mock.patch.object(profile, "ensure", side_effect=lambda f=None: f):
-            return pwd.check_login(Path("x"), headless=True), count["title"]
+            result = pwd.check_login(Path("x"), headless=headless)
+        self.clock, self.looks, self.minimized = clock, looks, minimized
+        return result
+
+    def test_the_check_window_is_minimized(self):
+        self.assertIs(self.run_check([ACCOUNT_URL]), True)
+        self.assertEqual(self.minimized, [True])          # what the owner saw: a full-size window
+        self.run_check([ACCOUNT_URL], headless=True)
+        self.assertEqual(self.minimized, [False])
 
     def test_navigation_errors_are_waited_out(self):
-        result, looks = self.run_check(fails=3)
-        self.assertIs(result, True)
-        self.assertGreater(looks, 3)
+        self.assertIs(self.run_check([NAV_ERROR] * 3 + [ACCOUNT_URL]), True)
+        self.assertGreater(len(self.looks), 3)
 
     def test_still_navigating_at_the_deadline_is_unknown(self):
-        result, _ = self.run_check(fails=10 ** 6, timeout=0.3)
-        self.assertIsNone(result)
+        self.assertIsNone(self.run_check([NAV_ERROR], timeout=5.0))
+
+    def test_an_error_after_the_account_page_starts_settling_over(self):
+        # 1 s per look; SETTLE 2.5 s. Without the reset the third account look (t=3) would count from t=0.
+        self.assertIs(self.run_check([ACCOUNT_URL, ACCOUNT_URL, NAV_ERROR, ACCOUNT_URL]), True)
+        self.assertGreaterEqual(self.clock.now, 6.0)   # settled from t=3: t=3 + 2.5 -> decided at t=6
+
+    def test_leaving_the_sign_in_page_starts_its_timer_over(self):
+        # /id/ 2 s, /account/ once, /id/ 2 s: never 2.5 s in a row on /id/, so not "signed out".
+        script = [LOGIN_URL, LOGIN_URL, ACCOUNT_URL, LOGIN_URL, LOGIN_URL, ACCOUNT_URL]
+        self.assertIs(self.run_check(script, settle=1.5, login_settle=2.5), True)
+        self.assertIs(self.run_check([LOGIN_URL]), False)   # but staying there is
+
+    def test_pause_falls_back_to_sleeping(self):
+        # wait_for_timeout itself refuses (the page is navigating): the loop must still wait.
+        self.assertIsNone(self.run_check([NAV_ERROR], timeout=5.0, page_waits=False))
+        self.assertTrue(self.clock.slept)
+        self.assertTrue(all(s == 1.0 for s in self.clock.slept))
+        self.assertLessEqual(len(self.looks), 6)   # about one look a second, not a busy loop
+
+
+class CheckoutNavigatingTest(unittest.TestCase):
+    """open_checkout's wait for the order summary, on a fake clock: a sign-in page that is left and
+    comes back starts its timer over, and Playwright's "context destroyed" while coming back from
+    /id/ means "still navigating", not "the checkout page failed"."""
+
+    def driver(self, script):
+        from unittest import mock
+        clock = FakeTime()
+        real = pwd.PlaywrightDriver.__new__(pwd.PlaywrightDriver)
+        looks = []
+        page = mock.Mock()
+        page.wait_for_timeout.side_effect = lambda ms: clock.advance(ms / 1000)
+        page.url = f"https://store.epicgames.com/purchase?offers=1-{NS}-{OFFER}"
+        real._page = page
+
+        def step():
+            return script[min(len(looks), len(script) - 1)]
+
+        def login_page():
+            looks.append(step())
+            s = looks[-1]
+            if isinstance(s, Exception):
+                return False
+            return s == "login"
+
+        def button():
+            s = step() if not looks else looks[-1]
+            if isinstance(s, Exception):
+                raise s
+            return object() if s == "ready" else None
+        real._login_page = login_page
+        real._captcha = lambda: False
+        real._place_order_button = button
+        real._body_text = lambda: ""
+        real._total = lambda: (0.0, True)
+        saved = (pwd.LOGIN_SETTLE, pwd.FIND_TIMEOUT)
+        pwd.LOGIN_SETTLE, pwd.FIND_TIMEOUT = 2.0, 20_000
+        self.addCleanup(lambda: (setattr(pwd, "LOGIN_SETTLE", saved[0]), setattr(pwd, "FIND_TIMEOUT", saved[1])))
+        self.clock = clock
+        return mock.patch.object(pwd, "time", clock), real
+
+    def test_coming_back_from_sign_in_while_navigating(self):
+        patch, real = self.driver(["login", NAV_ERROR, "wait", "ready"])
+        with patch:
+            st = real.open_checkout(NS, OFFER)
+        self.assertEqual(st.kind, drv.READY)
+
+    def test_other_errors_still_fail_the_page(self):
+        patch, real = self.driver([RuntimeError("Target page, context or browser has been closed")])
+        with patch, self.assertRaises(drv.DriverError), self.assertLogs("nekoradar.epic", logging.WARNING):
+            real.open_checkout(NS, OFFER)
+
+    def test_leaving_the_sign_in_page_starts_its_timer_over(self):
+        # 0.5 s per look on /id/, 1 s elsewhere; LOGIN_SETTLE 2 s: 1.5 s, away, 1.5 s -> not LOGIN.
+        patch, real = self.driver(["login"] * 3 + ["wait"] + ["login"] * 3 + ["ready"])
+        with patch:
+            self.assertEqual(real.open_checkout(NS, OFFER).kind, drv.READY)
+        patch, real = self.driver(["login"])
+        with patch:
+            self.assertEqual(real.open_checkout(NS, OFFER).kind, drv.LOGIN)
+
+
+class DriverWindowTest(unittest.TestCase):
+    def make(self, headless):
+        import sys
+        from unittest import mock
+        seen = []
+        fake_api = mock.Mock()
+        with mock.patch.dict(sys.modules, {"playwright.sync_api": fake_api}), \
+                mock.patch.object(pwd, "_launch", return_value=mock.Mock()), \
+                mock.patch.object(pwd, "_first_page", side_effect=lambda ctx, minimized: seen.append(minimized)), \
+                mock.patch.object(profile, "ensure", side_effect=lambda f=None: f):
+            pwd.PlaywrightDriver(Path("x"), headless=headless)
+        return seen
+
+    def test_claim_window_is_minimized_unless_headless(self):
+        self.assertEqual(self.make(headless=False), [True])
+        self.assertEqual(self.make(headless=True), [False])
+
+    def test_profile_already_open_in_edge_is_unavailable_not_stuck(self):
+        # A sign-in window left open past LOGIN_WAIT: Edge hands the launch to that window and
+        # Playwright reports the target closed (seen with a real Edge): the claim goes manual.
+        import sys
+        from unittest import mock
+
+        class TargetClosedError(Exception):
+            pass
+        with mock.patch.dict(sys.modules, {"playwright.sync_api": mock.Mock()}), \
+                mock.patch.object(pwd, "_launch", side_effect=TargetClosedError("Target page, context or browser has been closed")), \
+                mock.patch.object(profile, "ensure", side_effect=lambda f=None: f), \
+                self.assertLogs("nekoradar.epic", logging.WARNING):
+            with self.assertRaises(drv.DriverUnavailable) as e:
+                pwd.PlaywrightDriver(Path("x"))
+        self.assertIn("可能已經開著", str(e.exception))
+        h = Harness(self, factory_error=drv.DriverUnavailable(str(e.exception)))
+        [r] = h.claimer.run([giveaway()], NOW)
+        self.assertEqual(r.outcome, epic_claim.MANUAL)
+        self.assertIn("可能已經開著", r.reason)
+        self.assertEqual(len(h.opened_urls), 1)   # the checkout page, for the user to press
+
+
+class ClaimerLoginTest(unittest.TestCase):
+    def test_on_check_is_passed_through(self):
+        from unittest import mock
+        h = Harness(self)
+        got = {}
+
+        def tell():
+            pass
+
+        def window(folder, on_check=None):
+            got["on_check"] = on_check
+            return True
+        with mock.patch.object(pwd, "login_window", side_effect=window):
+            self.assertIs(h.claimer.login(on_check=tell), True)
+        self.assertIs(got["on_check"], tell)
+
+    def test_waiting_too_long_says_what_to_do(self):
+        self.assertEqual(pwd.LOGIN_WAIT_TEXT, "登入視窗開太久，已停止等待；要登入請再按一次「登入 Epic」")
 
 
 class LoginStatusTest(unittest.TestCase):
@@ -1158,6 +1349,33 @@ class NotesReachTheWindowTest(unittest.TestCase):
         self.assertTrue(lost[0].endswith(note["epic"]))
         [plain] = run({"fetched": {"x": 1}, "errors": {}})
         self.assertEqual(plain[1], "ok")
+
+
+class CheckingToastTest(unittest.TestCase):
+    @unittest.skipUnless(__import__("jsrun").NODE, "Node.js is not installed")
+    def test_checking_event_makes_an_info_toast(self):
+        import jsrun
+        src = jsrun.source()
+        i = src.index("window.nd = {")
+        depth, j = 0, src.index("{", i)
+        for j in range(j, len(src)):
+            depth += {"{": 1, "}": -1}.get(src[j], 0)
+            if depth == 0:
+                break
+        nd = src[i:j + 1] + ";"
+        stubs = ("const window = {}; const toasts = []; const S = { view: 'x' };"
+                 "function toast(msg, kind) { toasts.push([msg, kind]); }"
+                 "function refreshEpic() { return Promise.resolve(); } function rerender() {}")
+        run = "function run() { window.nd.onEvent('epic_login_checking', {}); return toasts; }"
+        [toasts] = jsrun.call([stubs, jsrun.const("EPIC_CHECKING"), nd, run], "run", [[]])
+        self.assertEqual(len(toasts), 1)
+        self.assertEqual(toasts[0][1], "info")
+        self.assertIn("請不要關掉", toasts[0][0])
+        self.assertIn('class: `toast ${kind}`', jsrun.function("toast"))   # info -> .toast.info
+
+    def test_logout_is_off_while_signing_in_or_checking(self):
+        import jsrun
+        self.assertIn("disabled: !!(st.login_running || st.login_checking)", jsrun.function("epicGroup"))
 
 
 class ApiTest(unittest.TestCase):

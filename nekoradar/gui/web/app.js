@@ -1598,7 +1598,7 @@ function epicGroup(group, row, raw, saveSetting) {
     try { await call("epic_login"); toast("已打開 Epic 登入視窗。登入完成後關掉那個視窗就好。", "ok", 9000); await after(); }
     catch { loginBtn.disabled = false; }
   } }, st.logged_in === true ? "重新登入" : "登入 Epic");
-  const logoutBtn = h("button", { class: "btn plain", onclick: async () => {
+  const logoutBtn = h("button", { class: "btn plain", disabled: !!(st.login_running || st.login_checking), onclick: async () => {
     if (!(await confirmBox("登出並刪除 Epic 登入？", "會刪除自動領取用的專用 Edge 資料夾（包含 Epic 的登入資料）。之後要自動領取得重新登入。", "登出並刪除", true))) return;
     try { await call("epic_logout"); await after("已登出 Epic，並刪除登入資料"); } catch {}
   } }, "登出並刪除 Epic 登入");

@@ -48,6 +48,8 @@ LOAD_TIMEOUT = 45_000      # ms
 # s the sign-in page must stay up before it counts: with a saved sign-in, Epic can pass through
 # /id/ for a moment to renew the session and come back by itself.
 LOGIN_SETTLE = 6.0
+# Playwright's words for "the page went away under this call" (it is navigating): wait and look again.
+NAVIGATING = re.compile(r"execution context was destroyed|navigat|frame was detached", re.I)
 FIND_TIMEOUT = 20_000      # ms, for the order summary to appear
 RESULT_TIMEOUT = 40        # s, after pressing Place order
 
@@ -202,23 +204,31 @@ class PlaywrightDriver(d.Driver):
             deadline = time.monotonic() + FIND_TIMEOUT / 1000
             on_login = None   # since when the sign-in page has been showing
             while True:
-                if self._login_page():
-                    on_login = on_login or time.monotonic()
-                    if time.monotonic() - on_login >= LOGIN_SETTLE or time.monotonic() > deadline:
-                        return d.PageState(d.LOGIN)
-                    self._page.wait_for_timeout(500)
-                    continue
-                on_login = None
-                if self._captcha():
-                    return d.PageState(d.CAPTCHA)
-                if self._place_order_button() is not None:
-                    break
-                text = self._body_text()
+                try:
+                    if self._login_page():
+                        on_login = on_login or time.monotonic()
+                        if time.monotonic() - on_login >= LOGIN_SETTLE or time.monotonic() > deadline:
+                            return d.PageState(d.LOGIN)
+                        _pause(self._page, 500)
+                        continue
+                    on_login = None
+                    if self._captcha():
+                        return d.PageState(d.CAPTCHA)
+                    if self._place_order_button() is not None:
+                        break
+                    text = self._body_text()
+                except Exception as e:
+                    if not NAVIGATING.search(str(e)):
+                        raise
+                    # Coming back from /id/ (or another hop): still navigating, look again.
+                    log.debug("Epic 結帳頁：頁面正在跳轉（%s）", _plain(e))
+                    on_login = None
+                    text = ""
                 if OWNED_TEXT.search(text) and not NEEDS_BASE_TEXT.search(text):
                     return d.PageState(d.OWNED, offer=offer_of(self._page.url))
                 if time.monotonic() > deadline:
                     return d.PageState(d.UNKNOWN, offer=offer_of(self._page.url), missing="「下訂單」按鈕")
-                self._page.wait_for_timeout(1000)
+                _pause(self._page, 1000)
             total, found = self._total()
             if not found:
                 return d.PageState(d.UNKNOWN, offer=offer_of(self._page.url), missing="總價")
@@ -277,6 +287,7 @@ EDGE_PATHS = (r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
               r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe")
 HANDED_OFF = 3.0   # s: Edge returning this fast (exit code 0) passed the address to a window already open
 LOGIN_WAIT = 15 * 60   # s: stop waiting for the sign-in window after this (the BUSY lock is released)
+LOGIN_WAIT_TEXT = "登入視窗開太久，已停止等待；要登入請再按一次「登入 Epic」"
 CHECK_TIMEOUT = 25.0   # s, for the account page to settle
 SETTLE = 6.0           # s on the account page (not a verification page) before it counts as signed in
 CHALLENGE_TITLE = re.compile(r"just a moment|attention required|請稍候|请稍候|稍候|checking your browser", re.I)
@@ -338,7 +349,7 @@ def login_window(folder: Path | None = None, popen=None, check=None, clock=time.
         code = proc.wait(timeout=wait)
     except subprocess.TimeoutExpired:
         log.info("Epic 登入視窗開了超過 %d 分鐘，不再等待", wait // 60)
-        raise d.DriverError("Epic 登入視窗開了很久，這次先不等了：登入完成後關掉那個視窗，再按一次「登入 Epic」確認") from None
+        raise d.DriverError(LOGIN_WAIT_TEXT) from None
     if clock() - started < HANDED_OFF:
         log.info("Epic 登入視窗：Edge 馬上結束（代碼 %s）", code)
         if code != 0:   # Edge itself failed

@@ -22,7 +22,6 @@ from . import profile
 
 log = logging.getLogger("nekoradar.epic")
 
-CHECKOUT = "https://store.epicgames.com/purchase?offers=1-{namespace}-{offer}"
 LOGIN = "https://www.epicgames.com/id/login?redirectUrl=https%3A%2F%2Fstore.epicgames.com%2F"
 ACCOUNT = "https://www.epicgames.com/account/personal"
 
@@ -35,10 +34,14 @@ SELECTORS = {
 }
 PLACE_ORDER_TEXT = re.compile(r"^\s*(place order|下訂單|下单|下單)\s*$", re.I)
 TOTAL_LABEL = re.compile(r"^\s*(total|總計|总计|合計|總額)\s*$", re.I)
-OWNED_TEXT = re.compile(r"already own|已擁有|已拥有|已經擁有", re.I)
+# "You already own this" — but not a DLC's "You must already own the base game".
+OWNED_TEXT = re.compile(r"(?<!must )already own|已擁有此|已经拥有此|已經擁有", re.I)
+NEEDS_BASE_TEXT = re.compile(r"must (already )?own|需要先擁有|必須擁有|需要拥有", re.I)
 DONE_TEXT = re.compile(r"thanks for your order|thank you for your order|感謝您的訂購|感谢您的订购|訂購完成|订购完成", re.I)
 FREE_TEXT = re.compile(r"^\s*(free|免費|免费)\s*$", re.I)
 CAPTCHA_HOSTS = ("hcaptcha.com", "arkoselabs.com", "talon")
+AMOUNT = re.compile(r"\d[\d.,]*")
+CURRENCY_REST = re.compile(r"^[\s$€£¥₩₹]*[A-Za-z]{0,3}[\s$€£¥₩₹]*$")
 
 LOAD_TIMEOUT = 45_000      # ms
 FIND_TIMEOUT = 20_000      # ms, for the order summary to appear
@@ -46,14 +49,16 @@ RESULT_TIMEOUT = 40        # s, after pressing Place order
 
 
 def parse_price(text: str) -> float | None:
-    """'NT$0' / '$0.00' / '免費' -> 0.0; 'NT$268' -> 268.0; '' or no digits -> None."""
+    """The one amount in a total: 'NT$0' / '$0.00' / '0,00 €' / '免費' -> 0.0, 'NT$268' -> 268.0.
+    None when it isn't clearly one amount: no digits, several numbers ('0 items · NT$268'),
+    or words around the number ('0 items')."""
     text = (text or "").strip()
     if FREE_TEXT.match(text):
         return 0.0
-    m = re.search(r"\d[\d,.\s]*", text)
-    if not m:
+    amounts = AMOUNT.findall(text)
+    if len(amounts) != 1 or not CURRENCY_REST.match(AMOUNT.sub(" ", text)):
         return None
-    digits = re.sub(r"[^\d.,]", "", m.group(0))
+    digits = amounts[0].rstrip(".,")
     if "," in digits and "." in digits:
         digits = digits.replace(",", "")
     elif "," in digits:  # 1,234 or 0,00
@@ -71,48 +76,77 @@ def offer_of(url: str) -> str:
     return first[2:] if first.startswith("1-") else ""
 
 
-def _plain(e: Exception) -> str:
+def _plain(e: BaseException) -> str:
     """Playwright's messages quote URLs and page call logs: keep only the kind of error."""
     return type(e).__name__
+
+
+EDGE_FAILED = "Edge 無法開啟專用設定檔（可能已經開著）"
+
+
+def _launch(pw, folder: Path, headless: bool, minimized: bool):
+    return pw.chromium.launch_persistent_context(
+        str(folder), channel="msedge", headless=headless, no_viewport=True,
+        args=["--start-minimized"] if minimized and not headless else [])
 
 
 class PlaywrightDriver(d.Driver):
     def __init__(self, folder: Path | None = None, minimized: bool = True, headless: bool = False):
         try:
             from playwright.sync_api import sync_playwright
-        except ImportError as e:
-            raise d.DriverUnavailable("沒有安裝自動領取元件（Playwright）") from e
-        self.folder = profile.ensure(folder)
-        self._pw = sync_playwright().start()
+        except ImportError:
+            raise d.DriverUnavailable("沒有安裝自動領取元件（Playwright）") from None
+        self._pw = self._ctx = None
         try:
-            self._ctx = self._pw.chromium.launch_persistent_context(
-                str(self.folder), channel="msedge", headless=headless, no_viewport=True,
-                args=["--start-minimized"] if minimized and not headless else [])
-        except Exception as e:
-            self._pw.stop()
-            log.warning("Epic：無法啟動 Microsoft Edge（%s）", _plain(e))
-            raise d.DriverUnavailable("無法啟動 Microsoft Edge（這台電腦可能沒有安裝 Edge）") from None
-        self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
+            self.folder = profile.ensure(folder)
+            self._pw = sync_playwright().start()
+            self._ctx = _launch(self._pw, self.folder, headless, minimized)
+            self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
+        except profile.ProfileRefused:
+            self.close()
+            raise d.DriverUnavailable("Epic 專用設定檔的位置不是 NekoRadar 自己的資料夾") from None
+        except BaseException as e:  # also stops Playwright's Node process when Edge won't start
+            self.close()
+            log.warning("Epic：無法啟動 Edge（%s）", _plain(e))
+            if not isinstance(e, Exception):
+                raise
+            raise d.DriverUnavailable(EDGE_FAILED) from None
 
     # ------------------------------------------------------------ helpers
-    def _first(self, names: str):
+    def _all(self, names: str):
         for css in SELECTORS[names]:
             loc = self._page.locator(css)
             try:
-                if loc.count():
-                    return loc.first
+                for i in range(loc.count()):
+                    yield loc.nth(i)
             except Exception:
                 continue
-        return None
+
+    def _first(self, names: str):
+        return next(iter(self._all(names)), None)
 
     def _login_page(self) -> bool:
         parts = urllib.parse.urlsplit(self._page.url)
         return parts.netloc.endswith("epicgames.com") and parts.path.startswith("/id/")
 
     def _captcha(self) -> bool:
-        if self._first("captcha") is not None:
-            return True
-        return any(any(h in (f.url or "") for h in CAPTCHA_HOSTS) for f in self._page.frames)
+        """A challenge the user can see. Epic keeps hidden challenge frames on the page."""
+        for el in self._all("captcha"):
+            try:
+                if el.is_visible():
+                    return True
+            except Exception:
+                continue
+        for f in self._page.frames:
+            if f is self._page.main_frame or not any(h in (f.url or "") for h in CAPTCHA_HOSTS):
+                continue
+            try:
+                el = f.frame_element()
+                if el.is_visible():
+                    return True
+            except Exception:
+                continue
+        return False
 
     def _body_text(self) -> str:
         try:
@@ -128,7 +162,8 @@ class PlaywrightDriver(d.Driver):
         return loc.first if loc.count() else None
 
     def _total(self) -> tuple[float | None, bool]:
-        """(total, found). Looks for the known total element, then for a 'Total' label's row."""
+        """(total, found). Looks for the known total element, then for a 'Total' label's row.
+        Either way the text must hold exactly one amount (parse_price)."""
         el = self._first("total")
         if el is not None:
             return parse_price(el.inner_text(timeout=5_000)), True
@@ -142,18 +177,19 @@ class PlaywrightDriver(d.Driver):
     # ------------------------------------------------------------ Driver
     def open_checkout(self, namespace: str, offer_id: str) -> d.PageState:
         try:
-            self._page.goto(CHECKOUT.format(namespace=namespace, offer=offer_id),
-                            wait_until="domcontentloaded", timeout=LOAD_TIMEOUT)
+            self._page.goto(d.checkout_url(namespace, offer_id), wait_until="domcontentloaded",
+                            timeout=LOAD_TIMEOUT)
             deadline = time.monotonic() + FIND_TIMEOUT / 1000
             while True:
                 if self._login_page():
                     return d.PageState(d.LOGIN)
                 if self._captcha():
                     return d.PageState(d.CAPTCHA)
-                if OWNED_TEXT.search(self._body_text()):
-                    return d.PageState(d.OWNED, offer=offer_of(self._page.url))
                 if self._place_order_button() is not None:
                     break
+                text = self._body_text()
+                if OWNED_TEXT.search(text) and not NEEDS_BASE_TEXT.search(text):
+                    return d.PageState(d.OWNED, offer=offer_of(self._page.url))
                 if time.monotonic() > deadline:
                     return d.PageState(d.UNKNOWN, offer=offer_of(self._page.url), missing="「下訂單」按鈕")
                 self._page.wait_for_timeout(1000)
@@ -161,18 +197,25 @@ class PlaywrightDriver(d.Driver):
             if not found:
                 return d.PageState(d.UNKNOWN, offer=offer_of(self._page.url), missing="總價")
             return d.PageState(d.READY, offer=offer_of(self._page.url), total=total)
-        except d.DriverError:
-            raise
         except Exception as e:
             log.warning("Epic：打開結帳頁失敗（%s）", _plain(e))
             raise d.DriverError("打開 Epic 結帳頁失敗") from None
 
     def place_order(self) -> str:
         try:
+            if self._captcha():
+                return d.CAPTCHA
             btn = self._place_order_button()
-            if btn is None:
-                return d.UNKNOWN
+            total, found = self._total()
+            if btn is None or not found or total is None:
+                return d.NOT_PRESSED
+            if total != 0:
+                return d.NOT_FREE
             btn.click(timeout=10_000)
+        except Exception as e:
+            log.warning("Epic：按下訂單前出錯（%s）", _plain(e))
+            raise d.DriverError("準備按「下訂單」時出錯") from None
+        try:
             deadline = time.monotonic() + RESULT_TIMEOUT
             while time.monotonic() < deadline:
                 self._page.wait_for_timeout(1000)
@@ -182,13 +225,14 @@ class PlaywrightDriver(d.Driver):
                     return d.LOGIN
                 if DONE_TEXT.search(self._body_text()):
                     return d.DONE
-            return d.UNKNOWN
-        except Exception as e:
-            log.warning("Epic：按下訂單時出錯（%s）", _plain(e))
-            raise d.DriverError("按「下訂單」時出錯") from None
+        except Exception as e:  # pressed already: whatever happened, it's not known whether it worked
+            log.warning("Epic：按下訂單後讀取結果時出錯（%s）", _plain(e))
+        return d.NO_CONFIRMATION
 
     def close(self) -> None:
-        for step in (self._ctx.close, self._pw.stop):
+        for step in (getattr(self._ctx, "close", None), getattr(self._pw, "stop", None)):
+            if step is None:
+                continue
             try:
                 step()
             except Exception:
@@ -201,16 +245,21 @@ def login_window(folder: Path | None = None) -> bool | None:
     True / False, or None when that couldn't be told."""
     try:
         from playwright.sync_api import sync_playwright
-    except ImportError as e:
-        raise d.DriverUnavailable("沒有安裝自動領取元件（Playwright）") from e
-    folder = profile.ensure(folder)
+    except ImportError:
+        raise d.DriverUnavailable("沒有安裝自動領取元件（Playwright）") from None
+    try:
+        folder = profile.ensure(folder)
+    except profile.ProfileRefused:
+        raise d.DriverUnavailable("Epic 專用設定檔的位置不是 NekoRadar 自己的資料夾") from None
+    except OSError as e:
+        log.warning("Epic：無法建立專用設定檔（%s）", _plain(e))
+        raise d.DriverUnavailable(EDGE_FAILED) from None
     with sync_playwright() as pw:
         try:
-            ctx = pw.chromium.launch_persistent_context(str(folder), channel="msedge", headless=False,
-                                                       no_viewport=True)
+            ctx = _launch(pw, folder, headless=False, minimized=False)
         except Exception as e:
-            log.warning("Epic：無法啟動 Microsoft Edge（%s）", _plain(e))
-            raise d.DriverUnavailable("無法啟動 Microsoft Edge（這台電腦可能沒有安裝 Edge）") from None
+            log.warning("Epic：無法啟動 Edge（%s）", _plain(e))
+            raise d.DriverUnavailable(EDGE_FAILED) from None
         try:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             page.goto(LOGIN, wait_until="domcontentloaded", timeout=LOAD_TIMEOUT)
@@ -223,7 +272,7 @@ def login_window(folder: Path | None = None) -> bool | None:
             except Exception:
                 pass
         try:
-            ctx = pw.chromium.launch_persistent_context(str(folder), channel="msedge", headless=True)
+            ctx = _launch(pw, folder, headless=True, minimized=False)
             try:
                 page = ctx.new_page()
                 page.goto(ACCOUNT, wait_until="domcontentloaded", timeout=LOAD_TIMEOUT)

@@ -1,6 +1,7 @@
 """Copy the license texts of everything bundled into NekoRadar.exe into <dest>.
 
-Usage: python tools/collect_licenses.py dist/NekoRadar/licenses
+Usage: python tools/collect_licenses.py dist/NekoRadar/licenses [--with-epic]
+--with-epic: the build bundles the optional Epic auto-claim packages (build.ps1 -WithEpicAutoClaim).
 """
 from __future__ import annotations
 
@@ -12,10 +13,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLED = ["pywebview", "pystray", "pillow", "bottle", "proxy_tools", "pythonnet", "clr_loader",
            "cffi", "pycparser", "six", "typing_extensions", "pyinstaller"]  # pyinstaller: its bootloader
+EPIC = ["playwright", "greenlet"]  # requirements-epic.txt
 MARKERS = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "AUTHORS")
 
 
-def main(dest: Path) -> None:
+def main(dest: Path, with_epic: bool = False) -> None:
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
@@ -28,7 +30,7 @@ def main(dest: Path) -> None:
         shutil.copy(py_license, dest / "Python-LICENSE.txt")
     lines.append(f"- Python {sys.version.split()[0]}: PSF License (Python-LICENSE.txt)")
 
-    for name in BUNDLED:
+    for name in BUNDLED + (EPIC if with_epic else []):
         d = distribution(name)
         meta = d.metadata
         lic = meta.get("License-Expression") or (meta.get("License") or "").splitlines()[0:1]
@@ -45,6 +47,14 @@ def main(dest: Path) -> None:
         if not copied:
             lines.append("  (the package ships no license file; see its project page)")
 
+    if with_epic:  # Playwright's driver ships Node.js and its own third-party notices
+        import playwright
+        drv = Path(playwright.__file__).parent / "driver"
+        for src, name in ((drv / "LICENSE", "Playwright-driver-Node.js-LICENSE.txt"),
+                          (drv / "package" / "ThirdPartyNotices.txt", "Playwright-ThirdPartyNotices.txt")):
+            if src.exists():
+                shutil.copy(src, dest / name)
+                lines.append(f"  ({name})")
     lines += ["- Microsoft Edge WebView2 SDK (Microsoft.Web.WebView2.Core.dll, Microsoft.Web.WebView2.WinForms.dll,",
               "  shipped with pywebview): Microsoft WebView2 SDK license, https://www.nuget.org/packages/Microsoft.Web.WebView2/License",
               "", "Source code: available on the project page this program was downloaded from (see README.md)."]
@@ -53,4 +63,4 @@ def main(dest: Path) -> None:
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]), "--with-epic" in sys.argv[2:])

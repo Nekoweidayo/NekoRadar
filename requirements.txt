@@ -11,3 +11,4 @@ cffi==2.1.1
 pycparser==3.12
 six==1.17.0
 typing_extensions==4.16.0
+# Optional Epic auto-claim packages (Playwright) are in requirements-epic.txt.

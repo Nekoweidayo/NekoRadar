@@ -134,9 +134,9 @@ class PlaywrightDriver(d.Driver):
             return parse_price(el.inner_text(timeout=5_000)), True
         label = self._page.get_by_text(TOTAL_LABEL)
         if label.count():
-            row = label.first.locator("xpath=..")
-            text = TOTAL_LABEL.sub("", row.inner_text(timeout=5_000).split("\n", 1)[-1])
-            return parse_price(text), True
+            own = label.first.inner_text(timeout=5_000)
+            row = label.first.locator("xpath=..").inner_text(timeout=5_000)
+            return parse_price(row.replace(own, "", 1)), True
         return None, False
 
     # ------------------------------------------------------------ Driver

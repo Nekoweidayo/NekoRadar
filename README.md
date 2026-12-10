@@ -6,9 +6,10 @@
 - 自己訂提醒條件，例如「折扣 80% 以上、好評 90% 以上」
 - 用 Windows 通知或 Discord 通知你
 - 登入 Steam 後可以自動領取限時免費遊戲
+- Epic 限時免費也可以自動領取（非官方功能，預設關閉，要先同意風險）
 - 關掉視窗後留在右下角，在背景檢查
 
-它不會購買任何東西，只會領取免費的遊戲。Epic 領取時要做人機驗證，所以 Epic 只會通知，需要你自己去領。
+它不會購買任何東西，只會領取免費的遊戲。Epic 預設只會通知；打開 Epic 自動領取後，遇到人機驗證或任何異常，也會改成通知你並打開結帳頁，讓你自己按。
 
 ## 下載
 
@@ -34,6 +35,15 @@
 
 Steam 登入不會存你的密碼，只會存登入憑證，而且用 Windows 加密，只有這台電腦的這個帳號能讀。
 
+- **自動領 Epic 免費遊戲**：「設定」→「Epic 自動領取」打開開關，看完風險說明並勾選同意，再按「登入 Epic」，在跳出的 Edge 視窗登入 Epic 後關掉視窗。
+
+Epic 自動領取不是 Epic 官方的功能，Epic 的服務條款不允許自動化操作，帳號有可能被停權，請自行判斷。它的做法：
+
+- 用電腦內建的 Microsoft Edge 開一個專用的設定檔（`%LOCALAPPDATA%\NekoRadar\epic-profile`，只有你的 Windows 帳號能讀）。Epic 的登入只存在那裡，NekoRadar 不會讀出或另存 cookie。「登出並刪除 Epic 登入」會刪掉整個資料夾。
+- 下單前確認三件事：Epic 的資料顯示折扣 100%、結帳頁的商品就是偵測到的那款、結帳頁總價是 0。任何一項不符就停止並通知你。只按「下訂單」，不碰付款方式和其他按鈕。
+- 遇到人機驗證、二步驟驗證、需要登入，或結帳頁跟預期不同（例如 Epic 改版）時，不會硬試：通知你，並用預設瀏覽器打開結帳頁讓你自己按。同一款一天最多自動試一次，同一次限免只通知一次。
+- 紀錄和通知只寫遊戲名稱和結果，不會有 cookie、token 或結帳頁內容。
+
 ## 常見問題
 
 **關掉視窗程式就結束了嗎？**
@@ -52,7 +62,10 @@ Steam 登入不會存你的密碼，只會存登入憑證，而且用 Windows �
 程式每次檢查都會記下價格。另外會下載本專案每天整理的 Steam 台灣區特價紀錄（只下載，不會上傳任何東西）。想看更久以前的價格，可以在進階設定填自己的 [IsThereAnyDeal](https://isthereanydeal.com/) API 金鑰。
 
 **會連到哪些地方？**
-只有 Steam、Epic 的商店、GitHub（價格紀錄和檢查新版本），以及你自己設定的通知（例如 Discord）。
+只有 Steam、Epic 的商店、GitHub（價格紀錄和檢查新版本），以及你自己設定的通知（例如 Discord）。打開 Epic 自動領取後，專用的 Edge 視窗會連到 Epic 的商店和登入頁。
+
+**設定裡寫「只能半自動」？**
+這個版本沒有內建 Epic 自動領取元件（Playwright）。打開開關後遇到 Epic 限時免費會通知你並打開結帳頁，讓你自己按「下訂單」。從原始碼執行時，安裝 `requirements-epic.txt` 就能全自動。
 
 ## 更新紀錄
 
@@ -108,7 +121,15 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\pythonw NekoRadar.pyw
 ```
 
-打包成 exe：`powershell -ExecutionPolicy Bypass -File build.ps1`
+Epic 全自動領取要另外安裝 Playwright（選用，用電腦內建的 Edge，不另外下載瀏覽器）：
+
+```powershell
+.\.venv\Scripts\python -m pip install -r requirements-epic.txt
+```
+
+沒裝的話程式照常運作，Epic 只有半自動（通知並打開結帳頁）。
+
+打包成 exe：`powershell -ExecutionPolicy Bypass -File build.ps1`（加上 `-WithEpicAutoClaim` 會把 Playwright 一起打包，安裝檔會大很多，見 build.ps1 的說明）
 跑測試：`python -m unittest discover -s tests`
 
 ## 授權

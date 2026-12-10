@@ -23,6 +23,7 @@ from ..config import DEFAULT_SETTINGS, ConfigError, builtin_about, builtin_sourc
 from ..engine import App
 from ..models import Deal
 from ..rules import OPS, Rule, RuleError, sort_values
+from ..epic_claim.driver import DriverError
 from ..steam_account import NeedsBaseGame, SteamError
 
 log = logging.getLogger("nekoradar.gui")
@@ -60,7 +61,7 @@ def safe(fn):
     def run(*a, **kw):
         try:
             return fn(*a, **kw)
-        except (ConfigError, RuleError, SteamError, ValueError) as e:
+        except (ConfigError, RuleError, SteamError, DriverError, ValueError) as e:
             return {"error": str(e)}
         except Exception as e:
             log.exception("api %s", fn.__name__)
@@ -249,6 +250,55 @@ class Api:
             ignore.append(key)
         raw["settings"]["ignore"] = ignore
         return self._c.save_raw(raw)
+
+    # ------------------------------------------------------------ Epic auto-claim
+    @safe
+    def epic_status(self) -> dict[str, Any]:
+        return {**self._c.require_app().epic.status(), "login_running": self._epic_login_running}
+
+    @safe
+    def epic_consent(self, agree: bool) -> dict[str, Any]:
+        """The checkbox in the risk dialog. Withdrawing it also switches auto-claim off."""
+        app = self._c.require_app()
+        app.epic.set_consent(bool(agree))
+        app.store.log_event("info", "epic", "已同意 Epic 自動領取的風險說明" if agree else "已撤回 Epic 自動領取的同意")
+        return app.epic.status()
+
+    _epic_login_running = False
+
+    @safe
+    def epic_login(self) -> dict[str, Any]:
+        """Open the Edge sign-in window; returns at once. When the user closes the window the
+        page gets an "epic_login" event with the new status."""
+        app = self._c.require_app()
+        if self._epic_login_running:
+            raise ValueError("Epic 登入視窗已經開著")
+        if not app.epic.automatic():
+            raise ValueError("這個版本沒有自動領取元件（Playwright），無法在 NekoRadar 裡登入 Epic")
+        Api._epic_login_running = True
+
+        def run() -> None:
+            ok, error = None, ""
+            try:
+                ok = app.epic.login()
+            except DriverError as e:
+                error = str(e)
+            except Exception as e:
+                log.error("Epic login window: %s", type(e).__name__)
+                error = "Epic 登入視窗發生錯誤"
+            finally:
+                Api._epic_login_running = False
+            self._c.push("epic_login", {"ok": ok, "error": error})
+
+        threading.Thread(target=run, name="epic-login", daemon=True).start()
+        return {"started": True}
+
+    @safe
+    def epic_logout(self) -> dict[str, Any]:
+        app = self._c.require_app()
+        if not app.epic.logout():
+            raise ValueError("Epic 登入資料沒有完全刪除，請關掉所有 Edge 視窗後再試一次")
+        return app.epic.status()
 
     # ------------------------------------------------------------ Steam account
     @safe

@@ -1,0 +1,281 @@
+"""Claiming Epic's free-to-keep giveaways: automatically when it can, by hand when it can't.
+
+The core calls only EpicClaimer.run() (from a scan) and the few account methods the
+settings page uses. Everything else (the browser, the profile, the checks) stays here.
+
+Automatic (Playwright installed, the user agreed, the setting is on):
+  open Epic's checkout page for the giveaway in a dedicated Edge profile, check
+  1. the feed says 100% off, 2. the page checks out the same offer, 3. the total is 0,
+  then press "Place order" and nothing else.
+Falls back to the user ("semi-automatic": notify, and open the checkout page in the
+default browser so they press the button themselves) on anything unexpected: no
+Playwright or Edge, not signed in, a two-step code, a captcha, a page that changed.
+Aborts (notify only, no browser) when one of the three checks disagrees.
+
+Each giveaway gets at most one automatic try per day, and each outcome is told once.
+Nothing this module logs or sends contains cookies, tokens or page content.
+"""
+from __future__ import annotations
+
+import importlib.util
+import logging
+import re
+import threading
+import time
+import webbrowser
+from dataclasses import dataclass
+from typing import Any, Callable, Iterable
+
+from ..models import Deal
+from . import driver as drv
+from . import profile
+
+log = logging.getLogger("nekoradar.epic")
+
+SETTING = "auto_claim_epic"
+CONSENT_KEY = "epic:consent"
+CONSENT_VERSION = 1
+LOGIN_KEY = "epic:login"
+MARK = "epic_claim:"
+CHECKOUT = "https://store.epicgames.com/purchase?offers=1-{namespace}-{offer}"
+_ID = re.compile(r"[A-Za-z0-9]{1,64}")
+
+# Only one browser on the profile at a time (a scan's claims, or the sign-in window).
+BUSY = threading.Lock()
+
+CLAIMED, OWNED, MANUAL, ABORTED = "claimed", "owned", "manual", "aborted"
+CONSENT_TEXT = ("Epic 自動領取不是 Epic 官方提供的功能：NekoRadar 會用一個專用的 Edge 視窗，"
+                "替你在 Epic 結帳頁按「下訂單」領取總價 0 元的限時免費遊戲。"
+                "Epic 的服務條款不允許自動化操作，帳號有可能因此被 Epic 停權，風險由你自己承擔。")
+
+
+def playwright_installed() -> bool:
+    return importlib.util.find_spec("playwright") is not None
+
+
+def checkout_url(deal: Deal) -> str:
+    return CHECKOUT.format(namespace=deal.extra.get("epic_namespace"), offer=deal.extra.get("epic_offer_id"))
+
+
+def claimable(deal: Deal) -> bool:
+    """A free-to-keep Epic giveaway that is live now and has a real offer to check out."""
+    ex = deal.extra or {}
+    return (deal.store == "epic" and deal.free_to_keep and not deal.upcoming and deal.price_final == 0
+            and not ex.get("mystery")
+            and bool(_ID.fullmatch(str(ex.get("epic_namespace") or "")))
+            and bool(_ID.fullmatch(str(ex.get("epic_offer_id") or ""))))
+
+
+@dataclass
+class ClaimResult:
+    deal: Deal
+    outcome: str          # claimed | owned | manual | aborted
+    reason: str = ""      # plain words, safe to show and send
+    url: str = ""         # where the user goes: the checkout page (manual) or the store page
+    tell: bool = True     # False: already told about this giveaway, don't notify again
+
+
+def _day(now: float) -> str:
+    return time.strftime("%Y-%m-%d", time.localtime(now))
+
+
+def _default_driver() -> drv.Driver:
+    from .playwright_driver import PlaywrightDriver
+    return PlaywrightDriver(profile.profile_dir())
+
+
+class EpicClaimer:
+    def __init__(self, store, settings: dict[str, Any],
+                 driver_factory: Callable[[], drv.Driver] | None = None,
+                 open_url: Callable[[str], Any] = webbrowser.open,
+                 installed: Callable[[], bool] = playwright_installed):
+        self.store = store
+        self.settings = settings
+        self.driver_factory = driver_factory or _default_driver
+        self.open_url = open_url
+        self.installed = installed
+
+    # ------------------------------------------------------------ consent and state
+    def consented(self) -> bool:
+        c = self.store.get(CONSENT_KEY) or {}
+        return c.get("version") == CONSENT_VERSION
+
+    def set_consent(self, agree: bool, now: float | None = None) -> None:
+        self.store.put(CONSENT_KEY, {"version": CONSENT_VERSION, "ts": int(time.time() if now is None else now)}
+                       if agree else None)
+
+    def enabled(self) -> bool:
+        """On only when the setting is on *and* the user agreed to the risks in the app."""
+        return bool(self.settings.get(SETTING)) and self.consented()
+
+    def automatic(self) -> bool:
+        return self.installed()
+
+    def status(self) -> dict[str, Any]:
+        login = self.store.get(LOGIN_KEY) or {}
+        return {"enabled": self.enabled(), "setting": bool(self.settings.get(SETTING)),
+                "consented": self.consented(), "automatic": self.automatic(),
+                "profile": profile.exists(), "logged_in": login.get("ok"), "login_checked": login.get("ts"),
+                "consent_text": CONSENT_TEXT}
+
+    def login(self, now: float | None = None) -> bool | None:
+        """Open the sign-in window (blocks until the user closes it). True/False/None (couldn't tell)."""
+        if not self.automatic():
+            raise drv.DriverUnavailable("沒有安裝自動領取元件（Playwright），無法在 NekoRadar 裡登入 Epic")
+        if not BUSY.acquire(blocking=False):
+            raise drv.DriverError("Epic 視窗已經開著，或正在自動領取，請稍後再試")
+        try:
+            from .playwright_driver import login_window
+            ok = login_window(profile.profile_dir())
+        finally:
+            BUSY.release()
+        self.store.put(LOGIN_KEY, {"ok": ok, "ts": int(time.time() if now is None else now)})
+        self.store.log_event("info", "epic", {True: "已登入 Epic（自動領取用的專用視窗）",
+                                              False: "Epic 登入視窗已關閉，但還沒有登入",
+                                              None: "Epic 登入視窗已關閉，無法確認是否已登入"}[ok])
+        return ok
+
+    def logout(self) -> bool:
+        """Sign out by deleting the dedicated profile, cookies and all."""
+        if not BUSY.acquire(timeout=5):
+            raise drv.DriverError("Epic 視窗還開著或正在自動領取，請關掉視窗或稍後再試")
+        try:
+            gone = profile.delete()
+        finally:
+            BUSY.release()
+        self.store.put(LOGIN_KEY, None)
+        self.store.log_event("info" if gone else "error", "epic",
+                             "已登出 Epic，並刪除自動領取用的登入資料" if gone
+                             else "Epic 登入資料沒有完全刪除，請關掉所有 Edge 視窗後再試一次")
+        return gone
+
+    # ------------------------------------------------------------ claiming
+    def run(self, deals: Iterable[Deal], now: float | None = None, interactive: bool = True) -> list[ClaimResult]:
+        """Claim the live Epic giveaways among deals. interactive=False (quiet hours, CLI):
+        never open the user's browser. Returns what happened, for the caller to announce."""
+        if not self.enabled():
+            return []
+        now = time.time() if now is None else now
+        today = _day(now)
+        todo: list[tuple[Deal, dict[str, Any]]] = []
+        seen: set[str] = set()
+        for deal in deals:
+            if not claimable(deal) or deal.key in seen:
+                continue
+            seen.add(deal.key)
+            mark = self.store.get(MARK + deal.key) or {}
+            if mark.get("ends_at") != deal.ends_at:  # a new giveaway of the same game
+                mark = {}
+            if mark.get("done") or mark.get("day") == today:  # dedupe; one automatic try a day
+                continue
+            todo.append((deal, mark))
+        if not todo:
+            return []
+        if not BUSY.acquire(blocking=False):
+            log.info("Epic：專用視窗正在使用中，這次先不領取")
+            return []
+        try:
+            return self._run(todo, now, today, interactive)
+        finally:
+            BUSY.release()
+
+    def _run(self, todo, now: float, today: str, interactive: bool) -> list[ClaimResult]:
+        results: list[ClaimResult] = []
+        session: drv.Driver | None = None
+        why_not = "" if self.automatic() else "這個版本沒有自動領取元件（Playwright）"
+        try:
+            for deal, mark in todo:
+                # Written before trying: a crash or power cut mid-try still counts as today's try.
+                mark = {**mark, "day": today, "ends_at": deal.ends_at, "ts": int(now)}
+                self.store.put(MARK + deal.key, mark)
+                if not why_not and session is None:
+                    try:
+                        session = self.driver_factory()
+                    except drv.DriverError as e:
+                        why_not = str(e)
+                if why_not:
+                    r = ClaimResult(deal, MANUAL, why_not)
+                else:
+                    r = self._claim(session, deal)
+                results.append(self._finish(r, mark, now, interactive))
+        finally:
+            if session is not None:
+                try:
+                    session.close()
+                except Exception:
+                    log.warning("Epic：關閉瀏覽器時出錯")
+        return results
+
+    def _claim(self, session: drv.Driver, deal: Deal) -> ClaimResult:
+        ns, offer = deal.extra["epic_namespace"], deal.extra["epic_offer_id"]
+        # Check 1 (the feed): 100% off, free to keep.
+        if deal.discount_pct != 100 or not deal.free_to_keep or deal.price_final != 0:
+            return ClaimResult(deal, ABORTED, "Epic 的資料顯示這款不是 100% 折扣")
+        try:
+            page = session.open_checkout(ns, offer)
+        except drv.DriverError as e:
+            return ClaimResult(deal, MANUAL, str(e))
+        if page.kind == drv.LOGIN:
+            return ClaimResult(deal, MANUAL, "需要登入 Epic（或輸入二步驟驗證碼）")
+        if page.kind == drv.CAPTCHA:
+            return ClaimResult(deal, MANUAL, "Epic 要求人機驗證")
+        if page.kind == drv.OWNED:
+            return ClaimResult(deal, OWNED, "已經擁有，不用領取")
+        if page.kind != drv.READY:
+            if page.missing:
+                log.warning("Epic 結帳頁可能改版：找不到%s（%s）", page.missing, deal.key)
+                self.store.log_event("error", "epic", f"Epic 結帳頁可能改版：找不到{page.missing}，改成手動領取")
+                return ClaimResult(deal, MANUAL, f"Epic 結帳頁可能改版了（找不到{page.missing}）")
+            return ClaimResult(deal, MANUAL, "Epic 結帳頁出現預期外的畫面")
+        # Check 2 (the page): the same offer that was detected.
+        if page.offer != f"{ns}-{offer}":
+            return ClaimResult(deal, ABORTED, "結帳頁的商品和偵測到的限免不一致")
+        # Check 3 (the page): nothing to pay.
+        if page.total is None:
+            log.warning("Epic 結帳頁可能改版：讀不出總價（%s）", deal.key)
+            self.store.log_event("error", "epic", "Epic 結帳頁可能改版：讀不出總價，改成手動領取")
+            return ClaimResult(deal, MANUAL, "Epic 結帳頁可能改版了（讀不出總價）")
+        if page.total != 0:
+            return ClaimResult(deal, ABORTED, "結帳頁的總價不是 0")
+        try:
+            after = session.place_order()
+        except drv.DriverError as e:
+            return ClaimResult(deal, MANUAL, f"{e}，請到 Epic 確認有沒有領到")
+        if after == drv.DONE:
+            return ClaimResult(deal, CLAIMED, "成功，已加入 Epic 收藏庫")
+        if after == drv.CAPTCHA:
+            return ClaimResult(deal, MANUAL, "Epic 要求人機驗證")
+        if after == drv.LOGIN:
+            return ClaimResult(deal, MANUAL, "需要登入 Epic（或輸入二步驟驗證碼）")
+        return ClaimResult(deal, MANUAL, "按下「下訂單」後沒有看到完成畫面，請到 Epic 確認有沒有領到")
+
+    def _finish(self, r: ClaimResult, mark: dict[str, Any], now: float, interactive: bool) -> ClaimResult:
+        deal = r.deal
+        told = mark.get("told")
+        if r.outcome in (CLAIMED, OWNED):
+            mark = {**mark, "done": True, "outcome": r.outcome}
+            r.url = deal.url
+            r.tell = r.outcome == CLAIMED
+        elif r.outcome == ABORTED:
+            mark = {**mark, "done": True, "outcome": r.outcome, "told": True}  # no more automatic tries
+            r.url = deal.url
+            r.tell = not told
+        else:  # MANUAL: tell once per giveaway; try automatically again tomorrow
+            r.url = checkout_url(deal)
+            r.tell = not told
+            mark = {**mark, "outcome": r.outcome, "told": True}
+            if r.tell and interactive:
+                try:
+                    self.open_url(r.url)
+                except Exception:
+                    log.warning("Epic：無法用預設瀏覽器打開結帳頁")
+        self.store.put(MARK + deal.key, mark)
+        level = {CLAIMED: "info", OWNED: "info", MANUAL: "warn", ABORTED: "error"}[r.outcome]
+        what = {CLAIMED: r.reason, OWNED: r.reason, MANUAL: f"改成手動領取。{r.reason}",
+                ABORTED: f"已中止。{r.reason}"}[r.outcome]
+        if r.tell or r.outcome == OWNED:
+            self.store.log_event(level, "claim", f"自動領取《{deal.title}》（Epic）：{what}",
+                                 [{"key": deal.key, "title": deal.title, "url": r.url, "store": "epic",
+                                   "result": r.outcome, "how": "自動"}])
+        log.info("Epic %s: %s", deal.key, r.outcome)
+        return r

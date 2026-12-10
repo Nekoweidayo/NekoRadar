@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable
 
-from . import paths, registry, steam_dlc
+from . import epic_claim, paths, registry, steam_dlc
 from .config import Config, parse_quiet_hours
 from .history import History
 from .models import Deal
@@ -122,7 +122,7 @@ class ScanReport:
     matched: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     sent: dict[str, int] = field(default_factory=dict)
     held: bool = False
-    claimed: list[str] = field(default_factory=list)   # titles added to the Steam library
+    claimed: list[str] = field(default_factory=list)   # titles added to the Steam / Epic library
     steam_lost: str = ""   # set when this scan found the Steam sign-in no longer works
     details: dict[str, str] = field(default_factory=dict)  # errors' technical side: "HTTP 403"
 
@@ -147,6 +147,7 @@ class App:
         self.notifiers = {name: registry.NOTIFIERS[c["type"]](name, c, self.http, config.base)
                           for name, c in config.notifiers.items() if c.get("enabled", True)}
         self.steam = SteamAccount(self.store)
+        self.epic = epic_claim.EpicClaimer(self.store, s)
         self.history = History(self.http, self.store, s)
         self._owned: tuple[float, set[int] | None] = (0.0, None)
         self._batch: dict[str, list] | None = None
@@ -368,6 +369,36 @@ class App:
             self._announce("自動領取失敗", failed, "{title}：沒有領到。{claim_error}", held)
         return {d.key for d in got}
 
+    # ------------------------------------------------------------ Epic auto-claim
+    EPIC_NOTICES = {
+        epic_claim.CLAIMED: ("自動領取", "已加入你的 Epic 收藏庫"),
+        epic_claim.MANUAL: ("Epic 需要手動領取", "{title}：沒有自動領到，{claim_error}。已打開結帳頁，請自己按「下訂單」：{url}"),
+        epic_claim.ABORTED: ("Epic 自動領取已中止", "{title}：{claim_error}，沒有下訂單。"),
+    }
+
+    def auto_claim_epic(self, report: ScanReport, held: bool, now: float | None = None) -> set[str]:
+        """Claim the live Epic giveaways (epic_claim decides how); announce what happened."""
+        if not self.epic.enabled():
+            return set()
+        deals = [d for d in self.store.active_deals(self.sources) if not self.ignored(d)]
+        results = self.epic.run(deals, now, interactive=not held)
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for r in results:
+            if r.outcome != epic_claim.CLAIMED:
+                report.errors[f"claim:{r.deal.title}"] = r.reason
+            if r.tell and r.outcome in self.EPIC_NOTICES:
+                label = self.EPIC_NOTICES[r.outcome][0]
+                groups.setdefault(r.outcome, []).append(
+                    {**self.values(r.deal), "url": r.url, "rule": label, "claim_error": r.reason})
+        for outcome, items in groups.items():
+            label, template = self.EPIC_NOTICES[outcome]
+            if outcome == epic_claim.MANUAL and held:
+                template = "{title}：沒有自動領到，{claim_error}。請打開結帳頁自己按「下訂單」：{url}"
+            self._announce(label, items, template, held)
+        got = [r.deal for r in results if r.outcome == epic_claim.CLAIMED]
+        report.claimed += [d.title for d in got]
+        return {d.key for d in got}
+
     # ------------------------------------------------------------ Steam sign-in health
     LOGIN_CHECK_EVERY = 6 * 3600
     LOGIN_NOTICE = ("Steam 登入已失效，請打開 NekoRadar →「設定」→「Steam 帳號與自動領取」按「重新登入」，"
@@ -509,6 +540,13 @@ class App:
                 log.exception("auto claim")
                 why = report.fail("steam", e)
                 self.store.log_event("error", "claim", f"自動領取：{why}", _detail(e))
+            try:
+                auto |= self.auto_claim_epic(report, held, now)
+            except Exception as e:  # never let Epic stop the notifications
+                # Only the kind of error: a browser error's text can quote URLs from the page.
+                log.error("Epic auto claim failed: %s", type(e).__name__)
+                report.errors["epic"] = "Epic 自動領取發生錯誤，詳情見 log"
+                self.store.log_event("error", "claim", "Epic 自動領取發生錯誤")
         claimed: set[str] = set()
         cache = {d.key: self.values(d) for d in fresh}
         for rule in self.config.rules:

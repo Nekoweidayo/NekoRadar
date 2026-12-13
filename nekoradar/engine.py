@@ -552,7 +552,13 @@ class App:
              now: float | None = None, progress: Callable[[str, dict], None] | None = None,
              stored_only: bool = False) -> ScanReport:
         """stored_only: don't fetch, just run the rules over the deals already saved
-        (used when quiet hours end, so held notifications go out right away)."""
+        (used when quiet hours end, so held notifications go out right away).
+        Every 紀錄 line written along the way belongs to this one check (Store.check_run)."""
+        with self.store.check_run():
+            return self._scan(only, only_due, dry_run, now, progress, stored_only)
+
+    def _scan(self, only: list[str] | None, only_due: bool, dry_run: bool, now: float | None,
+              progress: Callable[[str, dict], None] | None, stored_only: bool) -> ScanReport:
         now = time.time() if now is None else now
         report = ScanReport()
         progress = progress or (lambda stage, info: None)

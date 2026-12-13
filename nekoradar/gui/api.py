@@ -17,7 +17,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-from .. import AUTHOR, HOMEPAGE, __version__, autostart, local_steam, paths, qr, registry, selfupdate, tomlw
+from .. import AUTHOR, HOMEPAGE, __version__, attention, autostart, local_steam, paths, qr, registry, selfupdate, tomlw
 from ..config import DEFAULT_SETTINGS, ConfigError, builtin_about, builtin_sources, load
 from ..engine import App
 from ..models import Deal
@@ -533,6 +533,16 @@ class Api:
     def event_counts(self, q: str = "") -> dict[str, Any]:
         # wrapped: a bare {"error": 3} would read as a failed call on the page
         return {"counts": self._c.require_app().store.event_counts(str(q or "")[:100])}
+
+    @safe
+    def attention(self) -> dict[str, Any]:
+        """What only the user can do (紀錄 page's 「需要你處理」): see nekoradar.attention."""
+        return {"items": attention.pending(self._c.require_app().store, self._c.steam())}
+
+    @safe
+    def attention_dismiss(self, item_id: str) -> dict[str, Any]:
+        """「知道了」 on one of them; remembered in the database."""
+        return {"ok": attention.dismiss(self._c.require_app().store, self._c.steam(), str(item_id or ""))}
 
     @safe
     def forget_notified(self, rule: str | None = None) -> dict[str, Any]:

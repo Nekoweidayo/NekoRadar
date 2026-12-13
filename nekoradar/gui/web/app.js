@@ -44,6 +44,8 @@ const ICONS = {
   refresh: '<path d="M21 12a9 9 0 0 1-15.5 6.3L3 16M3 12a9 9 0 0 1 15.5-6.3L21 8M21 3v5h-5M3 21v-5h5"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
   chev: '<path d="m9 6 6 6-6 6"/>',
+  alert: '<path d="M12 4 2.8 19.5h18.4L12 4Z"/><path d="M12 10v4.5M12 17.2v.3"/>',
+  sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
   discord: '<path d="M8 17c-2 0-4-1-5-2 0-4 1-8 3-10 1-.5 2.5-1 3.5-1l.5 1h4l.5-1c1 0 2.5.5 3.5 1 2 2 3 6 3 10-1 1-3 2-5 2l-1-2M9 13h.01M15 13h.01"/>',
   monitor: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
   file: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6"/>',
@@ -1264,11 +1266,12 @@ function eventItems(e) {
     "aria-label": `打開《${d.title}》的商店頁面`, title: `打開《${d.title}》的商店頁面`, onclick: open(d) }, "打開商店頁面"));
   return e.data.map((d) => {
     const text = `${d.title}${d.discount_pct ? ` -${d.discount_pct}%` : ""}`;
-    return d.url ? h("button", { type: "button", class: "linkish", onclick: open(d) }, text) : h("span", {}, text);
+    return d.url ? h("button", { type: "button", class: "game", onclick: open(d) }, text) : h("span", {}, text);
   });
 }
 
 // 紀錄 filters, the same names as store.EVENT_FILTERS. The last one picked is kept in ui.json.
+// On the page they are one dropdown (the first reads 「全部類型」 there: logOptionLabel).
 const LOG_FILTERS = [["all", "全部"], ["claimed", "已領取"], ["manual", "需要手動"], ["error", "失敗或錯誤"],
   ["notify", "通知"], ["login", "登入相關"], ["scan", "檢查"]];
 const LOG_HINTS = {
@@ -1294,9 +1297,13 @@ function logEmpty(show, q, all) {
   if (show === "all") return ["還沒有紀錄", "按右上角的「立即檢查」試試看。", false];
   return [`沒有「${logName(show)}」的紀錄`, LOG_HINTS[show] || "", more];
 }
-function logChipLabel(label, n) { return n == null ? label : `${label} ${n > 999 ? "999+" : n}`; }
+// One choice of the filter dropdown: 「已領取（3）」; 「全部類型」 has no number (it is everything).
+function logOptionLabel(k, label, n) {
+  if (k === "all") return "全部類型";
+  return n == null ? label : `${label}（${n > 999 ? "999+" : n}）`;
+}
 // What an answer from fetchLog puts on the page; null: nothing, a newer ask is on its way.
-// status: the line read out when the list changes (「已領取：3 筆」). The chip already shows the
+// status: the line read out when the list changes (「已領取：3 筆」). The dropdown already shows the
 // number, so it is only on screen (quiet: false) when the list is cut short; cut: the note under it.
 function logPaint(got, show) {
   if (!got) return null;
@@ -1361,23 +1368,209 @@ function refreshViewAfterScan() {
   if (S.view === "activity" && reloadLog) reloadLog(); else if (S.view === "sources") rerender();
 }
 
+// ---- 紀錄 as a timeline: one check is one card (a line of summary, the details inside), anything
+// else is one line; days are headings. Which check a line belongs to comes from the database
+// (e.group, see store._group_events); these functions only arrange what was read.
+const nf = (n) => Number(n).toLocaleString("en-US");
+// 「檢查「Steam 特價」：找到 1000 款」 → 1000; null for any other line (a failed source, damaged text).
+function logFound(e) {
+  const m = e.kind === "source" && e.level === "info" ? /找到 ([\d,]+) 款/.exec(e.message || "") : null;
+  return m ? +m[1].replace(/,/g, "") : null;
+}
+// The same line inside a card: 「Steam 特價 1,000 款」.
+function logSource(e) {
+  const m = /^檢查「(.+)」：找到 ([\d,]+) 款$/.exec(e.message || "");
+  return m ? `${m[1]} ${nf(m[2].replace(/,/g, ""))} 款` : e.message;
+}
+// The same thing said twice in one check becomes one line: Epic's 「結帳頁可能改版…改成手動領取」 and
+// 「《X》結帳頁沒有下訂單按鈕」 are also the reason on that game's 「需要手動」 claim line, which stays.
+// Where the screenshot was saved (only the first line says) moves onto it as e.note.
+function logMerge(evs) {
+  const claims = evs.filter((e) => e.tag === "manual" && isClaimLine(e));
+  const notes = new Map(), out = [];
+  for (const e of evs) {
+    const msg = String(e.message || "");
+    const twin = e.kind === "epic" && e.tag === "other" && ["warn", "error"].includes(e.level) ? claims.find((c) =>
+      (msg.startsWith("Epic 結帳頁可能改版") && String(c.message || "").includes("結帳頁可能改版"))
+      || msg.startsWith(`《${c.data[0].title}》`)) : null;
+    if (!twin) { out.push(e); continue; }
+    const saved = /(?:畫面截圖和摘要|畫面摘要)存在[^。]*/.exec(msg);
+    if (saved && !notes.has(twin)) notes.set(twin, saved[0]);
+  }
+  return out.map((e) => notes.has(e) ? { ...e, note: notes.get(e) } : e);
+}
+// The dot in front of a line: bad (failed), warn (needs the user, or unsure), good (claimed), "" (nothing to act on).
+function logDot(e) {
+  if (e.level === "error" || e.tag === "failed") return "bad";
+  if (e.level === "warn" || e.tag === "manual") return "warn";
+  return e.tag === "claimed" ? "good" : "";
+}
+const DOT_SAYS = { bad: "失敗", warn: "需要注意", good: "完成" };
+// One check in one line. parts: [text, strong]; dot as logDot.
+// 「通知 10 款・找到 1,324 款」, 「領取 1 款・1 款要手動」, 「找到 1,298 款，沒有新的」.
+function runSummary(evs) {
+  let notified = 0, found = 0, sources = 0, claimed = 0, manual = 0, bad = 0, warn = 0;
+  for (const e of evs) {
+    const dot = logDot(e);
+    if (dot === "bad") bad++;
+    else if (e.tag === "manual") manual++;
+    else if (dot === "warn") warn++;
+    else if (e.tag === "notify" && Array.isArray(e.data)) notified += e.data.length;
+    else if (e.tag === "claimed") claimed += isClaimLine(e) || !Array.isArray(e.data) ? 1 : e.data.length;
+    else if (logFound(e) != null) { found += logFound(e); sources++; }
+  }
+  const parts = [];
+  if (notified) parts.push([`通知 ${nf(notified)} 款`, true]);
+  if (claimed) parts.push([`領取 ${nf(claimed)} 款`, true]);
+  if (manual) parts.push([`${nf(manual)} 款要手動`, false]);
+  if (bad) parts.push([`${nf(bad)} 項失敗`, false]);
+  if (warn) parts.push([`${nf(warn)} 項要注意`, false]);
+  if (sources) parts.push([parts.length ? `找到 ${nf(found)} 款` : `找到 ${nf(found)} 款，沒有新的`, false]);
+  if (!parts.length) parts.push([String(evs[0]?.message || ""), false]);
+  return { parts, dot: bad ? "bad" : manual || warn ? "warn" : notified || claimed ? "good" : "" };
+}
+// The lines read (newest first) as days of entries: [{ label: "今天" | "12/12", entries }], an entry
+// being a check { id, ts, evs, sum } or a single line { id: null, ts, ev }. A check sits where its
+// newest line is; nowTs: the current time in seconds.
+function logTimeline(evs, nowTs) {
+  const dayOf = (ts) => { const d = new Date(ts * 1000); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
+  const days = [], runs = new Map();
+  for (const e of evs) {
+    if (e.group && runs.has(e.group)) { runs.get(e.group).evs.push(e); continue; }
+    const entry = e.group ? { id: String(e.group), ts: e.ts, evs: [e] } : { id: null, ts: e.ts, ev: e };
+    if (e.group) runs.set(e.group, entry);
+    const key = dayOf(e.ts);
+    let day = days[days.length - 1];
+    if (!day || day.key !== key) days.push(day = { key, label: key === dayOf(nowTs) ? "今天" : fmtDay(e.ts), entries: [] });
+    day.entries.push(entry);
+  }
+  for (const r of runs.values()) { r.evs = logMerge(r.evs); r.sum = runSummary(r.evs); }
+  return days;
+}
+// A check's lines, in the three parts its card shows: what needs a look or was done (claims,
+// failures, anything unusual), the notifications with their games, and the sources that were read.
+function runParts(evs) {
+  const lines = [], notices = [], sources = [];
+  for (const e of [...evs].reverse()) {   // in the order they happened
+    if (logFound(e) != null) sources.push(e);
+    else if (e.tag === "notify" && e.level === "info" && Array.isArray(e.data) && e.data.length) notices.push(e);
+    else lines.push(e);
+  }
+  return { lines, notices, sources };
+}
+
+function statusDot(kind) {
+  return h("span", { class: `st ${kind}`, role: kind ? "img" : null, "aria-label": DOT_SAYS[kind] || null, "aria-hidden": kind ? null : "true" });
+}
+// One line: its text, where a screenshot was saved, and under it the way to the store page
+// (or, for 0.1.0's 「已自動領取 N 款」, the games).
+function logLine(e) {
+  return h("div", { class: "msg-box" },
+    h("div", { class: "msg", title: e.data?.detail ? `技術資訊：${e.data.detail}` : null }, e.message),
+    e.note ? h("div", { class: "note-line" }, `${e.note}。`) : null,
+    Array.isArray(e.data) && e.data.length ? h("div", { class: "items" }, eventItems(e)) : null);
+}
+// The games of one notification: name (opens the store page) and discount, two columns.
+function gameRows(e) {
+  return h("div", { class: "games" }, e.data.map((d) => h("div", {},
+    d.url ? h("button", { type: "button", class: "game", title: `打開《${d.title}》的商店頁面`,
+      onclick: () => call("open_url", d.url).catch(() => {}) }, d.title) : h("span", { class: "game" }, d.title),
+    d.discount_pct ? h("em", {}, `-${d.discount_pct}%`) : null)));
+}
+function runBody(evs) {
+  const { lines, notices, sources } = runParts(evs);
+  return [
+    lines.map((e) => h("div", { class: "rl" }, statusDot(logDot(e)), logLine(e))),
+    notices.map((e) => [h("div", { class: "grp" }, e.message), gameRows(e)]),
+    sources.length ? h("div", { class: "srcs" }, sources.map(logSource).join("・")) : null,
+  ].flat(Infinity).filter(Boolean);
+}
+// One check: a button that opens and closes its details (built when first opened).
+// open: as drawn; onToggle(id, open) when the user changes it.
+function runCard(r, open, onToggle) {
+  const id = `run-${r.id}`;
+  const body = h("div", { class: "run-body", id, hidden: true });
+  const head = h("button", { type: "button", class: "run-head", "aria-expanded": "false", "aria-controls": id,
+    onclick: () => { set(body.hidden); onToggle(r.id, !body.hidden); } },
+    h("span", { class: "when", title: new Date(r.ts * 1000).toLocaleString() }, fmtTime(r.ts, false)),
+    h("span", { class: "sum" }, r.sum.parts.map(([text, strong], i) => [i ? "・" : null, strong ? h("b", {}, text) : text])),
+    h("span", { class: "chev" }, icon("chev")));
+  const set = (on) => {
+    if (on && !body.firstChild) body.append(...runBody(r.evs));
+    body.hidden = !on; head.setAttribute("aria-expanded", String(on));
+  };
+  set(open);
+  return h("div", { class: "tl-row run" }, statusDot(r.sum.dot), head, body);
+}
+function lineRow(e) {
+  return h("div", { class: "tl-row one" }, statusDot(logDot(e)),
+    h("span", { class: "when", title: new Date(e.ts * 1000).toLocaleString() }, fmtTime(e.ts, false)), logLine(e));
+}
+// The whole list. narrowed: a filter or a search is on, so every card starts open (what was
+// looked for is inside); otherwise the ones in `open` (a Set of ids the user opened) do.
+function timelineView(evs, nowTs, open, narrowed) {
+  const toggle = (id, on) => { on ? open.add(id) : open.delete(id); };
+  return logTimeline(evs, nowTs).map((day) => [h("h2", { class: "day" }, day.label),
+    h("div", { class: "tl" }, day.entries.map((x) => x.id ? runCard(x, narrowed || open.has(x.id), toggle) : lineRow(x.ev)))]).flat();
+}
+
+// ---- 「需要你處理」: the few things only the user can do, above the timeline (see nekoradar/attention.py).
+// Each has its main action and 「知道了」, which the database remembers.
+function attentionDetail(item) {
+  return `${item.detail || ""}${item.ends_at ? `${item.detail ? "・" : ""}限免到 ${fmtDay(item.ends_at)}` : ""}`;
+}
+// ask: logAsk (no toast: when the list can't be read the box just stays away). The box is hidden
+// while there is nothing to do. box.load() reads it again.
+function attentionBox(ask) {
+  const list = h("div", { class: "attn-list" });
+  const said = h("span", { class: "sr-only", role: "status", "aria-live": "polite" });
+  const box = h("section", { class: "attn", "aria-label": "需要你處理", hidden: true }, h("h2", {}, "需要你處理"), list, said);
+  const act = (it) => it.action === "steam_login" ? steamLogin() : call("open_url", it.url).catch(() => {});
+  const row = (it, i) => h("div", { class: "attn-item" }, icon("alert"),
+    h("div", { class: "t" }, h("b", {}, it.title), h("small", {}, attentionDetail(it))),
+    it.action && it.action_label ? h("button", { type: "button", class: "btn small", "aria-label": `${it.action_label}：${it.title}`,
+      onclick: () => act(it) }, it.action_label) : null,
+    h("button", { type: "button", class: "btn small plain", "aria-label": `知道了，不再顯示：${it.title}`, onclick: () => dismiss(it, i) }, "知道了"));
+  // focusAt: after 「知道了」 the keyboard focus goes to the next thing to do, or the search box when none is left
+  const draw = (items, focusAt) => {
+    box.hidden = !items.length;
+    list.replaceChildren(...items.map(row));
+    if (focusAt != null) (list.children[Math.min(focusAt, items.length - 1)]?.querySelector("button") || $(".search input"))?.focus();
+  };
+  const load = async (focusAt) => {
+    let items;
+    try { items = (await ask("attention")).items || []; } catch { return; }
+    draw(items, focusAt);
+    return items;
+  };
+  const dismiss = async (it, i) => {
+    try { await ask("attention_dismiss", it.id); }
+    catch { toast("這次沒有記下來，請再按一次「知道了」。", "error", 6000); return; }
+    if (it.action === "steam_login") await refreshSteam(true);
+    const left = await load(i);
+    said.textContent = left ? (left.length ? `已收起，還有 ${left.length} 件要處理` : "已收起，沒有要處理的事了") : "";
+  };
+  box.load = () => load();
+  return box;
+}
+
 let reloadLog = null;  // the open 紀錄 page's refresh, so a finished scan keeps its search box
 VIEWS.activity = () => {
-  const f = S.log || (S.log = { show: logFilter(S.ui?.log_filter), q: "" });
+  const f = S.log || (S.log = { show: logFilter(S.ui?.log_filter), q: "", open: new Set() });
   const box = h("div", { class: "log" }, h("div", { class: "empty" }, "讀取中…"));
   const status = h("div", { class: "log-status muted sr-only", role: "status", "aria-live": "polite" });
   const cut = h("div", { class: "log-cut muted" });
-  const chips = h("div", { class: "pills", role: "group", "aria-label": "篩選紀錄" });
+  const attn = attentionBox(logAsk);
   let counts = {};
   const ticket = { n: 0 };
-  const drawChips = () => chips.replaceChildren(...LOG_FILTERS.map(([k, label]) => h("button", {
-    type: "button", class: `pill ${f.show === k ? "on" : ""}`, "aria-pressed": String(f.show === k),
-    onclick: () => pick(k) }, logChipLabel(label, counts[k]))));
+  // one dropdown; its choices are relabelled in place, so it keeps the keyboard focus
+  const filter = h("select", { class: "log-filter", "aria-label": "篩選紀錄類型", onchange: (e) => pick(e.target.value) },
+    LOG_FILTERS.map(([k, label]) => h("option", { value: k }, logOptionLabel(k, label))));
+  const drawFilter = () => {
+    filter.value = f.show;
+    LOG_FILTERS.forEach(([k, label], i) => { filter.options[i].textContent = logOptionLabel(k, label, counts[k]); });
+  };
   const pick = (k) => pickLog(f, k, saveUi, load);
-  const line = (e) => h("div", { class: `ev ${["error", "warn"].includes(e.level) ? e.level : ""}` },
-    h("div", { class: "when", title: new Date(e.ts * 1000).toLocaleString() }, fmtTime(e.ts)),
-    h("div", {}, h("div", { class: "msg", title: e.data?.detail ? `技術資訊：${e.data.detail}` : null }, e.message),
-      Array.isArray(e.data) && e.data.length ? h("div", { class: "items" }, eventItems(e)) : null));
   const empty = () => {
     const [title, hint, all] = logEmpty(f.show, f.q, counts.all);
     return h("div", { class: "empty" }, h("b", {}, title), hint,
@@ -1399,19 +1592,20 @@ VIEWS.activity = () => {
     }
     counts = p.counts;
     again = null;  // 重新載入 worked: onto the filter that is showing
-    logRefocus(mine, document, old, () => { drawChips(); box.replaceChildren(...(p.evs.length ? p.evs.map(line) : [empty()])); },
-      () => chips.querySelector('[aria-pressed="true"]'));
+    const narrowed = f.show !== "all" || !!f.q.trim();
+    logRefocus(mine, document, old, () => { drawFilter(); box.replaceChildren(...(p.evs.length
+      ? timelineView(p.evs, now(), f.open, narrowed) : [empty()])); }, () => filter);
   };
-  const load = () => { drawChips(); return loadLog(logAsk, f, ticket, draw); };  // chips first: the picked one lights up at once
+  const load = () => { drawFilter(); return loadLog(logAsk, f, ticket, draw); };  // the dropdown first: the picked one shows at once
   const search = h("input", { type: "search", placeholder: "搜尋紀錄或遊戲名稱", maxlength: 100, value: f.q, "aria-label": "搜尋紀錄" });
   search.addEventListener("input", debounce(() => { f.q = search.value; load(); }, 250));
-  drawChips();
-  reloadLog = load;
-  load();
+  reloadLog = () => { attn.load(); return load(); };
+  reloadLog();
   return h("div", {},
-    intro("每次檢查、送出的通知、自動和手動領取的結果，以及錯誤都記在這裡，保留 60 天。點遊戲名稱或「打開商店頁面」可以到 Steam、Epic 的商店頁面。", null),
-    h("div", { class: "filters" }, h("div", { class: "search" }, icon("search"), search), chips),
-    status, box, cut);
+    attn,
+    h("div", { class: "filters" }, h("div", { class: "search" }, icon("search"), search), filter),
+    status, box, cut,
+    h("div", { class: "log-foot muted" }, "紀錄保留 60 天。"));
 };
 
 // ------------------------------------------------------------------ settings
@@ -1798,7 +1992,8 @@ function steamLogin() {
   const done = async (r) => {
     alive = false; close();
     toast(`已登入 Steam：${r.account_name || ""}`);
-    await refreshSteam(); await reloadDeals(); if (S.view === "settings") rerender();
+    await refreshSteam(); await reloadDeals();
+    if (S.view === "settings") rerender(); else if (S.view === "activity" && reloadLog) reloadLog();
   };
   const fail = (e) => {
     // let the user try again: buttons back on, and the 用帳號密碼 tab can restart the form

@@ -1170,7 +1170,8 @@ class DiagnosticTest(unittest.TestCase):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         [line] = [ln for ln in readme.splitlines() if "epic-checkout-diagnostic" in ln]
         self.assertIn("只存在這台電腦", line)
-        self.assertIn("截圖和摘要都可能有你的 Epic 帳號名稱", line)
+        for part in ("截圖可能拍到你的 Epic 帳號名稱和 IP 位址", "摘要也可能有帳號名稱", "要給別人看之前請自己先檢查"):
+            self.assertIn(part, line)
         self.assertNotIn("上傳", line)
         source = (ROOT / "nekoradar" / "epic_claim" / "playwright_driver.py").read_text(encoding="utf-8")
         body = source[source.index("def describe_page"):source.index("def _plain")]

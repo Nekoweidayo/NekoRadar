@@ -420,6 +420,7 @@ class RealDriverHelpersTest(unittest.TestCase):
         btn = mock.Mock()
         btn.click.side_effect = RuntimeError("Timeout 10000ms exceeded")
         with mock.patch.object(real, "_captcha", return_value=False, create=True), \
+                mock.patch.object(real, "_challenge", return_value=False, create=True), \
                 mock.patch.object(real, "_place_order_button", return_value=btn, create=True), \
                 mock.patch.object(real, "_total", return_value=(0.0, True), create=True), \
                 self.assertLogs("nekoradar.epic", logging.WARNING):
@@ -1207,6 +1208,7 @@ class CheckoutNavigatingTest(unittest.TestCase):
             return object() if s == "ready" else None
         real._login_page = login_page
         real._captcha = lambda: False
+        real._challenge = lambda: False
         real._place_order_button = button
         real._body_text = lambda: ""
         real._total = lambda: (0.0, True)

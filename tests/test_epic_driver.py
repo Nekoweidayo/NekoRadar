@@ -110,8 +110,11 @@ class RealDriverTest(unittest.TestCase):
 
     def test_never_leaves_the_fake_pages(self):
         self.open("ok")
-        self.assertTrue(all(u.startswith(("https://store.epicgames.com/", "https://www.epicgames.com/"))
-                            for u in self.requests))
+        # Every request is answered by answer() and listed here; none reaches the network. The
+        # Cloudflare address is only the fake challenge frame of the verification-page tests.
+        self.assertTrue(all(u.startswith(("https://store.epicgames.com/", "https://www.epicgames.com/",
+                                          "https://challenges.cloudflare.com/"))
+                            for u in self.requests), self.requests)
 
     def test_order_placed(self):
         st = self.open("ok")
@@ -143,6 +146,40 @@ class RealDriverTest(unittest.TestCase):
         self.assertEqual(self.open("captcha_before").kind, d.CAPTCHA)
         self.assertEqual(self.open("captcha_after").kind, d.READY)
         self.assertEqual(self.drv.place_order(), d.CAPTCHA)
+
+    def cloudflare(self, settle=1.0):
+        self.addCleanup(setattr, pwd, "CHALLENGE_SETTLE", pwd.CHALLENGE_SETTLE)
+        pwd.CHALLENGE_SETTLE = settle
+        self.drv.diagnostics = Path(self.tmp.name) / "cf-data"
+        self.addCleanup(setattr, self.drv, "diagnostics", None)
+
+    def test_cloudflare_verification_page_is_a_captcha(self):
+        # What the checkout address showed on 2026-12-13: Cloudflare's page, no button at all.
+        self.cloudflare()
+        frame = '<iframe src="https://challenges.cloudflare.com/cdn-cgi/challenge-platform/x" style="width:300px;height:65px"></iframe>'
+        PAGES["cf_frame"] = "<title>Epic Games Store</title><p>Verify you are human</p>" + frame
+        PAGES["cf_title_zh"] = "<title>請稍候...</title><p>正在驗證</p>"
+        PAGES["cf_title_en"] = "<title>Just a moment...</title>"
+        for page in ("cf_frame", "cf_title_zh", "cf_title_en"):
+            st = self.open(page)
+            self.assertEqual((st.kind, st.missing, st.diagnostic), (d.CAPTCHA, "", ""), page)
+        self.assertFalse(self.drv.diagnostics.exists())    # not "an unrecognized page": nothing is kept
+        self.assertEqual(self.drv.place_order(), d.CAPTCHA)   # and nothing is pressed on it
+
+    def test_cloudflare_page_that_lets_the_browser_through_is_not_a_captcha(self):
+        self.cloudflare(settle=3.0)
+        PAGES["cf_passes"] = ("<title>Just a moment...</title><div id='c'>checking</div><script>setTimeout(function(){"
+                              "document.title='Epic Games Store';document.getElementById('c').outerHTML="
+                              + repr(total("NT$0") + button(DONE_JS)) + "},800)</script>")
+        st = self.open("cf_passes")
+        self.assertEqual((st.kind, st.total), (d.READY, 0.0))
+        self.assertEqual(self.drv.place_order(), d.DONE)
+
+    def test_hidden_cloudflare_frame_is_not_a_captcha(self):
+        self.cloudflare()
+        PAGES["cf_hidden"] = ('<iframe src="https://challenges.cloudflare.com/x" style="display:none"></iframe>'
+                              + total("NT$0") + button(DONE_JS))
+        self.assertEqual(self.open("cf_hidden").kind, d.READY)
 
     def test_hidden_talon_frame_is_not_a_captcha(self):
         self.assertEqual(self.open("hidden_talon").kind, d.READY)

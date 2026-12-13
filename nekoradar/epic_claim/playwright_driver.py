@@ -55,6 +55,10 @@ LOGIN_SETTLE = 6.0
 # navigations to finish" about any call that timed out.
 NAVIGATING = re.compile(r"most likely because of a navigation|frame was detached|execution context was destroyed", re.I)
 FIND_TIMEOUT = 20_000      # ms, for the order summary to appear
+# s a Cloudflare verification page ("請稍候…" / "Just a moment…") must stay up before it counts as
+# a human-verification challenge: an ordinary browser is often let through after a moment. Nothing
+# is done to get past it: when it stays, the giveaway goes to the user like any other captcha.
+CHALLENGE_SETTLE = 8.0
 RESULT_TIMEOUT = 40        # s, after pressing Place order
 
 
@@ -258,6 +262,21 @@ class PlaywrightDriver(d.Driver):
                 continue
         return False
 
+    def _challenge(self) -> bool:
+        """Cloudflare's verification page instead of the checkout page: its title, or a frame of
+        its challenge on show (CHALLENGE_TITLE, CHALLENGE_HOSTS: the same signs check_login reads)."""
+        if CHALLENGE_TITLE.search(self._page.title() or ""):
+            return True
+        for f in self._page.frames:
+            if f is self._page.main_frame or not any(h in (f.url or "") for h in CHALLENGE_HOSTS):
+                continue
+            try:
+                if f.frame_element().is_visible():
+                    return True
+            except Exception:
+                continue
+        return False
+
     def _body_text(self) -> str:
         try:
             return self._page.locator("body").inner_text(timeout=5_000)
@@ -295,6 +314,7 @@ class PlaywrightDriver(d.Driver):
                             timeout=LOAD_TIMEOUT)
             deadline = time.monotonic() + FIND_TIMEOUT / 1000
             on_login = None   # since when the sign-in page has been showing
+            challenged = None  # since when Cloudflare's verification page has been showing
             while True:
                 try:
                     if self._login_page():
@@ -306,6 +326,13 @@ class PlaywrightDriver(d.Driver):
                     on_login = None
                     if self._captcha():
                         return d.PageState(d.CAPTCHA)
+                    if self._challenge():
+                        challenged = challenged or time.monotonic()
+                        if time.monotonic() - challenged >= CHALLENGE_SETTLE or time.monotonic() > deadline:
+                            return d.PageState(d.CAPTCHA)
+                        _pause(self._page, 500)
+                        continue
+                    challenged = None
                     if self._place_order_button() is not None:
                         break
                     text = self._body_text()
@@ -332,7 +359,7 @@ class PlaywrightDriver(d.Driver):
 
     def place_order(self) -> str:
         try:
-            if self._captcha():
+            if self._captcha() or self._challenge():
                 return d.CAPTCHA
             btn = self._place_order_button()
             total, found = self._total()

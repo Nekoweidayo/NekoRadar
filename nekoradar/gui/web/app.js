@@ -65,14 +65,21 @@ function toast(msg, kind = "ok", ms = 3500, tip = "") {  // tip: technical detai
   setTimeout(bye, ms);
 }
 
-async function call(name, ...args) {
+// One call of the Python api. An {"error": ...} answer is thrown, after an error toast unless this
+// one call is quiet (callQuiet: the caller says it another way, e.g. the boot notice). Quiet is per
+// call, never a state of the page: a failure of anything else at the same moment still shows.
+async function callApi(name, args, quiet) {
   const res = await window.pywebview.api[name](...args);
   if (res && typeof res === "object" && !Array.isArray(res) && res.error) {
-    if (!S.quiet) toast(res.error, "error", 8000);  // quiet: the boot notice says it instead
+    if (!quiet) toast(res.error, "error", 8000);
     throw new Error(res.error);
   }
   return res;
 }
+function call(name, ...args) { return callApi(name, args, false); }
+function callQuiet(name, ...args) { return callApi(name, args, true); }
+// For the loaders below: load(true) asks quietly. Only `true` counts (not an event or a value passed along).
+function caller(quiet) { return quiet === true ? callQuiet : call; }
 
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 const clone = (o) => JSON.parse(JSON.stringify(o ?? null));
@@ -165,9 +172,9 @@ async function saveConfig(raw, okMsg = "已儲存") {
 }
 
 // ------------------------------------------------------------------ deals
-async function loadDeals() {  // false when the list could not be read (it is left empty, S.dealsFailed)
+async function loadDeals(quiet) {  // false when the list could not be read (it is left empty, S.dealsFailed)
   try {
-    S.deals = (await call("deals", { sort: S.f.sort })).deals;
+    S.deals = (await caller(quiet)("deals", { sort: S.f.sort })).deals;
     S.dealsFailed = false; bootRecovered("deals");
     return true;
   } catch { S.deals = []; S.dealsFailed = true; return false; }
@@ -275,9 +282,14 @@ VIEWS.deals = () => {
   const f = S.f;
   if (!S.deals.length) {
     if (S.state?.config_error) return h("div", { class: "empty" }, h("b", {}, "設定檔有錯誤"), "請看上方的說明，修正後才會繼續檢查。");
-    if (S.dealsFailed) return h("div", { class: "empty" }, h("b", {}, "特價清單暫時讀不到"),
-      "按「再讀一次特價」再試一次；一直這樣的話，請在右下角系統匣的 NekoRadar 貓咪圖示按右鍵，選「結束」，再重新開啟。",
-      h("div", {}, h("button", { class: "btn primary", onclick: () => reloadDeals() }, "再讀一次特價")));
+    if (S.dealsFailed) {
+      // One button to try again on the screen: the notice above has 重新載入 when it is showing
+      // (it reloads everything, this list too); otherwise the one here.
+      const again = S.bootTrouble ? "上方的「重新載入」" : "「再讀一次特價」";
+      return h("div", { class: "empty" }, h("b", {}, "特價清單暫時讀不到"),
+        `按${again}再試一次；一直這樣的話，請在右下角系統匣的 NekoRadar 貓咪圖示按右鍵，選「結束」，再重新開啟。`,
+        S.bootTrouble ? null : h("div", {}, h("button", { class: "btn primary", onclick: () => reloadDeals() }, "再讀一次特價")));
+    }
     return h("div", { class: "empty" }, h("b", {}, "還沒有特價資料"),
       "按「立即檢查」抓取 Steam 和 Epic 目前的特價，大約要半分鐘。",
       h("div", {}, h("button", { class: "btn primary", onclick: () => startScan() }, "立即檢查")));
@@ -1465,8 +1477,8 @@ function itadRow(row) {
 }
 
 // ------------------------------------------------------------------ Steam account
-async function refreshSteam() {
-  try { S.steam = await call("steam_status"); bootRecovered("steam"); return true; } catch { S.steam = null; return false; }
+async function refreshSteam(quiet) {
+  try { S.steam = await caller(quiet)("steam_status"); bootRecovered("steam"); return true; } catch { S.steam = null; return false; }
 }
 
 function canClaim(d) {
@@ -1553,8 +1565,8 @@ function steamGroup(group, row, raw, saveSetting) {
         : h("span", { class: "muted", style: { fontSize: "13px" } }, "需要先登入")));
 }
 
-async function refreshEpic() {
-  try { S.epic = await call("epic_status"); bootRecovered("epic"); return true; } catch { S.epic = null; return false; }
+async function refreshEpic(quiet) {
+  try { S.epic = await caller(quiet)("epic_status"); bootRecovered("epic"); return true; } catch { S.epic = null; return false; }
 }
 
 // What the user agrees to before Epic auto-claim can switch on. Automatic mode warns about the
@@ -1878,9 +1890,9 @@ function statusText() {
   if (st.next_scan) parts.push(st.next_scan > now() + 60 ? `下次約 ${later(st.next_scan)}` : "下次：很快");
   return parts.join("，");
 }
-async function refreshState() {
+async function refreshState(quiet) {
   try {
-    S.state = await call("state");
+    S.state = await caller(quiet)("state");
     if (S.state.scanning && S.state.progress?.started) showProgress(S.state.progress);  // window reopened mid-scan
     else if (!(S.state.scanning && S.progress)) setBusy(S.state.scanning, statusText());
     const ban = $("#banner");
@@ -2086,10 +2098,10 @@ function openFirstWindow(first, wn, ui = { showGuide, showWhatsNew, saveUi }) {
 // ------------------------------------------------------------------ start
 // What the first screen needs, all at once (none waits for another). A part that fails is left
 // empty and listed in `failed` ({key, label}), so the rest of the window still shows. No error
-// toast per part while booting (S.quiet): the boot notice says it once.
+// toast per part while booting: the boot notice says it once, so bootLoad asks quietly (load(true)).
 function bootParts() {
-  return [{ key: "info", label: "程式資訊", load: () => call("info") },
-    { key: "config", label: "設定", load: () => call("get_config") },
+  return [{ key: "info", label: "程式資訊", load: (quiet) => caller(quiet)("info") },
+    { key: "config", label: "設定", load: (quiet) => caller(quiet)("get_config") },
     { key: "steam", label: "Steam 登入狀態", load: refreshSteam },
     { key: "epic", label: "Epic 狀態", load: refreshEpic },
     { key: "state", label: "檢查狀態", load: refreshState },
@@ -2097,9 +2109,7 @@ function bootParts() {
 }
 async function bootLoad() {
   const parts = bootParts();
-  S.quiet = true;
-  let done;
-  try { done = await Promise.allSettled(parts.map((p) => p.load())); } finally { S.quiet = false; }
+  const done = await Promise.allSettled(parts.map((p) => p.load(true)));
   const failed = parts.filter((_, i) => done[i].status === "rejected" || done[i].value === false)
     .map(({ key, label }) => ({ key, label }));
   const value = (key) => { const r = done[parts.findIndex((p) => p.key === key)]; return r.status === "fulfilled" ? r.value : null; };
@@ -2124,7 +2134,8 @@ function bootTrouble(failed, configError) {
 }
 function showBootTrouble(t) {
   S.bootTrouble = t;
-  const reload = h("button", { class: "btn small", onclick: () => location.reload() }, "重新載入");
+  // fatal: the one thing to do on the page, so the main button; in the notice a small one beside the text
+  const reload = h("button", { class: t.fatal ? "btn primary" : "btn small", onclick: () => location.reload() }, "重新載入");
   if (t.fatal) {  // no page can be drawn: the page is just this message, and nothing else works
     $("#boot-notice").hidden = true;
     $("#view").replaceChildren(h("div", { class: "boot-fatal", role: "alert" },
@@ -2144,7 +2155,11 @@ function bootRecovered(key) {
   const t = S.bootTrouble;
   if (!t || t.fatal || !t.keys.includes(key)) return;
   const rest = bootParts().filter((p) => p.key !== key && t.keys.includes(p.key));
-  if (!rest.length) { S.bootTrouble = null; $("#boot-notice").hidden = true; return; }
+  if (!rest.length) {
+    S.bootTrouble = null; $("#boot-notice").hidden = true;
+    if (S.dealsFailed && S.view === "deals") rerender();  // its empty state pointed at the notice's button
+    return;
+  }
   showBootTrouble(bootTrouble(rest, null));
 }
 // The 30-second refresh also tries the parts the notice still lists again (the check state is
@@ -2154,9 +2169,7 @@ async function retryBootParts() {
   const t = S.bootTrouble;
   const again = !t || t.fatal ? [] : bootParts().filter((p) => p.key !== "state" && t.keys.includes(p.key));
   if (!again.length) return;
-  let ok;
-  S.quiet = true;
-  try { ok = await Promise.all(again.map((p) => p.load().catch(() => false))); } finally { S.quiet = false; }
+  const ok = await Promise.all(again.map((p) => p.load(true).catch(() => false)));
   const back = again.filter((_, i) => ok[i]).map((p) => p.key);
   if (!back.length) return;
   if (back.includes("deals")) updateBadge();

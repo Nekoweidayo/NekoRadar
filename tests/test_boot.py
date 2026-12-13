@@ -5,7 +5,7 @@ import unittest
 
 import jsrun
 
-PIECES = ["call", "loadDeals", "reloadDeals", "refreshSteam", "refreshEpic", "refreshState",
+PIECES = ["callApi", "call", "callQuiet", "caller", "loadDeals", "reloadDeals", "refreshSteam", "refreshEpic", "refreshState",
           "bootParts", "bootLoad", "cantRead", "bootTrouble", "showBootTrouble", "bootRecovered",
           "retryBootParts", "refreshTick", "setView", "render", "saveConfig"]
 
@@ -122,13 +122,13 @@ class BootLoadTest(unittest.TestCase):
                 self.assertNotIn("畫面沒辦法顯示", r["trouble"]["text"])   # the heading already says it
 
     def test_after_booting_errors_show_as_toasts_again(self):
-        """S.quiet is only for the boot: once bootLoad is done (also when a part failed in it), a
-        call that answers {"error": ...} toasts as always."""
+        """Only the boot's own calls are quiet: once bootLoad is done (also when a part failed in
+        it), a call that answers {"error": ...} toasts as always."""
         for failures in ({}, {"steam_status": "error", "state": "throw"}):
             with self.subTest(failures=failures):
                 r = page("""
 await bootLoad();
-const before = [S.quiet, toasts.length];
+const before = ["quiet" in S, toasts.length];
 failures = { deals: "error" }; together = false;
 let threw = false;
 try { await call("deals", {}); } catch { threw = true; }
@@ -263,6 +263,42 @@ done({ failed: S.dealsFailed, page: text(VIEWS.deals()) });
         self.assertNotIn("還沒有特價資料", r["page"])
         self.assertNotIn("立即檢查", r["page"])
 
+    def test_only_one_button_to_try_again_is_on_the_screen(self):
+        """While the notice (with its 重新載入) is showing, the deals page's empty state has no
+        button of its own and points at that one. Without the notice it has 再讀一次特價."""
+        r = page("""
+const buttons = (x) => (x && typeof x === "object" ? (x.tag === "button" ? [text(x)] : (x.kids || []).flatMap(buttons)) : []);
+const loaded = await bootLoad();
+S.config = loaded.config.config; S.info = loaded.info;
+showBootTrouble(bootTrouble(loaded.failed, null));
+const withNotice = VIEWS.deals();
+const seen = { notice: buttons($("#boot-notice")), page: buttons(withNotice), words: text(withNotice) };
+together = false; failures = { deals: "throw" };
+await refreshSteam();                                  // the notice's other part loads: only 特價清單 is left
+const stillNotice = [buttons($("#boot-notice")), buttons(VIEWS.deals())];
+S.bootTrouble = null;                                  // e.g. the list failed later, with no notice
+const alone = VIEWS.deals();
+done({ seen, stillNotice, alone: [buttons(alone), text(alone)] });
+""", {"deals": "throw", "steam_status": "throw"})
+        self.assertEqual(r["seen"]["notice"], ["重新載入"])
+        self.assertEqual(r["seen"]["page"], [])
+        self.assertIn("按上方的「重新載入」再試一次", r["seen"]["words"])
+        self.assertNotIn("再讀一次特價", r["seen"]["words"])
+        self.assertEqual(r["stillNotice"], [["重新載入"], []])
+        self.assertEqual(r["alone"][0], ["再讀一次特價"])
+        self.assertIn("按「再讀一次特價」再試一次", r["alone"][1])
+        self.assertNotIn("重新載入", r["alone"][1])
+
+    def test_the_fatal_message_has_the_main_button_and_the_notice_a_small_one(self):
+        r = page("""
+const button = (x) => (x.tag === "button" ? x : (x.kids || []).filter((k) => k && typeof k === "object").map(button).find(Boolean));
+showBootTrouble(bootTrouble([{ key: "deals", label: "特價清單" }], null));
+const small = button($("#boot-notice")).attrs.class;
+showBootTrouble(bootTrouble([{ key: "config", label: "設定" }], null));
+done({ small, fatal: button($("#view")).attrs.class, label: text(button($("#view"))) });
+""", together=False)
+        self.assertEqual(r, {"small": "btn small", "fatal": "btn primary", "label": "重新載入"})
+
     def test_the_notice_shrinks_as_parts_load_later_and_then_goes(self):
         r = page("""
 const loaded = await bootLoad();
@@ -315,7 +351,7 @@ const asked = () => started.splice(0).sort();
 asked();
 failures = { deals: "error", steam_status: "throw" };
 await retryBootParts();
-const still = [asked(), $("#boot-notice").hidden, toasts.length, S.quiet];
+const still = [asked(), $("#boot-notice").hidden, toasts.length];
 failures = {};
 await retryBootParts();
 const back = [asked(), $("#boot-notice").hidden, S.deals.length, S.steam, S.dealsFailed, S.bootTrouble];
@@ -326,12 +362,64 @@ const hidden = asked();
 document.hidden = false; refreshTick(); await new Promise((r) => setTimeout(r, 20));
 done({ still, back, idle, hidden, tick: asked(), toasts });
 """, {"deals": "throw", "steam_status": "throw"})
-        self.assertEqual(r["still"], [["deals", "steam_status"], False, 0, False])
+        self.assertEqual(r["still"], [["deals", "steam_status"], False, 0])
         self.assertEqual(r["back"], [["deals", "steam_status"], True, 1, ANSWERS["steam_status"], False, None])
         self.assertEqual(r["idle"], [])
         self.assertEqual(r["hidden"], [])
         self.assertEqual(r["tick"], ["state"])
         self.assertEqual(r["toasts"], [])
+
+    def test_another_call_failing_during_the_retry_still_toasts(self):
+        """Quiet belongs to the retry's own calls, not to the page: while two retries overlap and
+        are still unanswered, saving the settings fails and the state refresh fails, and both say
+        so. The retries' own failures stay silent. (A page-wide flag swallowed the others, and the
+        first retry to finish switched it off under the second.)"""
+        r = page("""
+const loaded = await bootLoad();
+S.config = loaded.config.config; S.info = loaded.info;
+showBootTrouble(bootTrouble(loaded.failed, null));
+// from here every answer is held until release(): the calls below are all in flight together
+const held = [];
+const api = window.pywebview.api;
+globalThis.window = { pywebview: { api: new Proxy({}, { get: (_, name) => (...args) =>
+  new Promise((resolve, reject) => held.push(() => api[name](...args).then(resolve, reject))) }) } };
+const release = async () => { held.splice(0).forEach((go) => go()); await new Promise((r) => setTimeout(r, 10)); };
+together = false;
+failures = { deals: "error", steam_status: "error", save_config: "error", state: "error", claim: "error" };
+const first = retryBootParts(), second = retryBootParts();
+let threw = 0;
+const save = call("save_config", {}).catch(() => { threw++; });
+const state = refreshState();
+const inFlight = held.length;
+await release();
+await Promise.all([first, second, save, state]);
+const during = [...toasts];
+const claim = call("claim", 1).catch(() => { threw++; });   // and after the retries are over
+await release(); await claim;
+done({ inFlight, during, toasts, threw, notice: $("#boot-notice").hidden });
+""", {"deals": "throw", "steam_status": "throw"})
+        self.assertEqual(r["inFlight"], 6)                           # 2 retries x 2 parts, the save, the state
+        self.assertEqual(r["during"], ["設定尚未載入", "設定尚未載入"])   # the save and the state; no retry toast
+        self.assertEqual(r["toasts"], ["設定尚未載入"] * 3)
+        self.assertEqual(r["threw"], 2)
+        self.assertFalse(r["notice"])                                # still listed: nothing loaded
+
+    def test_quiet_is_per_call_not_a_flag_on_the_page(self):
+        src = jsrun.source()
+        self.assertNotIn("S.quiet", src)
+        self.assertIn("p.load(true)", jsrun.function("bootLoad", src))
+        self.assertIn("p.load(true)", jsrun.function("retryBootParts", src))
+        r = jsrun.run("\n".join([
+            "const toasts = []; const toast = (m) => toasts.push(m);",
+            "const window = { pywebview: { api: { x: async () => ({ error: 'no' }) } } };",
+            *[jsrun.function(n, src) for n in ("callApi", "call", "callQuiet", "caller")],
+            "const threw = [];",
+            "for (const ask of [call, callQuiet, caller(true), caller(false), caller(undefined), caller({ type: 'click' })]) {",
+            "  try { await ask('x'); threw.push(false); } catch (e) { threw.push(e.message); }",
+            "  toasts.push('|'); }",
+            "done({ toasts: toasts.join(''), threw });"]))
+        self.assertEqual(r["threw"], ["no"] * 6)                     # quiet or not, the error is thrown
+        self.assertEqual(r["toasts"], "no|||no|no|no|")              # only callQuiet and caller(true) are quiet
 
     def test_a_fatal_start_is_not_retried_in_the_background(self):
         r = page("""

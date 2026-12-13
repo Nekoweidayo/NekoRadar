@@ -15,7 +15,6 @@ log = logging.getLogger("nekoradar.registry")
 SOURCES: dict[str, type] = {}
 NOTIFIERS: dict[str, type] = {}
 FUNCTIONS: dict[str, Callable] = {}
-CLAIM_LABELS: dict[str, object] = {}   # store -> its labeler for the auto-claim kind choice (claim_filter)
 
 
 def source(type_name: str):
@@ -38,14 +37,6 @@ def function(name: str):
     def deco(fn):
         FUNCTIONS[name] = fn
         return fn
-    return deco
-
-
-def claim_labels(store: str):
-    """Register a store's labeler (an object with labels(deal), name(key), known()); see claim_filter."""
-    def deco(cls):
-        CLAIM_LABELS[store] = cls()
-        return cls
     return deco
 
 

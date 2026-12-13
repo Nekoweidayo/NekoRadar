@@ -1278,6 +1278,13 @@ function logPaint(got, show) {
     status: n == null ? "" : `${logName(show)}：${n} 筆${more ? `（列出最近 ${shown} 筆）` : ""}`,
     cut: more ? `只顯示最近 ${shown} 筆，可以用搜尋或篩選縮小範圍。` : "" };
 }
+// call() for the 紀錄 page, without the toast: when a read fails the page itself says 讀不到紀錄
+// (two asks go out at once, so call() would put up the same toast twice).
+async function logAsk(name, ...args) {
+  const res = await window.pywebview.api[name](...args);
+  if (res && typeof res === "object" && !Array.isArray(res) && res.error) throw new Error(res.error);
+  return res;
+}
 // Ask for one 紀錄 page's lines and chip counts with the filter and search as they are now.
 // ticket.n counts the asks: an answer to an older one (the user picked again meanwhile) is null.
 async function fetchLog(ask, f, ticket) {
@@ -1291,6 +1298,14 @@ async function fetchLog(ask, f, ticket) {
 async function loadLog(ask, f, ticket, draw) {
   const paint = logPaint(await fetchLog(ask, f, ticket), f.show);
   if (paint) draw(paint);
+}
+// 「重新載入」 after a failed read: the button waits and status says 讀取中…, so whatever comes back
+// changes the text and is read out, even 讀不到紀錄 again. Returns which ask this press made (ticket.n).
+function retryLog(btn, status, load, ticket) {
+  btn.disabled = true;
+  btn.textContent = status.textContent = "讀取中…";
+  load();
+  return ticket.n;
 }
 // Switch the 紀錄 filter: remembered in ui.json, and the page loads again. false when it already was this one.
 function pickLog(f, k, save, load) {
@@ -1327,16 +1342,24 @@ VIEWS.activity = () => {
     return h("div", { class: "empty" }, h("b", {}, title), hint,
       all ? h("div", {}, h("button", { class: "btn", onclick: () => pick("all") }, "顯示全部紀錄")) : null);
   };
-  const failed = () => h("div", { class: "empty" }, h("b", {}, "讀不到紀錄"), "這次沒有讀到，等一下再試一次。",
-    h("div", {}, h("button", { class: "btn", onclick: () => load() }, "重新載入")));
+  let retried = 0;  // the ask 「重新載入」 made last
+  const failed = () => {
+    const again = h("button", { class: "btn", onclick: () => { retried = retryLog(again, status, load, ticket); } }, "重新載入");
+    return [h("div", { class: "empty" }, h("b", {}, "讀不到紀錄"), "這次沒有讀到，等一下再試一次。", h("div", {}, again)), again];
+  };
   const draw = (p) => {
     status.textContent = p.status; status.classList.toggle("sr-only", p.quiet); cut.textContent = p.cut;
-    if (p.failed) { box.replaceChildren(failed()); return; }
+    if (p.failed) {
+      const [el, again] = failed();
+      box.replaceChildren(el);
+      if (retried === ticket.n) again.focus();  // 重新載入 failed too: the pressed button is gone, so back onto the new one
+      return;
+    }
     counts = p.counts;
     drawChips();
     box.replaceChildren(...(p.evs.length ? p.evs.map(line) : [empty()]));
   };
-  const load = () => { drawChips(); return loadLog(call, f, ticket, draw); };  // chips first: the picked one lights up at once
+  const load = () => { drawChips(); return loadLog(logAsk, f, ticket, draw); };  // chips first: the picked one lights up at once
   const search = h("input", { type: "search", placeholder: "搜尋紀錄或遊戲名稱", maxlength: 100, value: f.q, "aria-label": "搜尋紀錄" });
   search.addEventListener("input", debounce(() => { f.q = search.value; load(); }, 250));
   drawChips();

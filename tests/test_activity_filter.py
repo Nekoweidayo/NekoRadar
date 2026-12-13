@@ -9,6 +9,7 @@ import sqlite3
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -271,10 +272,25 @@ class DamagedAndBusy(unittest.TestCase):
         self.addCleanup(other.close)
         other.execute("BEGIN IMMEDIATE")
         self.addCleanup(other.execute, "ROLLBACK")
+        began = time.monotonic()
         with self.assertLogs("nekoradar.store", "WARNING") as logs:
             s = self.open(path)
+        self.assertLess(time.monotonic() - began, 2)          # a short wait, not sqlite3's usual 5 seconds
         self.assertIn("locked", "\n".join(logs.output))
+        self.assertEqual(self.busy_timeout(s), 5000)          # and the usual wait is back afterwards
         self.assertEqual([e["tag"] for e in reversed(s.events())], ["scan", "scan", "claimed"])
+
+    @staticmethod
+    def busy_timeout(s):
+        return s.db.execute("PRAGMA busy_timeout").fetchone()[0]
+
+    def test_the_usual_wait_is_back_after_a_write_that_worked(self):
+        path = self.without_deal_sources([self.DEAL])          # both the sources and the tags get written
+        s = self.open(path)
+        self.assertEqual(s.db.execute("SELECT COUNT(*) FROM deal_sources").fetchone()[0], 1)
+        self.assertEqual(s.db.execute("SELECT COUNT(*) FROM event_tags").fetchone()[0], 3)
+        self.assertEqual(self.busy_timeout(s), 5000)
+        self.assertEqual(self.busy_timeout(self.open(self.make([], tagged=True))), 5000)   # nothing written
 
 
     DEAL = ("steam:1", "steam", "x", "{}", 1, 1, 1)
@@ -311,6 +327,11 @@ class DamagedAndBusy(unittest.TestCase):
         for hold in ("read-only", "locked"):
             with self.subTest(hold):
                 path = self.without_deal_sources([self.DEAL])
+                Store(path).close()                           # tags sorted, so only the sources are left to add
+                db = sqlite3.connect(path)
+                db.execute("DELETE FROM deal_sources")
+                db.commit()
+                db.close()
                 if hold == "read-only":
                     os.chmod(path, stat.S_IREAD)
                     self.addCleanup(os.chmod, path, stat.S_IREAD | stat.S_IWRITE)
@@ -318,9 +339,13 @@ class DamagedAndBusy(unittest.TestCase):
                     other = sqlite3.connect(path, isolation_level=None)
                     self.addCleanup(other.close)
                     other.execute("BEGIN IMMEDIATE")
+                began = time.monotonic()
                 with self.assertLogs("nekoradar.store", "WARNING") as logs:
                     s = self.open(path)
-                self.assertIn("特價的來源", "\n".join(logs.output))
+                self.assertLess(time.monotonic() - began, 2)
+                self.assertEqual(len(logs.output), 1)         # only the sources: this is their wait alone
+                self.assertIn("特價的來源", logs.output[0])
+                self.assertEqual(self.busy_timeout(s), 5000)
                 self.assertEqual(s.db.execute("SELECT COUNT(*) FROM deal_sources").fetchone()[0], 0)
                 if hold == "locked":
                     other.execute("ROLLBACK")
@@ -507,7 +532,7 @@ def js_pieces():
     return [src[src.index("const LOG_FILTERS"):src.index("function logFilter(")],
             jsrun.function("logFilter", src), jsrun.const("LOG_LIMIT", src), jsrun.const("logName", src),
             jsrun.function("logWords", src), jsrun.function("logEmpty", src), jsrun.function("logChipLabel", src),
-            jsrun.function("logPaint", src), jsrun.function("fetchLog", src), jsrun.function("loadLog", src),
+            jsrun.function("logPaint", src), jsrun.function("fetchLog", src), jsrun.function("loadLog", src), jsrun.function("logAsk", src), jsrun.function("retryLog", src),
             jsrun.function("pickLog", src),
             jsrun.function("refreshViewAfterScan", src)]
 
@@ -575,6 +600,39 @@ class Page(unittest.TestCase):
               .then(() => out(drawn));""")
         self.assertEqual(got, [["new", "全部：1 筆"]])
 
+    def test_the_status_is_about_the_filter_that_was_asked_for(self):
+        got = run_js("""
+            const drawn = [];
+            const ask = async (name) => name === "events" ? [{ts: 1}] : {counts: {all: 500, claimed: 1}};
+            loadLog(ask, {show: "claimed", q: ""}, {n: 0}, (p) => drawn.push([p.status, p.quiet, p.cut]))
+              .then(() => out(drawn));""")
+        self.assertEqual(got, [["已領取：1 筆", True, ""]])      # not 全部's 500: nothing was cut short
+
+    def test_a_failed_read_makes_no_toast(self):
+        got = run_js("""
+            const toasts = [], toast = (m) => toasts.push(m);
+            const window = {pywebview: {api: {
+              events: async (...a) => a[2] === "boom" ? {error: "database is locked"} : [{ts: 1, a}],
+              event_counts: async (q) => q === "boom" ? {error: "database is locked"} : {counts: {all: 1}},
+              broken: async () => { throw new Error("bridge"); }}}};
+            (async () => {
+              const drawn = [];
+              await loadLog(logAsk, {show: "all", q: "boom"}, {n: 0}, (p) => drawn.push(p.status));
+              await loadLog(logAsk, {show: "scan", q: "ok"}, {n: 0}, (p) => drawn.push([p.status, p.evs[0].a]));
+              const thrown = await logAsk("broken").then(() => "no", (e) => e.message);
+              out({drawn, toasts, thrown});
+            })();""")
+        self.assertEqual(got, {"drawn": ["讀不到紀錄", ["", [300, "scan", "ok"]]], "toasts": [], "thrown": "bridge"})
+
+    def test_reload_after_a_failed_read(self):
+        got = run_js("""
+            const btn = {disabled: false, textContent: "重新載入"}, status = {textContent: "讀不到紀錄"}, ticket = {n: 4};
+            const seen = [];
+            const load = () => { seen.push([btn.disabled, btn.textContent, status.textContent]); ticket.n++; };
+            out([retryLog(btn, status, load, ticket), seen]);""")
+        # the button waits and the status changes before the ask goes out; the answer is the press's own ask
+        self.assertEqual(got, [5, [[True, "讀取中…", "讀取中…"]]])
+
     def test_a_failed_load_draws_the_failure(self):
         got = run_js("""
             const drawn = [];
@@ -631,10 +689,10 @@ class Page(unittest.TestCase):
         # the view must go through the tested helpers, not around them
         view = jsrun.source()
         view = view[view.index("VIEWS.activity = () => {"):view.index("// ------------------------------------------------------------------ settings")]
-        for piece in ("loadLog(call, f, ticket, draw)", "pickLog(f, k, saveUi, load)", "logEmpty(f.show, f.q, counts.all)",
+        for piece in ("loadLog(logAsk, f, ticket, draw)", "retried = retryLog(again, status, load, ticket);",
+                      "if (retried === ticket.n) again.focus();", "pickLog(f, k, saveUi, load)", "logEmpty(f.show, f.q, counts.all)",
                       "status.textContent = p.status;", 'status.classList.toggle("sr-only", p.quiet);',
-                      "cut.textContent = p.cut;", "if (p.failed) { box.replaceChildren(failed()); return; }",
-                      "onclick: () => load() }, \"重新載入\"", "reloadLog = load"):
+                      "cut.textContent = p.cut;", "box.replaceChildren(el);", "reloadLog = load"):
             self.assertIn(piece, view)
         self.assertNotIn("fetchLog(", view)   # only through loadLog, which drops late answers
         self.assertNotIn('class: "muted" }', view)   # 讀取中 and 讀不到紀錄 sit in .empty, not against the edge

@@ -498,7 +498,7 @@ class AttentionApi(unittest.TestCase):
 
 # ---------------------------------------------------------------- app.js
 FAKE_DOM = """
-class Node { constructor(tag) { this.tag = tag; this.kids = []; this.attrs = {}; this.on = {}; this.className = ""; this.hidden = false; }
+class Node { constructor(tag) { this.tag = tag; this.kids = []; this.attrs = {}; this.on = {}; this.className = ""; this.hidden = false; this.style = {}; }
   append(...k) { this.kids.push(...k); } replaceChildren(...k) { this.kids = k; }
   setAttribute(k, v) { this.attrs[k] = String(v); } getAttribute(k) { return this.attrs[k] ?? null; }
   addEventListener(k, f) { this.on[k] = f; }

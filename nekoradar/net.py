@@ -63,8 +63,8 @@ class HttpError(Exception):
 
 
 def _failure_kind(e: BaseException) -> str:
-    """urllib wraps what fails while connecting and sending in URLError; a timeout while waiting
-    for the answer comes through bare."""
+    """urllib wraps what fails while connecting and sending in URLError; what fails while waiting
+    for the answer or reading it (a timeout, a reset, a TLS error) comes through bare."""
     reason = getattr(e, "reason", e)
     timed_out = isinstance(reason, TimeoutError) or "timed out" in str(reason)
     if isinstance(e, urllib.error.URLError):
@@ -81,8 +81,9 @@ def _never_sent(e: BaseException) -> bool:
     """True only when the request surely never reached the server: the host name did not resolve,
     the connection was refused or timed out (kind "connect_timeout"), there is no route to the
     host, or the TLS handshake failed (a bad certificate too). urllib wraps all of these in
-    URLError. A dropped connection (reset, aborted) or a timeout while waiting for the answer may
-    come after the server already got the request, so it is not one of these.
+    URLError. A dropped connection (reset, aborted), or a timeout, TLS error or any other OSError
+    while waiting for the answer (these come bare, not in a URLError) may come after the server
+    already got the request, so it is not one of these.
 
     The trade-off: urllib wraps in URLError whatever fails in h.request(), which is connecting
     *and* sending the request. So a timeout or TLS error there could in theory come after part of
@@ -154,7 +155,9 @@ class Http:
                     raise last_err from None
                 retry_after = e.headers.get("Retry-After") if e.headers else None
                 delay = min(60.0, float(retry_after)) if retry_after and retry_after.isdigit() else 0
-            except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
+            except (OSError, http.client.HTTPException) as e:
+                # OSError: URLError (connecting, sending), and bare from waiting for the answer and
+                # reading it: TimeoutError, ConnectionError, ssl.SSLError (SSLEOFError...), ENETDOWN...
                 # HTTPException: IncompleteRead, BadStatusLine... the connection broke mid-answer
                 if answered is not None and not idempotent and 200 <= answered < 300 and parse is None:
                     # the server already said 2xx: it got the POST; only reading the rest failed

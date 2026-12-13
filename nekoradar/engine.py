@@ -31,7 +31,7 @@ def friendly_error(e: Exception, notify: bool = False) -> str:
     if isinstance(e, HttpError):
         who = _store_of(e, "通知管道" if notify else "商店")
         if notify and e.maybe_sent:
-            return f"{http_reason(e, who)}，可能已經送到；為了不重複通知，這次的通知不會再送"
+            return f"{unsure_reason(e, who)}，可能已經送到，為了不重複通知，這次不會再送"
         if e.status is None or e.status == 429 or e.status >= 500:
             return f"{http_reason(e, who)}，{'下次檢查時會再送一次' if notify else '稍後會自動再試'}"
         sp = " " if who[-1:].isascii() else ""
@@ -48,12 +48,26 @@ def unanswered_notice(name: str, e: Exception, rest_later: bool = False) -> str:
     failure, since sending it again could show it twice. rest_later: only one batch of several
     was unsure; the batches after it did not go out and are sent at the next check."""
     host = urllib.parse.urlsplit(getattr(e, "url", "") or "").hostname or ""
-    where = store_name(host) if host and store_name(host) != host else f"「{name}」的接收端"
-    reason = http_reason(e, where if where[:1] != "「" else "通知管道") if isinstance(e, HttpError) else str(e)
-    what = ("這批可能已經送到，為了不重複通知不會再送；其餘的下次檢查會補送" if rest_later
-            else "可能已經送到，為了不重複通知，這次的通知不會再送")
+    known = store_name(host) if host and store_name(host) != host else ""   # "Discord"
+    where = known or f"「{name}」的接收端"
+    reason = unsure_reason(e, known or "接收端") if isinstance(e, HttpError) else str(e)
+    what = ("這部分可能已經送到，為了不重複通知，這部分不會再送；其餘的下次檢查會補送" if rest_later
+            else "可能已經送到，為了不重複通知，這次不會再送")
     pre, post = (" " if where[:1].isascii() else ""), (" " if where[-1:].isascii() else "")
-    return f"用「{name}」通知時沒等到回應：{reason}，{what}。可以到{pre}{where}{post}確認有沒有收到"
+    return f"用「{name}」通知時沒能確認有沒有送到：{reason}，{what}。可以到{pre}{where}{post}確認有沒有收到。"
+
+
+def unsure_reason(e: HttpError, who: str) -> str:
+    """Why a notification POST that may have arrived (e.maybe_sent) got no usable answer. Never
+    "連不上": the connection was made and the request went out; what failed came after."""
+    s = who + (" " if who[-1:].isascii() else "")
+    if e.status is not None:
+        return f"{s}伺服器暫時出錯"                      # only a 5xx is unsure
+    if e.kind == "timeout":
+        return f"超過 {e.after:g} 秒沒有回應" if e.after else "一直沒有回應"
+    if e.kind == "bad_body":
+        return f"{s}回傳的內容不完整或看不懂"
+    return "連線在送出後中斷了"                          # reset, IncompleteRead, RemoteDisconnected, TLS cut off...
 
 
 def error_detail(e: Exception) -> str:

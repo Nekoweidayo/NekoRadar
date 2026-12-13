@@ -237,19 +237,20 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
 .empty .btn { margin-top: 18px; }
 
 /* ---------- tiles (rules, sources) ---------- */
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+/* every tile of a page is the same height (the tallest one's), also across rows */
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); grid-auto-rows: 1fr; gap: 12px; }
 .tile { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 14px 16px;
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-l); transition: border-color .12s, background .12s, transform .12s; }
 .tile.click { cursor: pointer; }
 .tile.click:hover { border-color: var(--line-strong); background: var(--panel-2); }
 .tile.off { opacity: .62; }
 .tile .top { display: flex; align-items: center; gap: 12px; }
-.tile .ico { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; flex: none;
-  background: color-mix(in srgb, var(--tint, var(--accent)) 16%, transparent); color: var(--tint, var(--accent)); }
+.tile .ico, .tpl .ico, .scard .ico { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; flex: none;
+  background: var(--panel-3); color: var(--muted); }
 .tile .ico svg { width: 18px; height: 18px; }
 .tile .name { font: 600 14.5px/1.3 var(--font); flex: 1; min-width: 0; }
 .tile .desc { color: var(--muted); font-size: 12.5px; line-height: 1.5; flex: 1; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.tile .foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); min-height: 24px; }
+.tile .foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); min-height: 28px; }
 .tile .foot .grow { flex: 1; }
 .chipline { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
   background: var(--panel-3); color: var(--muted); }
@@ -266,8 +267,6 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
 .stack-title, .group h3 { margin: 0 0 4px; font: 700 15px/1.3 var(--display); }
 .scard, .row, .setting { display: flex; align-items: center; gap: 14px; min-height: 60px; padding: 12px 16px; background: var(--panel);
   border: 1px solid var(--line); border-radius: var(--r-m); }
-.scard .ico { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; flex: none;
-  background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
 .scard .main, .row .main { flex: 1; min-width: 0; }
 .scard .name, .row .name { font-weight: 600; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .scard .name small, .row .name small { font-weight: 400; color: var(--muted); font-size: 12.5px; }
@@ -312,8 +311,7 @@ details.settings-more[open] > summary::before { transform: rotate(90deg); }
 .tpl:hover { border-color: var(--accent); background: var(--panel-3); }
 .tpl b { font: 600 14px/1.3 var(--font); }
 .tpl small { color: var(--muted); font-size: 12.5px; line-height: 1.45; }
-.tpl .ico { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; margin-bottom: 6px;
-  background: color-mix(in srgb, var(--tint, var(--accent)) 16%, transparent); color: var(--tint, var(--accent)); }
+.tpl .ico { width: 32px; height: 32px; margin-bottom: 6px; }
 
 /* ---------- rule editor ---------- */
 .simple-conds { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r-m); overflow: hidden; background: var(--panel-2); }

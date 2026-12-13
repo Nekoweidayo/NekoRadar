@@ -45,9 +45,10 @@ class BackoffTest(EngineTest):
                          "Discord 拒絕了這則通知，請檢查這個通知管道的設定（例如 Webhook 網址是否正確）")
         self.assertEqual(friendly_error(HttpError(hook, 503, "x"), notify=True),
                          "Discord 伺服器忙線中，下次檢查時會再送一次")
+        # a webhook of the user's own: "the receiver", not its host name
         self.assertEqual(friendly_error(HttpError("https://hooks.example.com/x", None, "x"), notify=True),
-                         "連不上 hooks.example.com（可能是網路問題），下次檢查時會再送一次")
-        self.assertEqual(friendly_error(HttpError("", 500, "x"), notify=True), "通知管道伺服器暫時出錯，下次檢查時會再送一次")
+                         "連不上接收端（可能是網路問題），下次檢查時會再送一次")
+        self.assertEqual(friendly_error(HttpError("", 500, "x"), notify=True), "接收端伺服器暫時出錯，下次檢查時會再送一次")
         for status in (None, 404, 503):
             self.assertNotIn("商店", friendly_error(HttpError(hook, status, "x"), notify=True))
 

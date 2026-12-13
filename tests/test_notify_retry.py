@@ -270,7 +270,7 @@ class BatchedWithUnsureTest(unittest.TestCase):
 
 DISCORD = "https://discord.com/api/webhooks/1/x"
 ONE = "可能已經送到，為了不重複通知，這次不會再送。"
-SOME = "這部分可能已經送到，為了不重複通知，這部分不會再送；其餘的下次檢查會補送。"
+SOME = "這部分可能已經送到，為了不重複通知不會再送；其餘的下次檢查會補送。"
 
 
 class NoticeWordsTest(unittest.TestCase):
@@ -317,6 +317,30 @@ class NoticeWordsTest(unittest.TestCase):
                                        "可以到「hook」的接收端確認有沒有收到。")
                 self.assertNotIn("secret-path", text)
                 self.assertNotIn("通知管道", text)
+                self.assertNotIn("hooks.example.com", text)
+
+    def test_a_plain_webhook_is_never_called_by_its_host_name(self):
+        """Every notify error of a webhook of the user's own says 接收端: in the toast and in 紀錄
+        (friendly_error), whatever went wrong. A service known by name keeps its name."""
+        from nekoradar.engine import friendly_error
+        url = "https://hooks.example.com/secret-path"
+        cases = [(HttpError(url, 500, "x", maybe_sent=True), "接收端伺服器暫時出錯，可能已經送到，為了不重複通知，這次不會再送"),
+                 (HttpError(url, 503, "x"), "接收端伺服器忙線中，下次檢查時會再送一次"),
+                 (HttpError(url, 429, "x"), "接收端限制了短時間內的查詢次數，下次檢查時會再送一次"),
+                 (HttpError(url, None, "refused"), "連不上接收端（可能是網路問題），下次檢查時會再送一次"),
+                 (HttpError(url, None, "t", kind="connect_timeout"),
+                  "接收端一直沒有接受連線（可能是網路或防火牆問題），下次檢查時會再送一次"),
+                 (HttpError(url, 404, "x"), "接收端拒絕了這則通知，請檢查這個通知管道的設定（例如 Webhook 網址是否正確）")]
+        for e, words in cases:
+            with self.subTest(words=words):
+                self.assertEqual(friendly_error(e, notify=True), words)
+        self.assertEqual(friendly_error(HttpError(DISCORD, 404, "x"), notify=True),
+                         "Discord 拒絕了這則通知，請檢查這個通知管道的設定（例如 Webhook 網址是否正確）")
+        self.assertEqual(friendly_error(HttpError(DISCORD, 503, "x"), notify=True),
+                         "Discord 伺服器忙線中，下次檢查時會再送一次")
+        # a store's error is worded as before
+        self.assertEqual(friendly_error(HttpError("https://store.steampowered.com/x", 503, "x")),
+                         "Steam 伺服器忙線中，稍後會自動再試")
 
 
 CONFIG = """

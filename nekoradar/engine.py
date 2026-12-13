@@ -29,7 +29,9 @@ def friendly_error(e: Exception, notify: bool = False) -> str:
     """Plain words for the errors people actually see. notify: it failed sending a notification
     (a Discord webhook...), not asking a store. Status codes go to error_detail(), shown as a tooltip."""
     if isinstance(e, HttpError):
-        who = _store_of(e, "通知管道" if notify else "商店")
+        # A notifier's address is the user's own (a webhook): its host name says nothing to them
+        # and is not shown; only a service known by name (Discord) is named.
+        who = (_known_service(e) or "接收端") if notify else _store_of(e)
         if notify and e.maybe_sent:
             return f"{unsure_reason(e, who)}，可能已經送到，為了不重複通知，這次不會再送"
         if e.status is None or e.status == 429 or e.status >= 500:
@@ -47,11 +49,10 @@ def unanswered_notice(name: str, e: Exception, rest_later: bool = False) -> str:
     """The 紀錄 line for a notification that may have arrived (notifiers.maybe_sent): not a plain
     failure, since sending it again could show it twice. rest_later: only one batch of several
     was unsure; the batches after it did not go out and are sent at the next check."""
-    host = urllib.parse.urlsplit(getattr(e, "url", "") or "").hostname or ""
-    known = store_name(host) if host and store_name(host) != host else ""   # "Discord"
+    known = _known_service(e)   # "Discord"
     where = known or f"「{name}」的接收端"
     reason = unsure_reason(e, known or "接收端") if isinstance(e, HttpError) else str(e)
-    what = ("這部分可能已經送到，為了不重複通知，這部分不會再送；其餘的下次檢查會補送" if rest_later
+    what = ("這部分可能已經送到，為了不重複通知不會再送；其餘的下次檢查會補送" if rest_later
             else "可能已經送到，為了不重複通知，這次不會再送")
     pre, post = (" " if where[:1].isascii() else ""), (" " if where[-1:].isascii() else "")
     return f"用「{name}」通知時沒能確認有沒有送到：{reason}，{what}。可以到{pre}{where}{post}確認有沒有收到。"
@@ -81,6 +82,13 @@ def store_name(host: str) -> str:
              for k, v in getattr(cls, "hosts", {}).items()}
     h = host.split(":")[0].lower()
     return next((v for k, v in hosts.items() if h == k or h.endswith("." + k)), host)
+
+
+def _known_service(err: Exception) -> str:
+    """"Discord" when the request went to a host some source or notifier type declares; else ""."""
+    host = urllib.parse.urlsplit(getattr(err, "url", "") or "").hostname or ""
+    name = store_name(host) if host else ""
+    return name if name != host else ""
 
 
 def _store_of(err: Exception, unknown: str = "商店") -> str:

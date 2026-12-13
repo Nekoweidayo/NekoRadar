@@ -8,7 +8,9 @@ Rules every implementation keeps:
   EULAs and every other control are left alone: anything unexpected is
   reported as a PageState kind, and the claimer falls back to the user.
 - Nothing read from the page leaves it except the few facts in PageState
-  (no cookies, no tokens, no page HTML).
+  (no cookies, no tokens, no page HTML). One exception stays on this computer: when the
+  page isn't recognized, a screenshot and a short summary of it may be kept in the data
+  folder, replacing the previous ones (never cookies, never the page's HTML).
 """
 from __future__ import annotations
 
@@ -36,12 +38,18 @@ NOT_FREE = "not_free"      # not pressed: the total read again just before was n
 NOT_PRESSED = "not_pressed"  # not pressed: the button or the total couldn't be found again
 
 
+# PageState.missing: the parts of the checkout page a driver looks for.
+MISSING_BUTTON = "「下訂單」按鈕"
+MISSING_TOTAL = "總價"
+
+
 @dataclass
 class PageState:
     kind: str
     offer: str = ""               # "<namespace>-<offer id>" in the checkout page's address, "" if unknown
     total: float | None = None    # the order total shown on the page, None if not found or unclear
     missing: str = ""             # for UNKNOWN: which part of the page wasn't found (a redesign?)
+    diagnostic: str = ""          # for UNKNOWN: the file name of the summary kept on this computer, if any
 
 
 class DriverError(Exception):

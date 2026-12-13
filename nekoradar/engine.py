@@ -148,7 +148,7 @@ class App:
         self.notifiers = {name: registry.NOTIFIERS[c["type"]](name, c, self.http, config.base)
                           for name, c in config.notifiers.items() if c.get("enabled", True)}
         self.steam = SteamAccount(self.store)
-        self.epic = epic_claim.EpicClaimer(self.store, s)
+        self.epic = epic_claim.EpicClaimer(self.store, s, data_dir=config.resolve(s["data_dir"]))
         # The desktop app sets this: only then may Edge start or a browser tab open (not from the CLI).
         self.interactive = False
         self.history = History(self.http, self.store, s)
@@ -380,11 +380,14 @@ class App:
         epic_claim.CLAIMED: ("自動領取", "已加入你的 Epic 收藏庫"),
         epic_claim.MANUAL: ("Epic 需要手動領取", "{title}：沒有自動領到，{claim_error}。{url_text}"),
         epic_claim.ABORTED: ("Epic 自動領取已中止", "{title}：{claim_error}，沒有下訂單。"
-                             "這一款不會再自動試，想領可以自己到 Epic 商店頁確認。"),
+                             "明天會再自動試一次（還是不符就一樣不下訂單），想領可以自己到 Epic 商店頁確認。"),
         epic_claim.UNSURE: ("Epic 領取結果不確定", "{title}：已按下「下訂單」但沒看到完成畫面，請到 Epic 收藏庫確認。"),
     }
     EPIC_URL_TEXT = "請在結帳頁自己按「下訂單」：{url}"
     EPIC_URL_HINT = "點這則通知打開結帳頁，自己按「下訂單」。"
+    # ...and when there is no checkout page to give (the reason already says to go to the store page)
+    EPIC_STORE_TEXT = "商店頁：{url}"
+    EPIC_STORE_HINT = "點這則通知打開商店頁。"
     EPIC_PAUSED = "Epic 登入視窗還開著，這次先不自動領取"
     EPIC_RECONSENT = "Epic 自動領取停了：已換成可以全自動領取的版本，要到「設定」重新同意一次才會繼續"
     EPIC_RECONSENT_KEY = "epic:reconsent_told"   # the consent (its ts) this was said for
@@ -414,7 +417,7 @@ class App:
         say = progress or (lambda stage, info: None)
         when = time.time() if now is None else now
         busy = (self.interactive and self.epic.automatic() and not epic_claim.BUSY.locked()
-                and bool(self.epic.pending(deals, when)))
+                and any(epic_claim.claimable(d) for d, _ in self.epic.pending(deals, when)))
         if busy:
             say("finish", {"text": "正在自動領取 Epic 限免…"})
         results = self.epic.run(deals, when, interactive=self.interactive)
@@ -430,7 +433,8 @@ class App:
                 label = self.EPIC_NOTICES[r.outcome][0]
                 groups.setdefault(r.outcome, []).append(
                     {**self.values(r.deal), "url": r.url, "rule": label, "claim_error": r.reason,
-                     "url_text": self.EPIC_URL_TEXT.format(url=r.url), "url_hint": self.EPIC_URL_HINT})
+                     "url_text": (self.EPIC_STORE_TEXT if r.store_page else self.EPIC_URL_TEXT).format(url=r.url),
+                     "url_hint": self.EPIC_STORE_HINT if r.store_page else self.EPIC_URL_HINT})
         for outcome, items in groups.items():
             label, template = self.EPIC_NOTICES[outcome]
             self._announce(label, items, template, held)

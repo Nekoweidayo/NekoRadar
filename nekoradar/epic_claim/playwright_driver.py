@@ -7,11 +7,13 @@ never read or copied by NekoRadar.
 Epic's pages change. Everything this file looks for on them is in SELECTORS and
 the *_TEXT patterns below; when a required part can't be found, the page is
 reported as UNKNOWN with `missing` set, the claimer falls back to the user, and
-the log says which part was missing.
+the log says which part was missing. A screenshot and a short summary of that page
+are kept in the data folder (save_diagnostic): the latest only, on this computer only.
 """
 from __future__ import annotations
 
 import logging
+import os
 import re
 import subprocess
 import time
@@ -84,6 +86,80 @@ def offer_of(url: str) -> str:
     return first[2:] if first.startswith("1-") else ""
 
 
+DIAGNOSTIC = "epic-checkout-diagnostic"   # .png and .txt in the data folder
+DIAG_BUTTONS = 40      # at most this many button texts,
+DIAG_TEXT = 80         # each cut to this many characters
+SHOT_TIMEOUT = 10_000  # ms
+
+
+def _host(url: str) -> str:
+    try:
+        return urllib.parse.urlsplit(url or "").hostname or ""
+    except ValueError:
+        return ""
+
+
+def describe_page(page, missing: str) -> list[str]:
+    """What a person needs to see why the checkout page wasn't recognized, and nothing more:
+    the address without its query string, the offer in it, the title, the texts of the buttons
+    on show and the host of each frame. No cookies, no storage, no page HTML."""
+    lines = [f"時間：{time.strftime('%Y-%m-%d %H:%M:%S')}", f"找不到：{missing}"]
+    try:
+        url = page.url
+        parts = urllib.parse.urlsplit(url)
+        lines += [f"網址：{parts.scheme}://{parts.hostname or ''}{parts.path}", f"結帳商品：{offer_of(url) or '（網址裡沒有）'}"]
+    except Exception as e:
+        lines.append(f"網址：讀不到（{_plain(e)}）")
+    try:
+        lines.append(f"頁面標題：{' '.join(page.title().split())[:200]}")
+    except Exception as e:
+        lines.append(f"頁面標題：讀不到（{_plain(e)}）")
+    try:
+        frames = list(page.frames)
+    except Exception:
+        frames = []
+    lines.append("各 frame 的主機：" + ("、".join(_host(f.url) or "（空白）" for f in frames) or "讀不到"))
+    buttons: list[str] = []
+    for f in frames:
+        try:
+            loc = f.get_by_role("button")
+            for i in range(min(loc.count(), DIAG_BUTTONS)):
+                b = loc.nth(i)
+                if len(buttons) < DIAG_BUTTONS and b.is_visible():
+                    text = " ".join(b.inner_text(timeout=2_000).split())[:DIAG_TEXT]
+                    buttons.append(f"- {text or '（沒有文字）'}（{_host(f.url) or '空白'}）")
+        except Exception:
+            continue
+    lines.append("看得見的按鈕：" + ("" if buttons else "沒有"))
+    return lines + buttons
+
+
+def save_diagnostic(page, folder: Path, missing: str) -> str:
+    """Keep one screenshot and one summary of an unrecognized checkout page in folder, replacing
+    the ones from last time. Stays on this computer: nothing here sends them anywhere. Best
+    effort; returns the summary's file name, or "" when it couldn't be written."""
+    shot, note = folder / f"{DIAGNOSTIC}.png", folder / f"{DIAGNOSTIC}.txt"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in (shot, note):   # first, so a screenshot that fails doesn't leave last time's beside the new summary
+            old.unlink(missing_ok=True)
+        tmp = folder / f"{DIAGNOSTIC}.txt.tmp"
+        tmp.write_text("\n".join(describe_page(page, missing)) + "\n", encoding="utf-8")
+        os.replace(tmp, note)
+    except Exception as e:
+        log.warning("Epic：無法儲存結帳頁的診斷摘要（%s）", _plain(e))
+        return ""
+    try:
+        tmp = folder / f"{DIAGNOSTIC}.tmp.png"
+        page.screenshot(path=str(tmp), timeout=SHOT_TIMEOUT)
+        os.replace(tmp, shot)
+    except Exception as e:   # a minimized window can refuse: the summary is still there
+        log.info("Epic：無法儲存結帳頁的截圖（%s）", _plain(e))
+        (folder / f"{DIAGNOSTIC}.tmp.png").unlink(missing_ok=True)
+    log.warning("Epic：結帳頁看不懂，診斷資料存在 %s（只在這台電腦）", note.name)
+    return note.name
+
+
 def _plain(e: BaseException) -> str:
     """Playwright's messages quote URLs and page call logs: keep only the kind of error."""
     return type(e).__name__
@@ -115,7 +191,11 @@ def _first_page(ctx, minimized: bool):
 
 
 class PlaywrightDriver(d.Driver):
-    def __init__(self, folder: Path | None = None, minimized: bool = True, headless: bool = False):
+    diagnostics: Path | None = None   # the data folder; None: keep no diagnostic
+
+    def __init__(self, folder: Path | None = None, minimized: bool = True, headless: bool = False,
+                 diagnostics: Path | None = None):
+        self.diagnostics = diagnostics
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
@@ -198,6 +278,10 @@ class PlaywrightDriver(d.Driver):
             return parse_price(row.replace(own, "", 1)), True
         return None, False
 
+    def _unknown(self, missing: str) -> d.PageState:
+        saved = save_diagnostic(self._page, self.diagnostics, missing) if self.diagnostics else ""
+        return d.PageState(d.UNKNOWN, offer=offer_of(self._page.url), missing=missing, diagnostic=saved)
+
     # ------------------------------------------------------------ Driver
     def open_checkout(self, namespace: str, offer_id: str) -> d.PageState:
         try:
@@ -230,11 +314,11 @@ class PlaywrightDriver(d.Driver):
                 if OWNED_TEXT.search(text) and not NEEDS_BASE_TEXT.search(text):
                     return d.PageState(d.OWNED, offer=offer_of(self._page.url))
                 if time.monotonic() > deadline:
-                    return d.PageState(d.UNKNOWN, offer=offer_of(self._page.url), missing="「下訂單」按鈕")
+                    return self._unknown(d.MISSING_BUTTON)
                 _pause(self._page, 1000)
             total, found = self._total()
             if not found:
-                return d.PageState(d.UNKNOWN, offer=offer_of(self._page.url), missing="總價")
+                return self._unknown(d.MISSING_TOTAL)
             return d.PageState(d.READY, offer=offer_of(self._page.url), total=total)
         except Exception as e:
             log.warning("Epic：打開結帳頁失敗（%s）", _plain(e))

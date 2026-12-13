@@ -141,7 +141,8 @@ class AutomaticTest(unittest.TestCase):
 
 
 class ChecksTest(unittest.TestCase):
-    """Any of the three checks disagreeing: stop before ordering, tell the user, no browser."""
+    """Any of the three checks disagreeing: stop before ordering, tell the user, no browser.
+    Nothing was ordered, so the next day gets one more try (told once, see test_epic_placeholder)."""
 
     def assert_aborted(self, h, deal=None):
         [r] = h.claimer.run([deal or giveaway()], NOW)
@@ -149,8 +150,12 @@ class ChecksTest(unittest.TestCase):
         self.assertTrue(r.tell)
         self.assertEqual(h.driver.ordered, 0)
         self.assertEqual(h.opened_urls, [])
-        # and no more automatic tries for this giveaway, not even tomorrow
-        self.assertEqual(h.claimer.run([deal or giveaway()], NOW + 86400), [])
+        # no second try the same day; tomorrow's is quiet and still orders nothing
+        self.assertEqual(h.claimer.run([deal or giveaway()], NOW + 3600), [])
+        [again] = h.claimer.run([deal or giveaway()], NOW + 86400)
+        self.assertEqual((again.outcome, again.tell), (epic_claim.ABORTED, False))
+        self.assertEqual(h.driver.ordered, 0)
+        self.assertEqual(h.opened_urls, [])
         return r
 
     def test_total_not_zero(self):
@@ -708,9 +713,9 @@ class EngineWiringTest(unittest.TestCase):
         self.assertEqual(h.claimer.pending([g], NOW), [])                  # done
         self.assertEqual(h.claimer.pending([giveaway(ends_at=NOW - 1)], NOW), [])  # ended
 
-    def test_aborted_notice_says_it_will_not_retry(self):
+    def test_aborted_notice_says_when_it_tries_again(self):
         tmpl = App.EPIC_NOTICES[epic_claim.ABORTED][1]
-        self.assertTrue(tmpl.endswith("這一款不會再自動試，想領可以自己到 Epic 商店頁確認。"))
+        self.assertTrue(tmpl.endswith("明天會再自動試一次（還是不符就一樣不下訂單），想領可以自己到 Epic 商店頁確認。"))
 
     def test_unsure_has_its_own_notice(self):
         app = make_app(self, self.home, driver=FakeDriver(after=drv.NO_CONFIRMATION))

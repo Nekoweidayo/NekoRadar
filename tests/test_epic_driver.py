@@ -52,6 +52,9 @@ PAGES = {
     "dlc_note": "<p>You must already own the base game to play this.</p>" + total("NT$0") + button(DONE_JS),
     "dlc_no_button": "<p>You must already own the base game to play this.</p>",
     "no_button": "<p>Something new</p>" + total("NT$0"),
+    "diag": "<title>Checkout changed</title><script>document.cookie='sid=COOKIE_VALUE_NEVER_SAVED'</script>"
+            "<p>PAGE_TEXT_NEVER_SAVED</p><button>Continue</button><button style='display:none'>Hidden</button>"
+            + total("NT$0"),
     "no_total": button(DONE_JS),
     "no_confirmation": total("NT$0") + button(""),
     "login_after": total("NT$0") + button(LOGIN_JS),
@@ -162,6 +165,34 @@ class RealDriverTest(unittest.TestCase):
     def test_redesign_missing_parts(self):
         self.assertEqual(self.open("no_button").missing, "「下訂單」按鈕")
         self.assertEqual(self.open("no_total").missing, "總價")
+
+    def test_unknown_page_keeps_one_local_diagnostic(self):
+        folder = Path(self.tmp.name) / "data"
+        self.drv.diagnostics = folder
+        self.addCleanup(setattr, self.drv, "diagnostics", None)
+        with self.assertLogs("nekoradar.epic", logging.WARNING):
+            st = self.open("diag")
+        self.assertEqual((st.kind, st.missing, st.diagnostic), (d.UNKNOWN, d.MISSING_BUTTON, "epic-checkout-diagnostic.txt"))
+        names = ["epic-checkout-diagnostic.png", "epic-checkout-diagnostic.txt"]
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), names)
+        self.assertEqual((folder / names[0]).read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+        text = (folder / names[1]).read_text(encoding="utf-8")
+        for part in ("網址：https://store.epicgames.com/purchase\n", f"結帳商品：{NS}-{OFFER}", "頁面標題：Checkout changed",
+                     "各 frame 的主機：store.epicgames.com", "- Continue（store.epicgames.com）"):
+            self.assertIn(part, text)
+        for never in ("COOKIE_VALUE_NEVER_SAVED", "PAGE_TEXT_NEVER_SAVED", "Hidden", "sid=", "<"):
+            self.assertNotIn(never, text)
+        with self.assertLogs("nekoradar.epic", logging.WARNING):
+            st = self.open("no_total")                       # the next one replaces it
+        self.assertEqual(st.diagnostic, names[1])
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), names)
+        text = (folder / names[1]).read_text(encoding="utf-8")
+        self.assertIn("找不到：總價", text)
+        self.assertNotIn("Checkout changed", text)
+
+    def test_no_diagnostic_without_a_folder(self):
+        self.assertIsNone(self.drv.diagnostics)
+        self.assertEqual(self.open("no_button").diagnostic, "")
 
     def test_sent_to_sign_in_after_pressing(self):
         self.assertEqual(self.open("login_after").kind, d.READY)

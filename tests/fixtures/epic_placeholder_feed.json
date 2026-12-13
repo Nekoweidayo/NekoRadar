@@ -1,0 +1,130 @@
+{
+ "data": {
+  "Catalog": {
+   "searchStore": {
+    "elements": [
+     {
+      "title": "Mystery Game 2 - Holiday Sale 2026",
+      "id": "b5d4165634b946f2a40e5162a7b6288f",
+      "namespace": "d5241c76f178492ea1540fce45616757",
+      "offerType": "OTHERS",
+      "status": "ACTIVE",
+      "isCodeRedemptionOnly": true,
+      "seller": {
+       "name": "Epic Dev Test Account"
+      },
+      "productSlug": "[]",
+      "urlSlug": "holidaysale-mysterygame2-2026",
+      "categories": [
+       {
+        "path": "freegames/vaulted"
+       },
+       {
+        "path": "freegames"
+       },
+       {
+        "path": "games"
+       },
+       {
+        "path": "applications"
+       }
+      ],
+      "tags": [],
+      "catalogNs": {
+       "mappings": []
+      },
+      "offerMappings": [],
+      "price": {
+       "totalPrice": {
+        "discountPrice": 0,
+        "originalPrice": 0,
+        "currencyCode": "TWD",
+        "currencyInfo": {
+         "decimals": 2
+        }
+       }
+      },
+      "promotions": {
+       "promotionalOffers": [],
+       "upcomingPromotionalOffers": [
+        {
+         "promotionalOffers": [
+          {
+           "startDate": "2026-12-17T16:00:00.000Z",
+           "endDate": "2026-12-18T16:00:00.000Z",
+           "discountSetting": {
+            "discountType": "PERCENTAGE",
+            "discountPercentage": 0
+           }
+          }
+         ]
+        }
+       ]
+      },
+      "keyImages": []
+     },
+     {
+      "title": "Skull and Bones Deluxe Edition",
+      "id": "641526672f1141f68b0c0d2ae293e523",
+      "namespace": "d5241c76f178492ea1540fce45616757",
+      "offerType": "OTHERS",
+      "status": "ACTIVE",
+      "isCodeRedemptionOnly": true,
+      "seller": {
+       "name": "Epic Dev Test Account"
+      },
+      "productSlug": "skull-and-bones--deluxe-edition",
+      "urlSlug": "holidaysale-mysterygame1-2026",
+      "categories": [
+       {
+        "path": "freegames/vaulted"
+       },
+       {
+        "path": "freegames"
+       },
+       {
+        "path": "games"
+       },
+       {
+        "path": "applications"
+       }
+      ],
+      "tags": [],
+      "catalogNs": {
+       "mappings": []
+      },
+      "offerMappings": [],
+      "price": {
+       "totalPrice": {
+        "discountPrice": 0,
+        "originalPrice": 0,
+        "currencyCode": "TWD",
+        "currencyInfo": {
+         "decimals": 2
+        }
+       }
+      },
+      "promotions": {
+       "promotionalOffers": [
+        {
+         "promotionalOffers": [
+          {
+           "startDate": "2026-12-10T16:00:00.000Z",
+           "endDate": "2026-12-17T16:00:00.000Z",
+           "discountSetting": {
+            "discountType": "PERCENTAGE",
+            "discountPercentage": 0
+           }
+          }
+         ]
+        }
+       ],
+       "upcomingPromotionalOffers": []
+      },
+      "keyImages": []
+     }
+    ]
+   }
+  }
+ }
+}

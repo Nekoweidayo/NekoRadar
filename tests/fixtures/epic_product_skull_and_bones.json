@@ -1,0 +1,61 @@
+{
+ "_title": "skull-and-bones",
+ "productName": "Skull and Bones",
+ "namespace": "0c05e0889c3e42a4be1d81077d6e653a",
+ "_urlPattern": "/zh-Hant/productv2/skull-and-bones",
+ "_slug": "skull-and-bones",
+ "_locale": "zh-Hant",
+ "_templateName": "productNamespace",
+ "pages": [
+  {
+   "_slug": "free-trial",
+   "_urlPattern": "/zh-Hant/productv2/skull-and-bones/free-trial",
+   "namespace": "0c05e0889c3e42a4be1d81077d6e653a",
+   "type": "offer",
+   "tag": "demo",
+   "offer": {
+    "namespace": "0c05e0889c3e42a4be1d81077d6e653a",
+    "id": "fe4b2fb19dc7474c93d71f5e8e19d5c3",
+    "type": "edition",
+    "hasOffer": true
+   }
+  },
+  {
+   "_slug": "home",
+   "_urlPattern": "/zh-Hant/productv2/skull-and-bones/home",
+   "namespace": "0c05e0889c3e42a4be1d81077d6e653a",
+   "type": "productHome",
+   "offer": {
+    "namespace": "0c05e0889c3e42a4be1d81077d6e653a",
+    "id": "903fd2fa644c463e859c99f5955fbb7d",
+    "hasOffer": true
+   }
+  },
+  {
+   "_slug": "deluxe-edition",
+   "_urlPattern": "/zh-Hant/productv2/skull-and-bones/deluxe-edition",
+   "namespace": "0c05e0889c3e42a4be1d81077d6e653a",
+   "type": "offer",
+   "tag": "edition",
+   "offer": {
+    "namespace": "0c05e0889c3e42a4be1d81077d6e653a",
+    "id": "8181b8c334854d65b3e021aa2380dd67",
+    "type": "edition",
+    "hasOffer": true
+   }
+  },
+  {
+   "_slug": "premium-edition",
+   "_urlPattern": "/zh-Hant/productv2/skull-and-bones/premium-edition",
+   "namespace": "0c05e0889c3e42a4be1d81077d6e653a",
+   "type": "offer",
+   "tag": "edition",
+   "offer": {
+    "namespace": "0c05e0889c3e42a4be1d81077d6e653a",
+    "id": "781b58730c5a45a0bba68428572149eb",
+    "type": "edition",
+    "hasOffer": true
+   }
+  }
+ ]
+}

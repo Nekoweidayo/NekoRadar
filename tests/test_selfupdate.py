@@ -645,6 +645,10 @@ const label = (b) => b.kids.map((k) => k.textContent).join("");
 const realTimeout = setTimeout;
 setTimeout = (f, ms) => realTimeout(f, 0);                 // the window polls every 400 ms: make it instant
 const tick = (ms = 5) => new Promise((r) => realTimeout(r, ms));
+// Wait for something the window has yet to do, however slow the computer is (the whole test suite
+// may be running beside this): a fixed tick(30) was sometimes over before the window had polled.
+// The fixed ticks left below only give it time to do what it must NOT do (poll again after closing).
+const until = async (cond) => { const end = Date.now() + 15000; while (!cond() && Date.now() < end) await tick(1); };
 let modal = null;
 function openModal(title, body, buttons, opts) { modal = { body, buttons, opts, open: true };
   return () => { if (modal.open) { modal.open = false; opts.onClose?.(); } }; }
@@ -667,13 +671,13 @@ async function main() {
   out.preparing = look();
   modal.opts.onClose && (modal.open = false, modal.opts.onClose());     // Esc / × / 之後再說
   const cancelsAtClose = counts.cancel;
-  startAnswer(dl(10)); await tick(30);
+  startAnswer(dl(10)); await until(() => counts.cancel > cancelsAtClose); await tick(30);
   out.a = { cancelsAtClose, cancels: counts.cancel, status: counts.status };
   // B: a normal run, then closing while it downloads stops the polling
   for (const k in counts) counts[k] = 0;
   showUpdate(); modal.buttons[3].click(); await tick();
   statusAnswers = [dl(30), dl(60)];
-  startAnswer(dl(10)); await tick(30);
+  startAnswer(dl(10)); await until(() => counts.status >= 2); await tick();
   out.downloading = look();
   modal.open = false; modal.opts.onClose();
   const polled = counts.status; await tick(30);
@@ -682,7 +686,7 @@ async function main() {
   for (const k in counts) counts[k] = 0;
   showUpdate(); modal.buttons[3].click(); await tick();
   statusAnswers = [{ stage: "installing", done: 100, total: 100 }];
-  startAnswer(dl(10)); await tick(30);
+  startAnswer(dl(10)); await until(() => counts.status > 1); await tick();
   out.installing = look(); out.c = { ...counts };
   modal.open = false; modal.opts.onClose(); await tick(10);
   // D: the installer ended at once: installing turns to error, which the window must show
@@ -690,7 +694,7 @@ async function main() {
   showUpdate(); modal.buttons[3].click(); await tick();
   const inst = { stage: "installing", done: 100, total: 100 };
   statusAnswers = [inst, inst, { stage: "error", done: 100, total: 100, error: "安裝程式一啟動就結束了（可能被防毒軟體擋下）" }];
-  startAnswer(dl(10)); await tick(40);
+  startAnswer(dl(10)); await until(() => counts.status >= 3); await tick(40);
   out.failed = look(); out.d = { ...counts };
   modal.open = false; modal.opts.onClose(); await tick(10);
   process.stdout.write(JSON.stringify(out));

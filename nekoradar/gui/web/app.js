@@ -193,12 +193,6 @@ function filteredDeals() {
     && (!q || d.title.toLowerCase().includes(q) || d.tags.some((t) => t.toLowerCase().includes(q))));
 }
 
-function reviewText(d) {
-  if (d.review_pct == null) return null;
-  const cls = d.review_pct >= 80 ? "good" : d.review_pct >= 60 ? "warn" : "bad";
-  return h("span", { class: cls, title: `${d.review_count.toLocaleString()} 則評論` }, `${d.review_label || "好評率"} ${d.review_pct}%`);
-}
-
 function img(src) {
   if (!src) return null;
   const el = h("img", { src, loading: "lazy", decoding: "async", alt: "" });
@@ -206,23 +200,27 @@ function img(src) {
   return el;
 }
 
-function dealCard(d) {
+// The line under the price: 「Steam・剩 5 天」 (and what it is when it is not a game).
+function dealMeta(d) {
+  return [STORE[d.store] || d.store, d.kind !== "game" ? KIND[d.kind] || d.kind : null, d.ends_at ? left(d.ends_at) : null]
+    .filter(Boolean).join("・");
+}
+// A card says four things: the name, the price with its discount, the store and how long is left.
+// Reviews and the rules it matches are in the details (openDeal).
+function dealCard(d, compact) {
   const free = d.price_final === 0;
-  return h("div", { class: `card ${S.ui.card_size === "compact" ? "compact" : ""}`, tabindex: 0, "data-click": "", onclick: () => openDeal(d) },
+  const off = d.discount_pct && !free ? `-${d.discount_pct}%` : null;
+  return h("div", { class: `card ${compact ? "compact" : ""}`, tabindex: 0, "data-click": "", onclick: () => openDeal(d) },
     h("div", { class: "thumb" }, img(d.image),
-      d.discount_pct && !free ? h("span", { class: "off" }, `-${d.discount_pct}%`) : null,
+      off ? h("span", { class: "off" }, off) : null,
       h("div", { class: "mark" }, d.at_history_low ? h("span", {}, "史低") : null, d.owned ? h("span", {}, "已擁有") : null)),
     h("div", { class: "body" },
       h("div", { class: "title", title: d.title }, d.title),
       h("div", { class: "price-row" },
         h("span", { class: `price ${free ? "free" : ""}` }, d.price_text),
         d.price_original ? h("span", { class: "orig" }, d.original_text) : null,
-        d.ends_at ? h("span", { class: "ends", title: `${d.ends_text} 結束` }, left(d.ends_at)) : null),
-      h("div", { class: "info" },
-        h("span", {}, STORE[d.store] || d.store),
-        d.kind !== "game" ? h("span", {}, KIND[d.kind] || d.kind) : null,
-        reviewText(d)),
-      d.matched_rules.length ? h("div", { class: "flag", title: d.matched_rules.join("、") }, `★ ${d.matched_rules[0]}`) : null));
+        compact && off ? h("span", { class: "pct" }, off) : null),   // no picture to carry the discount
+      h("div", { class: "info", title: d.ends_at ? `${d.ends_text} 結束` : null }, dealMeta(d))));
 }
 
 function heroCard(d, main) {
@@ -275,9 +273,59 @@ function select(value, options, onchange) {
 function pills(value, options, onchange) {
   const box = h("div", { class: "pills" });
   const draw = (v) => box.replaceChildren(...options.map(([k, l]) =>
-    h("button", { class: `pill ${String(v) === String(k) ? "on" : ""}`, onclick: () => { draw(k); onchange(k); } }, l)));
+    h("button", { type: "button", class: `pill ${String(v) === String(k) ? "on" : ""}`, "aria-pressed": String(String(v) === String(k)),
+      onclick: () => { draw(k); onchange(k); box.children[options.findIndex(([o]) => String(o) === String(k))]?.focus(); } }, l)));
   draw(value);
   return box;
+}
+
+// ---- the deals page's filters: everything but the search box lives in one panel behind 「篩選」.
+const FILTER_DEFAULTS = { store: "all", kind: "game", min: 0, matched: false, hideOwned: false };
+const KIND_FILTERS = [["game", "只看遊戲"], ["dlc", "只看 DLC"], ["bundle", "只看組合包"], ["other", "只看其他類型"], ["all", "全部類型"]];
+// How many filters are on: the number on the button. Sorting and the search box are not filters;
+// 「隱藏已擁有」 only counts while it can be seen (signed in to Steam).
+function filterCount(f, steamIn) {
+  return (f.store !== "all") + (f.kind !== "game") + (f.min > 0) + !!f.matched + !!(f.hideOwned && steamIn);
+}
+// { btn, panel }. changed(resort): something was picked; resort: the order changed too.
+// f.panel remembers whether the panel is open while the page is redrawn.
+function filterPanel(f, steamIn, changed) {
+  const badge = h("span", { class: "n" });
+  const btn = h("button", { type: "button", class: "btn", id: "filter-btn", "aria-expanded": "false", "aria-controls": "filter-panel",
+    onclick: () => { f.panel = !f.panel; show(); } }, icon("sliders"), "篩選", badge);
+  const clear = h("button", { type: "button", class: "linkish muted", onclick: () => {
+    Object.assign(f, FILTER_DEFAULTS); build(); count(); changed(false); btn.focus(); } }, "清除篩選");
+  const body = h("div", { class: "fp-grid" });
+  const foot = h("div", { class: "fp-foot" }, clear);
+  const panel = h("div", { class: "filter-panel", id: "filter-panel", role: "group", "aria-label": "篩選特價", hidden: true }, body);
+  const count = () => {
+    const n = filterCount(f, steamIn);
+    badge.textContent = n ? String(n) : ""; badge.hidden = !n;
+    btn.setAttribute("aria-label", n ? `篩選，已套用 ${n} 項` : "篩選");
+    foot.hidden = !n;
+  };
+  const set = (k) => (v) => { f[k] = v; count(); changed(k === "sort"); };
+  const row = (label, control) => h("div", { class: "fp-row" }, h("span", { class: "fp-label" }, label), control);
+  const labelled = (label, el) => { el.setAttribute("aria-label", label); if (el.tagName === "DIV") el.setAttribute("role", "group"); return el; };
+  function build() {
+    const rules = h("button", { type: "button", class: `pill ${f.matched ? "on" : ""}`, "aria-pressed": String(!!f.matched), onclick: () => {
+      f.matched = !f.matched;
+      rules.classList.toggle("on", f.matched); rules.setAttribute("aria-pressed", String(f.matched));
+      count(); changed(false);
+    } }, "符合我的規則");
+    body.replaceChildren(
+      row("商店", labelled("商店", pills(f.store, [["all", "全部"], ["steam", "Steam"], ["epic", "Epic"]], set("store")))),
+      row("折扣", labelled("折扣", pills(f.min, [[0, "所有折扣"], [50, "-50% 以上"], [75, "-75% 以上"], [90, "-90% 以上"]], (v) => set("min")(+v)))),
+      row("類型", labelled("類型", select(f.kind, KIND_FILTERS, set("kind")))),
+      row("排序", labelled("排序", select(f.sort, SORTS, set("sort")))),
+      row("只看", h("div", { class: "pills" }, rules,
+        steamIn ? h("label", { class: "check" }, h("input", { type: "checkbox", checked: !!f.hideOwned,
+          onchange: (e) => set("hideOwned")(e.target.checked) }), "隱藏已擁有") : null)),
+      foot);
+  }
+  const show = () => { panel.hidden = !f.panel; btn.setAttribute("aria-expanded", String(!!f.panel)); };
+  build(); count(); show();
+  return { btn, panel };
 }
 
 VIEWS.deals = () => {
@@ -298,27 +346,18 @@ VIEWS.deals = () => {
   }
   const frees = S.deals.filter((d) => d.free_to_keep)
     .sort((a, b) => a.upcoming - b.upcoming || a.owned - b.owned || (a.ends_at || 0) - (b.ends_at || 0));
-  const search = h("input", { type: "search", placeholder: "搜尋遊戲或標籤", value: f.q });
+  const search = h("input", { type: "search", placeholder: "搜尋遊戲或標籤", value: f.q, "aria-label": "搜尋遊戲或標籤" });
   search.addEventListener("input", debounce(() => { f.q = search.value; fillGrid(); }, 200));
   const grid = h("div", { class: "grid", id: "deal-grid" });
-  const rulesPill = h("button", { class: `pill ${f.matched ? "on" : ""}`, "aria-pressed": String(f.matched), onclick: () => {
-    f.matched = !f.matched;
-    rulesPill.classList.toggle("on", f.matched); rulesPill.setAttribute("aria-pressed", String(f.matched));
+  const filters = filterPanel(f, !!S.steam?.logged_in, (resort) => {
+    if (resort) S.deals = sortDeals(S.deals, f.sort);
     fillGrid();
-  } }, "★ 符合我的規則");
+  });
   const out = h("div", {},
     heroSection(frees),
     h("div", { class: "section-title" }, "特價中", h("small", { id: "deal-count" }), h("span", { class: "grow" }),
-      h("span", { class: "title-tools" },
-        select(f.kind, [["game", "只看遊戲"], ["dlc", "只看 DLC"], ["bundle", "只看組合包"], ["other", "只看其他類型"], ["all", "全部類型"]],
-          (v) => { f.kind = v; fillGrid(); }),
-        select(f.sort, SORTS, (v) => { f.sort = v; S.deals = sortDeals(S.deals, v); fillGrid(); }))),
-    h("div", { class: "filters" },
-      h("div", { class: "search" }, icon("search"), search),
-      pills(f.store, [["all", "全部"], ["steam", "Steam"], ["epic", "Epic"]], (v) => { f.store = v; fillGrid(); }),
-      pills(f.min, [[0, "所有折扣"], [50, "-50% 以上"], [75, "-75% 以上"], [90, "-90% 以上"]], (v) => { f.min = +v; fillGrid(); }),
-      h("div", { class: "pills" }, rulesPill),
-      S.steam?.logged_in ? h("label", { class: "check" }, h("input", { type: "checkbox", checked: f.hideOwned, onchange: (e) => { f.hideOwned = e.target.checked; fillGrid(); } }), "隱藏已擁有") : null),
+      h("span", { class: "title-tools" }, h("div", { class: "search" }, icon("search"), search), filters.btn)),
+    filters.panel,
     grid);
   fillGrid(grid, out);
   return out;
@@ -345,7 +384,8 @@ function fillGrid(grid, root, more = false) {
   const list = filteredDeals();
   S.shown = more ? S.shown + PAGE : Math.max(PAGE, S.keepShown || 0);
   moreObserver?.disconnect();
-  const cards = list.slice(0, S.shown).map(dealCard);
+  const compact = S.ui?.card_size === "compact";
+  const cards = list.slice(0, S.shown).map((d) => dealCard(d, compact));
   if (list.length > S.shown) {
     const moreRow = h("div", { class: "more-row" }, h("button", { class: "btn", onclick: () => fillGrid(grid, root, true) }, `顯示更多（還有 ${list.length - S.shown} 款）`));
     cards.push(moreRow);
@@ -354,7 +394,7 @@ function fillGrid(grid, root, more = false) {
   }
   grid.replaceChildren(...(list.length ? cards
     : [h("div", { class: "empty", style: { gridColumn: "1/-1" } }, h("b", {}, "沒有符合篩選條件的特價"),
-        h("button", { class: "btn", onclick: () => { Object.assign(S.f, { q: "", store: "all", min: 0, matched: false, hideOwned: false }); rerender(); } }, "清除篩選"))]));
+        h("button", { class: "btn", onclick: () => { Object.assign(S.f, FILTER_DEFAULTS, { q: "" }); rerender(); } }, "清除篩選"))]));
   const c = $("#deal-count", root || document);
   const total = S.deals.filter((d) => !d.free_to_keep).length;
   if (c) c.textContent = list.length === total ? `${total} 款` : `顯示 ${list.length} 款，共 ${total} 款`;

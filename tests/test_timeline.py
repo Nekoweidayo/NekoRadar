@@ -507,6 +507,9 @@ class Node { constructor(tag) { this.tag = tag; this.kids = []; this.attrs = {};
   all(test, out = []) { for (const k of this.children) { if (test(k)) out.push(k); k.all(test, out); } return out; }
   querySelector(sel) { return this.all((k) => k.tag === sel)[0] || null; }
   set textContent(t) { this.kids = [new Text(String(t))]; }
+  get tagName() { return this.tag.toUpperCase(); }
+  get classList() { const el = this; return { toggle(c, on) { const set = new Set(el.className.split(" ").filter(Boolean));
+    (on ?? !set.has(c)) ? set.add(c) : set.delete(c); el.className = [...set].join(" "); } }; }
   focus() { focused = this; } }
 class Text extends Node { constructor(t) { super("#text"); this.text = t; } }
 let focused = null;

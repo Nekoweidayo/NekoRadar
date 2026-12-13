@@ -59,7 +59,7 @@ class FakeDriver(drv.Driver):
 
 
 class Harness:
-    def __init__(self, test, setting=True, consent=True, installed=True, driver=None, factory_error=None):
+    def __init__(self, test, setting=True, consent=True, installed=True, driver=None, factory_error=None, ask=0):
         self.store = Store(":memory:")
         test.addCleanup(self.store.close)
         self.settings = {"auto_claim_epic": setting}
@@ -68,7 +68,8 @@ class Harness:
         self.made = 0
         self.opened_urls = []
         self.claimer = epic_claim.EpicClaimer(self.store, self.settings, driver_factory=self.factory,
-                                              open_url=self.opened_urls.append, installed=lambda: installed)
+                                              open_url=self.opened_urls.append, installed=lambda: installed,
+                                              ask_seconds=ask)   # 0: a human verification isn't asked about
         if consent:
             self.claimer.set_consent(True, NOW)
 
@@ -513,7 +514,7 @@ def make_app(test, home, driver=None, installed=True, consent=True, interactive=
     app.interactive = interactive
     opened = []
     app.epic = epic_claim.EpicClaimer(app.store, config.settings, driver_factory=lambda: driver or FakeDriver(),
-                                      open_url=opened.append, installed=lambda: installed)
+                                      open_url=opened.append, installed=lambda: installed, ask_seconds=0)
     app.opened = opened
     if consent:
         app.epic.set_consent(True, NOW)
@@ -1553,8 +1554,9 @@ function consent(st) {{ epicConsentBox(st); return dump(modal); }}"""
         self.assertNotIn('reconsent ? h("br")', jsrun.function("epicGroup"))   # it's a block already
 
     def test_the_consent_itself_is_unchanged(self):
-        # The Beta sentence explains, it doesn't widen what is agreed to: no new consent version.
-        self.assertEqual(epic_claim.CONSENT_VERSION, 1)
+        # The Beta sentence explains, it doesn't widen what is agreed to: it made no new consent
+        # version (version 2 is the human verification: test_epic_verify.ConsentVersionTest).
+        self.assertEqual(epic_claim.CONSENT_VERSION, 2)
         self.assertNotIn("試驗性", "".join(epic_claim.CONSENT_TEXT.values()))
 
     def test_readme_says_beta(self):

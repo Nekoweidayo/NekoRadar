@@ -149,6 +149,8 @@ class App:
                           for name, c in config.notifiers.items() if c.get("enabled", True)}
         self.steam = SteamAccount(self.store)
         self.epic = epic_claim.EpicClaimer(self.store, s, data_dir=config.resolve(s["data_dir"]))
+        self.epic.on_late = self.epic_late
+        self.on_epic_late: Callable[[dict[str, Any]], Any] | None = None   # the desktop app's page
         # The desktop app sets this: only then may Edge start or a browser tab open (not from the CLI).
         self.interactive = False
         self.history = History(self.http, self.store, s)
@@ -381,7 +383,15 @@ class App:
         epic_claim.MANUAL: ("Epic 需要手動領取", "{title}：沒有自動領到，{claim_error}。{url_text}"),
         epic_claim.ABORTED: ("Epic 自動領取已中止", "{title}：{claim_error}，沒有下訂單。{retry_text}"),
         epic_claim.UNSURE: ("Epic 領取結果不確定", "{title}：已按下「下訂單」但沒看到完成畫面，請到 Epic 收藏庫確認。"),
+        epic_claim.VERIFY: ("Epic 要你完成人機驗證", "{title}：要你完成 Epic 的人機驗證才能領。{url_text}"),
     }
+    # A human verification: the claim waits for the user to ask for the window. Clicking the
+    # Windows notification asks for it (its link only works on this computer); a notice read
+    # elsewhere can only say where to go.
+    EPIC_VERIFY_TEXT = "請在 {wait}內到這台電腦打開 NekoRadar，按「打開驗證視窗」自己完成驗證，完成後程式會接著幫你領。"
+    EPIC_VERIFY_HINT = "按這裡打開驗證視窗，完成後程式會接著幫你領。"
+    EPIC_VERIFY_NO_LINK = "請打開 NekoRadar 按「打開驗證視窗」，完成後程式會接著幫你領。"
+    EPIC_VERIFY_NOTE = "《{title}》要你完成 Epic 的人機驗證才能領：按「打開驗證視窗」，完成後程式會接著幫你領"
     EPIC_URL_TEXT = "請在結帳頁自己按「下訂單」：{url}"
     EPIC_URL_HINT = "點這則通知打開結帳頁，自己按「下訂單」。"
     # ...and when there is no checkout page to give (the reason already says to go to the store page)
@@ -391,7 +401,10 @@ class App:
     EPIC_RETRY = "限免結束前每天會再自動試一次（還是不符就一樣不下訂單），想領可以自己到 Epic 商店頁確認。"
     EPIC_NO_RETRY = "這次限免今天結束，不會再自動試，想領請到商店頁手動領取。"
     EPIC_PAUSED = "Epic 登入視窗還開著，這次先不自動領取"
+    EPIC_STILL = "Epic 上一次的自動領取還沒結束（可能在等你完成人機驗證），這次先不另外領取"
     EPIC_RECONSENT = "Epic 自動領取停了：已換成可以全自動領取的版本，要到「設定」重新同意一次才會繼續"
+    EPIC_RECONSENT_VERSION = ("Epic 自動領取停了：現在遇到人機驗證會先問你，你同意並自己完成驗證後程式會接著領，"
+                              "和你之前同意的說明不一樣，要到「設定」重新同意一次才會繼續")
     EPIC_RECONSENT_KEY = "epic:reconsent_told"   # the consent (its ts) this was said for
     EPIC_TAGS_GONE = "Epic 的類型篩選已拿掉，現在所有 0 元限免都會領"
     EPIC_TAGS_GONE_KEY = "epic:tags_removed_told"
@@ -402,7 +415,8 @@ class App:
             ts = (self.epic.consent() or {}).get("ts")
             if self.store.get(self.EPIC_RECONSENT_KEY) != ts:   # once per consent that went stale
                 self.store.put(self.EPIC_RECONSENT_KEY, ts)
-                report.notes["epic_reconsent"] = self.EPIC_RECONSENT
+                report.notes["epic_reconsent"] = (self.EPIC_RECONSENT_VERSION if self.epic.reconsent_why() == "version"
+                                                  else self.EPIC_RECONSENT)
         old = self.config.removed.get("auto_claim_epic_tags")
         if isinstance(old, list) and old and not self.store.get(self.EPIC_TAGS_GONE_KEY):
             self.store.put(self.EPIC_TAGS_GONE_KEY, True)
@@ -425,25 +439,49 @@ class App:
         results = self.epic.run(deals, when, interactive=self.interactive)
         if busy:
             say("finish", {"text": "正在比對提醒規則、送出通知"})
-        if self.epic.paused:  # the user is signing in: not an error
-            report.notes["epic"] = self.EPIC_PAUSED
-        groups: dict[str, list[dict[str, Any]]] = {}
+        if self.epic.paused:  # the user is signing in, or being waited for: not an error
+            report.notes["epic"] = self.EPIC_STILL if self.epic.paused == "claim" else self.EPIC_PAUSED
         for r in results:
             if r.tell and r.outcome in (epic_claim.MANUAL, epic_claim.ABORTED, epic_claim.UNSURE):
                 report.errors[f"claim:{r.deal.title}"] = r.reason
-            if r.tell and r.outcome in self.EPIC_NOTICES:
-                label = self.EPIC_NOTICES[r.outcome][0]
-                groups.setdefault(r.outcome, []).append(
-                    {**self.values(r.deal), "url": r.url, "rule": label, "claim_error": r.reason,
-                     "url_text": (self.EPIC_STORE_TEXT if r.store_page else self.EPIC_URL_TEXT).format(url=r.url),
-                     "url_hint": self.EPIC_STORE_HINT if r.store_page else self.EPIC_URL_HINT,
-                     "retry_text": self.EPIC_RETRY if epic_claim.retries_again(r.deal, when) else self.EPIC_NO_RETRY})
-        for outcome, items in groups.items():
-            label, template = self.EPIC_NOTICES[outcome]
-            self._announce(label, items, template, held)
+            if r.outcome == epic_claim.VERIFY:
+                report.notes["epic_verify"] = self.EPIC_VERIFY_NOTE.format(title=r.deal.title)
+        self._epic_announce(results, when, held)
         got = [r.deal for r in results if r.outcome == epic_claim.CLAIMED]
         report.claimed += [d.title for d in got]
         return {r.deal.key for r in results if r.tell and r.outcome in self.EPIC_NOTICES}
+
+    def _epic_announce(self, results, when: float, held: bool, direct: bool = False) -> None:
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for r in results:
+            if not (r.tell and r.outcome in self.EPIC_NOTICES):
+                continue
+            item = {**self.values(r.deal), "url": r.url, "rule": self.EPIC_NOTICES[r.outcome][0], "claim_error": r.reason,
+                    "url_text": (self.EPIC_STORE_TEXT if r.store_page else self.EPIC_URL_TEXT).format(url=r.url),
+                    "url_hint": self.EPIC_STORE_HINT if r.store_page else self.EPIC_URL_HINT,
+                    "retry_text": self.EPIC_RETRY if epic_claim.retries_again(r.deal, when) else self.EPIC_NO_RETRY}
+            if r.outcome == epic_claim.VERIFY:
+                # r.url only works on this computer: it goes to the notifier that opens it here.
+                item.update(url=r.deal.url, url_here=r.url,
+                            url_text=self.EPIC_VERIFY_TEXT.format(wait=epic_claim._minutes(self.epic.ask_seconds)),
+                            url_hint=self.EPIC_VERIFY_HINT if r.url else self.EPIC_VERIFY_NO_LINK)
+            groups.setdefault(r.outcome, []).append(item)
+        for outcome, items in groups.items():
+            label, template = self.EPIC_NOTICES[outcome]
+            # The question gets a notification of its own, at once: merged with the scan's others
+            # (one Windows notification per check), clicking it would open something else.
+            self._announce(label, items, template, held, direct=direct or outcome == epic_claim.VERIFY)
+
+    def epic_late(self, results) -> None:
+        """What became of a claim after its scan was over (it had been waiting for the user to
+        answer a human verification): announced right away, on the claim's own thread."""
+        self._epic_announce(results, time.time(), held=False, direct=True)
+        if self.on_epic_late is not None:
+            told = [r for r in results if r.tell]
+            self.on_epic_late({
+                "claimed": [r.deal.title for r in told if r.outcome == epic_claim.CLAIMED],
+                "problems": [{"title": r.deal.title, "reason": r.reason} for r in told
+                             if r.outcome in (epic_claim.MANUAL, epic_claim.ABORTED, epic_claim.UNSURE)]})
 
     # ------------------------------------------------------------ Steam sign-in health
     LOGIN_CHECK_EVERY = 6 * 3600
@@ -479,8 +517,12 @@ class App:
 
     HELD_KEY = "held_notices"
 
-    def _announce(self, label: str, items: list[dict[str, Any]], template: str, held: bool) -> None:
-        """Send a notice to the default notifiers; during quiet hours keep it for later."""
+    def _announce(self, label: str, items: list[dict[str, Any]], template: str, held: bool,
+                  direct: bool = False) -> None:
+        """Send a notice to the default notifiers; during quiet hours keep it for later.
+        direct: now and by itself, not with the rest of the scan's notices.
+        An item's "url_here" is a link that only works on this computer: a notifier that opens
+        links on this computer (opens_here) gets it as the item's "url"."""
         if held:
             pending = self.store.get(self.HELD_KEY) or []
             pending.append({"label": label, "items": json.loads(json.dumps(items, default=str)),
@@ -491,11 +533,14 @@ class App:
             notifier = self.notifiers.get(n)
             if notifier is None:
                 continue
-            if notifier.batch and self._batch is not None:
+            if notifier.batch and self._batch is not None and not direct:
                 self._batch.setdefault(n, []).append((label, items, template))
                 continue
+            its = items
+            if getattr(notifier, "opens_here", False):
+                its = [{**i, "url": i["url_here"]} if i.get("url_here") else i for i in items]
             try:
-                notifier.send(label, items, template)
+                notifier.send(label, its, template)
             except Exception as e:
                 log.warning("通知 %s 失敗：%s", n, e)
 

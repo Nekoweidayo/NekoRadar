@@ -15,7 +15,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
-from .. import paths
+from .. import epic_claim, paths
 from ..config import ConfigError, load
 from ..engine import App
 from ..progress import ScanProgress
@@ -52,6 +52,8 @@ class Controller:
         self._pending: list[str] | None = None
         self._manual = False
         self._steam: SteamAccount | None = None
+        # A claim met Epic's human verification and asks the user (or stopped asking): the page shows it.
+        epic_claim.verify.NOW.listener = lambda state: self.push("epic_verify", state)
         self.reload()
 
     # ------------------------------------------------------------ config
@@ -90,6 +92,7 @@ class Controller:
             if self.store is None:
                 self.store = Store(paths.db_file(cfg.resolve(cfg.settings["data_dir"])))
             self.app = App(cfg, store=self.store)
+            self.app.on_epic_late = lambda data: self.push("epic_late", data)
             self.app.interactive = True
             self.config_error = None
         self._wake.set()  # intervals may have changed
@@ -254,6 +257,7 @@ class Controller:
 
     def quit(self) -> None:
         self.quitting = True
+        epic_claim.STOP.set()   # a claim waiting for the user stops waiting (main() waits for its Edge to close)
         self._wake.set()
         self._want_window.set()
         if self.tray:
@@ -494,6 +498,7 @@ def main(argv: list[str] | None = None) -> int:
     ctl.quitting = True
     if ctl.tray:
         ctl.tray.stop()
+    epic_claim.shutdown()   # a claim in progress closes its Edge before the program ends
     return 0
 
 

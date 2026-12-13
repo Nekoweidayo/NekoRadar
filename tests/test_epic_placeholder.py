@@ -567,6 +567,19 @@ class NoAnswerTest(unittest.TestCase):
         [key] = self.store.keys_like(src.OFFER_KEY + "%")
         self.assertEqual(self.store.get(key), {"unknown_since": int(start)})   # the first time, kept
 
+    def test_an_undecided_since_in_the_future_starts_over_now(self):
+        # A record written while the clock was wrong (or by hand): it must not put the limit off.
+        source, _ = self.source(FORBIDDEN)
+        d = skull()
+        start = now_for(d)
+        key = f"{src.OFFER_KEY}skull-and-bones:deluxe-edition:{d.ends_at}"
+        self.store.put(key, {"unknown_since": int(start) + 86400 * 30})
+        self.assertEqual(src.lookup_state(self.state(source, start)), src.UNKNOWN)
+        self.assertEqual(self.store.get(key), {"unknown_since": int(start)})   # reset to now
+        self.assertEqual(src.lookup_state(self.state(source, start + 86400 - 60)), src.UNKNOWN)
+        self.assertEqual(src.lookup_state(self.state(source, start + 86400)), src.NO_ANSWER)
+        self.assertEqual(self.store.get(key), {"unknown_since": int(start)})
+
     def test_less_than_six_hours_left_does_not_wait(self):
         self.assertEqual((src.NO_ANSWER_AFTER, src.NO_ANSWER_MARGIN), (24 * 3600, 6 * 3600))
         d = skull()
@@ -653,6 +666,21 @@ class NoAnswerTest(unittest.TestCase):
         self.state(source, now + 600)                         # still undecided: nothing new is written
         self.assertEqual(self.store.keys_like(src.OFFER_KEY + "%"),
                          [f"{src.OFFER_KEY}skull-and-bones:deluxe-edition:{d.ends_at}"])
+
+    def test_ended_records_go_when_epic_says_there_is_no_offer(self):
+        # "Absent" writes nothing for this giveaway (it drops its record): the tidying still runs.
+        source, _ = self.source(not_found())
+        d = skull()
+        now = now_for(d)
+        mine = f"{src.OFFER_KEY}skull-and-bones:deluxe-edition:{d.ends_at}"
+        old, other = f"{src.OFFER_KEY}old-game::{int(now) - 60}", f"{src.OFFER_KEY}other-game:gold:{int(now) + 60}"
+        self.store.put(mine, [REAL_NS, REAL_OFFER])
+        self.store.put(old, [REAL_NS, HOME_OFFER])
+        self.store.put(other, {"unknown_since": int(now) - 5})
+        self.assertEqual(src.lookup_state(self.state(source, now)), src.ABSENT)
+        self.assertIsNone(self.store.get(mine))               # this giveaway's own answer is forgotten
+        self.assertNotIn(old, self.store.keys_like(src.OFFER_KEY + "%"))    # ended: gone
+        self.assertEqual(self.store.get(other), {"unknown_since": int(now) - 5})   # still on: kept
 
     def test_found_after_no_answer(self):
         source, http = self.source(FORBIDDEN)

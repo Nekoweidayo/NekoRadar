@@ -10,8 +10,15 @@ Automatic (Playwright installed, the user agreed, the setting is on, the desktop
   nothing else.
 Falls back to the user ("semi-automatic": notify, and open the checkout page in the
 default browser so they press the button themselves) on anything unexpected: no
-Playwright or Edge, not signed in, a two-step code, a captcha, a page that changed,
+Playwright or Edge, not signed in, a two-step code, a page that changed,
 any error inside the browser, or running out of time.
+A human verification (a captcha, Cloudflare's page) is never answered or worked around. The
+user is asked first (verify.py): only when they say yes is the Edge window, minimized until
+then, put in front of them, and they answer it themselves. Once it is gone the claim goes on
+with the same three checks. No answer, no luck, or the window closed: semi-automatic.
+The whole run is on its own thread (the browser can only be used from the thread that opened
+it), and run() returns as soon as the run ends or starts waiting for the user, so a scan is
+never held up; what happens after that is handed to on_late.
 Aborts (notify only, no browser) when one of the three checks disagrees; tried again each
 day until the giveaway ends, or at once when the giveaway's offer changed (it had been matched
 to the wrong one, or to none): that try's outcome is then told again.
@@ -41,13 +48,16 @@ from ..models import Deal
 from ..sources import epic as feed
 from . import driver as drv
 from . import profile
+from . import verify
 from .driver import DriverError, DriverUnavailable  # noqa: F401  (for the GUI)
 
 log = logging.getLogger("nekoradar.epic")
 
 SETTING = "auto_claim_epic"
 CONSENT_KEY = "epic:consent"
-CONSENT_VERSION = 1
+# Version 2: after a human verification the user answered themselves, the claim goes on and
+# presses "Place order" (version 1 said a verification always ends in a manual claim).
+CONSENT_VERSION = 2
 LOGIN_KEY = "epic:login"
 # Sign-in checks before version 2 took a stuck Cloudflare page for "signed in": not trusted.
 LOGIN_CHECK_VERSION = 2
@@ -55,16 +65,24 @@ MARK = "epic_claim:"
 # One run's automatic tries: after 3 minutes no new giveaway is started (the one in progress
 # finishes); the rest go to the user as manual claims.
 BUDGET = 180  # seconds
+ASK_SECONDS = 600     # how long a human verification waits for the user to say "show me"
+VERIFY_SECONDS = 300  # how long the user then has to answer it
 _ID = re.compile(r"[A-Za-z0-9]{1,64}")
 
 # Only one browser on the profile at a time (a scan's claims, or the sign-in window).
 BUSY = threading.Lock()
+STOP = threading.Event()   # the app is closing: no new try, and a wait for the user ends now
+_worker: threading.Thread | None = None   # the run in progress (it holds BUSY)
 
 CLAIMED, OWNED, MANUAL, ABORTED, UNSURE = "claimed", "owned", "manual", "aborted", "unsure"
+VERIFY = "verify"   # not an end: the claim waits for the user to answer a human verification
 AUTO, SEMI = "auto", "semi"
+# The oldest consent each mode still accepts: the semi-automatic text didn't change with version 2.
+CONSENT_NEEDED = {AUTO: 2, SEMI: 1}
 CONSENT_TEXT = {
     AUTO: ("Epic 自動領取不是 Epic 官方提供的功能：NekoRadar 會用一個專用的 Edge 視窗，"
            "替你在 Epic 結帳頁按「下訂單」領取總價 0 元的限時免費遊戲。"
+           "遇到人機驗證時會先問你，你同意後才打開那個視窗讓你自己完成驗證，完成後程式會接著幫你領。"
            "Epic 的服務條款不允許自動化操作，帳號有可能因此被 Epic 停權，風險由你自己承擔。"),
     SEMI: ("這個版本沒有自動領取元件，不會替你按任何按鈕："
            "有 Epic 限時免費時只會通知你，並用預設瀏覽器打開結帳頁，讓你自己按「下訂單」。"),
@@ -75,6 +93,65 @@ UNSURE_REASON = "已按下「下訂單」但沒看到完成畫面，請到 Epic 
 NO_OFFER = "Epic 這次的限免資料只是佔位項目，查不到真正能結帳的商品，請到商店頁手動領取"
 NO_ANSWER_REASON = "這幾次都查不到 Epic 的商品資料，請到商店頁手動領取"
 NO_BUTTON = "結帳頁沒有「下訂單」按鈕，這款可能不能直接結帳，請到商店頁手動領取"
+CAPTCHA_REASON = "Epic 要求人機驗證"
+LOGIN_REASON = "需要登入 Epic（或輸入二步驟驗證碼）"
+WITHDRAWN = "等你完成人機驗證的時候，Epic 自動領取的同意已經撤回"
+
+
+def waiting() -> dict[str, Any] | None:
+    """The human verification a claim is waiting on, for the app's page: its giveaway's key and
+    title, "state" (asking: waiting for the user's yes; open: the window is in front of them)
+    and "until". None when there is none."""
+    return verify.NOW.status()
+
+
+def agree() -> bool:
+    """The user asked to be shown the verification window (the button in the app; a clicked
+    notification says the same through verify.Link)."""
+    return verify.NOW.agree()
+
+
+def decline() -> bool:
+    """The user would rather claim it by hand: the wait ends now, semi-automatic."""
+    return verify.NOW.decline()
+
+
+def shutdown(timeout: float = 15.0) -> None:
+    """The app is closing: end a wait for the user and let the run close its Edge."""
+    STOP.set()
+    worker = _worker
+    if worker is not None and worker.is_alive() and worker is not threading.current_thread():
+        worker.join(timeout)
+
+
+class _Stopped(Exception):
+    """The app is closing in the middle of a try that pressed nothing."""
+
+
+class _Job:
+    """One run's results. The scan that started the run gets the ones there are when the run
+    ends or first waits for the user (hand); the rest are late (EpicClaimer.on_late)."""
+
+    def __init__(self, deadline: float):
+        self.lock = threading.Lock()
+        self.results: list[ClaimResult] = []
+        self.handed = threading.Event()
+        self.error: BaseException | None = None
+        self.deadline = deadline   # no new giveaway is started after this
+        self.why_not = ""          # why the rest of the run's giveaways go to the user
+        self.retell = False        # the user answered a question about this giveaway: its outcome is told
+
+    def add(self, r: ClaimResult) -> bool:
+        """True when the scan already has its results: this one is late."""
+        with self.lock:
+            if self.handed.is_set():
+                return True
+            self.results.append(r)
+            return False
+
+    def hand(self) -> None:
+        with self.lock:
+            self.handed.set()
 
 
 def playwright_installed() -> bool:
@@ -129,11 +206,17 @@ def retries_again(deal: Deal, now: float) -> bool:
 @dataclass
 class ClaimResult:
     deal: Deal
-    outcome: str          # claimed | owned | manual | aborted | unsure
+    outcome: str          # claimed | owned | manual | aborted | unsure | verify (still going)
     reason: str = ""      # plain words, safe to show and send
-    url: str = ""         # where the user goes: the checkout page (manual) or the store page
+    # where the user goes: the checkout page (manual) or the store page. verify: the link that
+    # says "show me the window" (verify.Link; only works on this computer, "" if there is none)
+    url: str = ""
     tell: bool = True     # False: already told about this giveaway, don't notify again
     store_page: bool = False  # manual, and url is the store page: there is no checkout page to press on
+
+
+def _minutes(seconds: float) -> str:
+    return f"{round(seconds / 60)} 分鐘" if seconds >= 60 else f"{round(seconds)} 秒"
 
 
 def _day(now: float) -> str:
@@ -150,7 +233,8 @@ class EpicClaimer:
                  driver_factory: Callable[[], drv.Driver] | None = None,
                  open_url: Callable[[str], Any] = webbrowser.open,
                  installed: Callable[[], bool] = playwright_installed,
-                 clock: Callable[[], float] = time.monotonic, data_dir=None):
+                 clock: Callable[[], float] = time.monotonic, data_dir=None,
+                 ask_seconds: float = ASK_SECONDS, verify_seconds: float = VERIFY_SECONDS):
         self.store = store
         self.settings = settings
         # data_dir: where the driver keeps its one diagnostic of an unrecognized checkout page
@@ -158,21 +242,44 @@ class EpicClaimer:
         self.open_url = open_url
         self.installed = installed
         self.clock = clock
-        self.paused = False   # the last run found the sign-in window open and claimed nothing
+        # The last run claimed nothing because the profile was in use: "login" (the sign-in
+        # window is open) or "claim" (an earlier run is still going, or waiting for the user).
+        self.paused = ""
+        # A human verification: how long to wait for the user's yes (0: don't ask, go straight
+        # to semi-automatic), then how long they have; poll: the pause between looks meanwhile.
+        self.ask_seconds = ask_seconds
+        self.verify_seconds = verify_seconds
+        self.poll = 0.5
+        # Results that came after run() returned (it returned when the run began waiting for
+        # the user). Called on the run's thread.
+        self.on_late: Callable[[list[ClaimResult]], Any] | None = None
 
     # ------------------------------------------------------------ consent and state
     def mode(self) -> str:
         return AUTO if self.installed() else SEMI
 
     def consent(self) -> dict[str, Any] | None:
+        """The stored consent, of any wording still known (consented() says whether it covers
+        what this version does)."""
         c = self.store.get(CONSENT_KEY) or {}
-        return c if c.get("version") == CONSENT_VERSION else None
+        v = c.get("version")
+        return c if type(v) is int and 1 <= v <= CONSENT_VERSION else None
 
     def consented(self) -> bool:
         """Agreed to what this mode does: semi-automatic accepts either consent, automatic
-        needs the one that warned about the risk (not one given while only semi was possible)."""
+        needs the one that warned about the risk (not one given while only semi was possible),
+        in the wording that describes what is done now (CONSENT_NEEDED)."""
         c = self.consent()
-        return bool(c) and (c.get("mode", AUTO) == AUTO or self.mode() == SEMI)
+        if not c or c["version"] < CONSENT_NEEDED[self.mode()]:
+            return False
+        return c.get("mode", AUTO) == AUTO or self.mode() == SEMI
+
+    def reconsent_why(self) -> str:
+        """Why needs_reconsent: "mode" (agreed while only semi-automatic was possible) or
+        "version" (agreed to automatic claiming as an older version described it). "" if not."""
+        if not self.needs_reconsent():
+            return ""
+        return "mode" if (self.consent() or {}).get("mode", AUTO) != AUTO else "version"
 
     def set_consent(self, agree: bool, now: float | None = None) -> None:
         self.store.put(CONSENT_KEY, {"version": CONSENT_VERSION, "mode": self.mode(),
@@ -186,8 +293,9 @@ class EpicClaimer:
         return self.mode() == AUTO
 
     def needs_reconsent(self) -> bool:
-        """Switched on and agreed while only semi-automatic was possible, and the automatic part
-        is installed now: nothing happens until the user agrees again, to the risk this time."""
+        """Switched on and agreed, but not to what would be done now: while only semi-automatic
+        was possible and the automatic part is installed now, or to an older description of
+        automatic claiming. Nothing happens until the user agrees again."""
         return bool(self.settings.get(SETTING)) and bool(self.consent()) and not self.consented()
 
     def _login_record(self) -> dict[str, Any]:
@@ -203,7 +311,8 @@ class EpicClaimer:
         c = self.consent() if self.consented() else None
         return {"enabled": self.enabled(), "setting": bool(self.settings.get(SETTING)),
                 "consented": self.consented(), "consented_at": (c or {}).get("ts"),
-                "needs_reconsent": self.needs_reconsent(),
+                "needs_reconsent": self.needs_reconsent(), "reconsent_why": self.reconsent_why(),
+                "verify": waiting(),
                 "automatic": self.automatic(), "profile": profile.exists(),
                 "logged_in": login.get("ok"), "login_checked": login.get("ts"),
                 "consent_text": CONSENT_TEXT[self.mode()]}
@@ -285,7 +394,7 @@ class EpicClaimer:
         interactive=False (the command line): no Edge and no browser tab; each giveaway is
         told once with its checkout link, and the desktop app can still try it automatically
         later that day."""
-        self.paused = False
+        self.paused = ""
         if not self.enabled():
             return []
         now = time.time() if now is None else now
@@ -307,61 +416,159 @@ class EpicClaimer:
         if not any(claimable(d) for d, _ in todo):   # nothing to open Edge for: no need for the profile
             return [self._finish(self._no_offer(d), {**m, "ends_at": d.ends_at}, now, interactive=True)
                     for d, m in todo]
+        global _worker
         if not BUSY.acquire(blocking=False):
+            working = _worker is not None and _worker.is_alive()
             log.info("Epic：專用視窗正在使用中，這次先不領取")
-            self.paused = True
+            self.paused = "claim" if working else "login"
             return []
+        # The run gets a thread of its own: the browser can only be used from the thread that
+        # opened it, and the run may wait a long time for the user while this scan goes on.
+        job = _Job(self.clock() + BUDGET)
+        worker = threading.Thread(target=self._work, args=(job, todo, now, today), name="epic-claim", daemon=True)
         try:
-            return self._run(todo, now, today)
+            worker.start()
+        except BaseException:
+            BUSY.release()
+            raise
+        _worker = worker
+        job.handed.wait()
+        with job.lock:
+            if job.error is not None:
+                raise job.error
+            return list(job.results)
+
+    def _work(self, job: _Job, todo, now: float, today: str) -> None:
+        try:
+            self._run(job, todo, now, today)
+        except BaseException as e:
+            if job.handed.is_set():   # nobody is waiting for it any more
+                log.warning("Epic：自動領取出錯（%s）", type(e).__name__)
+            else:
+                job.error = e
         finally:
             BUSY.release()
+            job.hand()
 
-    def _run(self, todo, now: float, today: str) -> list[ClaimResult]:
-        results: list[ClaimResult] = []
+    def _deliver(self, job: _Job, r: ClaimResult) -> None:
+        if job.add(r) and self.on_late is not None:
+            try:
+                self.on_late([r])
+            except Exception as e:
+                log.warning("Epic：通知 %s 的結果時出錯（%s）", r.deal.key, type(e).__name__)
+
+    def _run(self, job: _Job, todo, now: float, today: str) -> None:
         session: drv.Driver | None = None
-        why_not = "" if self.automatic() else "這個版本沒有自動領取元件（Playwright）"
-        deadline = self.clock() + BUDGET
+        job.why_not = "" if self.automatic() else "這個版本沒有自動領取元件（Playwright）"
         try:
             for deal, mark in todo:
+                if STOP.is_set():   # closing: the rest is for the next start
+                    break
                 if unresolved(deal):   # no try is made, so none is counted: the next scan asks again
-                    results.append(self._finish(self._no_offer(deal), {**mark, "ends_at": deal.ends_at},
-                                                now, interactive=True))
+                    self._deliver(job, self._finish(self._no_offer(deal), {**mark, "ends_at": deal.ends_at},
+                                                    now, interactive=True))
                     continue
+                before = mark
                 # Written before trying: a crash or power cut mid-try still counts as today's try.
                 mark = {**mark, "day": today, "ends_at": deal.ends_at, "ts": int(now), "offer": offer_key(deal)}
                 self.store.put(MARK + deal.key, mark)
-                if not why_not and self.clock() > deadline:
-                    why_not = "自動領取花太久，剩下的改成手動"
-                if not why_not and session is None:
+                if not job.why_not and self.clock() > job.deadline:
+                    job.why_not = "自動領取花太久，剩下的改成手動"
+                if not job.why_not and session is None:
                     try:
                         session = self.driver_factory()
                     except drv.DriverError as e:
-                        why_not = str(e)
+                        job.why_not = str(e)
                     except Exception as e:
                         log.warning("Epic：無法啟動自動領取（%s）", type(e).__name__)
-                        why_not = BROKEN
-                if why_not:
-                    r = ClaimResult(deal, MANUAL, why_not)
+                        job.why_not = BROKEN
+                if job.why_not:
+                    r = ClaimResult(deal, MANUAL, job.why_not)
                 else:
                     try:
-                        r = self._claim(session, deal)
+                        r = self._claim(session, deal, job)
+                    except _Stopped:   # nothing was pressed and nobody was told: as if not tried
+                        self.store.put(MARK + deal.key, before or None)
+                        break
                     except Exception as e:  # a bug or a browser that died: this one goes to the user
                         log.warning("Epic：領取 %s 時出錯（%s）", deal.key, type(e).__name__)
                         r = ClaimResult(deal, MANUAL, BROKEN)
+                if job.retell:   # the user took part in this try: what came of it is always told
+                    mark = {k: v for k, v in mark.items() if k != "told"}
+                    job.retell = False
                 try:
-                    results.append(self._finish(r, mark, now, interactive=True))
+                    r = self._finish(r, mark, now, interactive=True)
                 except Exception as e:
                     log.warning("Epic：記錄 %s 的結果時出錯（%s）", deal.key, type(e).__name__)
-                    results.append(r)
+                self._deliver(job, r)
         finally:
             if session is not None:
                 try:
                     session.close()
                 except Exception:
                     log.warning("Epic：關閉瀏覽器時出錯")
-        return results
 
-    def _claim(self, session: drv.Driver, deal: Deal) -> ClaimResult:
+    def _ask(self, session: drv.Driver, deal: Deal, job: _Job, look, blocked, value, pressed: bool = False):
+        """A human verification is in the way. Ask the user; when they say yes, put the window in
+        front of them and wait while they answer it. Nothing on the page is touched meanwhile.
+
+        look(seconds, stop) looks at the page again (driver.wait_checkout or wait_order) and
+        blocked(what it said) tells whether the verification is still there. Returns what the
+        page says once it is gone (the caller carries on from there), or the ClaimResult when
+        that didn't happen: no answer in ask_seconds, the user said no, not answered in
+        verify_seconds, or the window was closed.
+        pressed: "Place order" was pressed before the verification came up."""
+        if self.ask_seconds <= 0:
+            return value
+        started = self.clock()
+        link = verify.NOW.begin(deal.key, deal.title, self.ask_seconds)
+        try:
+            self.store.log_event("warn", "claim", f"自動領取《{deal.title}》（Epic）：Epic 要求人機驗證，等你同意後打開驗證視窗",
+                                 [{"key": deal.key, "title": deal.title, "url": deal.url, "store": "epic",
+                                   "result": VERIFY, "how": "自動"}])
+            # The scan gets its results now and goes on; everything after this is late.
+            self._deliver(job, ClaimResult(deal, VERIFY, CAPTCHA_REASON, url=link))
+            job.hand()
+            end = started + self.ask_seconds
+            while not verify.NOW.agreed.is_set():
+                if STOP.is_set():
+                    return self._stopped(deal, pressed)
+                if verify.NOW.declined.is_set():
+                    job.retell = True
+                    return self._gave_up(deal, job, f"{CAPTCHA_REASON}，你選擇自己領取")
+                if self.clock() > end:
+                    return self._gave_up(deal, job, f"{CAPTCHA_REASON}，等了 {_minutes(self.ask_seconds)}沒有等到你同意打開驗證視窗")
+                value = look(1.0, STOP.is_set)
+                if not blocked(value):   # it let the browser through by itself
+                    return value
+                verify.NOW.agreed.wait(self.poll)
+            job.retell = True
+            session.show()   # the user asked for it: only now does a window come forward
+            verify.NOW.opened(self.verify_seconds)
+            value = look(self.verify_seconds, STOP.is_set)
+            if not blocked(value):
+                return value
+            if STOP.is_set():
+                return self._stopped(deal, pressed)
+            return self._gave_up(deal, job, f"Epic 的人機驗證過了 {_minutes(self.verify_seconds)}還沒有通過")
+        except drv.DriverError as e:   # the window was closed, or couldn't be shown
+            return self._gave_up(deal, job, str(e))
+        finally:
+            verify.NOW.end()
+            job.deadline += self.clock() - started   # the wait is not the run's time
+
+    @staticmethod
+    def _gave_up(deal: Deal, job: _Job, reason: str) -> ClaimResult:
+        job.why_not = CAPTCHA_REASON   # the run's other giveaways would only meet it again
+        return ClaimResult(deal, MANUAL, reason)
+
+    @staticmethod
+    def _stopped(deal: Deal, pressed: bool) -> ClaimResult:
+        if pressed:   # never pressed again: the user checks their library
+            return ClaimResult(deal, UNSURE, UNSURE_REASON)
+        raise _Stopped()
+
+    def _claim(self, session: drv.Driver, deal: Deal, job: _Job) -> ClaimResult:
         ns, offer = deal.extra["epic_namespace"], deal.extra["epic_offer_id"]
         # Check 1 (the feed): 100% off, free to keep.
         if deal.discount_pct != 100 or not deal.free_to_keep or deal.price_final != 0:
@@ -370,11 +577,53 @@ class EpicClaimer:
             page = session.open_checkout(ns, offer)
         except drv.DriverError as e:
             return ClaimResult(deal, MANUAL, str(e))
+        asked = False
+        while True:
+            if page.kind == drv.CAPTCHA and not asked:
+                asked = True
+                page = self._ask(session, deal, job, session.wait_checkout, lambda p: p.kind == drv.CAPTCHA, page)
+                if isinstance(page, ClaimResult):
+                    return page
+                if not self.consented():   # withdrawn while it waited: nothing is pressed for the user
+                    return ClaimResult(deal, MANUAL, WITHDRAWN)
+            # After a verification the user answered, the page is checked exactly as before one.
+            stop = self._checks(deal, page, ns, offer)
+            if stop is not None:
+                return stop
+            try:
+                after = session.place_order()
+            except drv.DriverError as e:  # the driver's promise: raised only before pressing
+                return ClaimResult(deal, MANUAL, str(e))
+            except Exception as e:  # anything else may have come after the press: never press again
+                log.warning("Epic：按「下訂單」時出錯（%s）", type(e).__name__)
+                return ClaimResult(deal, UNSURE, UNSURE_REASON)
+            if after != drv.NOT_PRESSED_CAPTCHA or asked:
+                break
+            page = drv.PageState(drv.CAPTCHA)   # it came up between the look and the press: nothing was pressed
+        if after == drv.CAPTCHA:   # pressed, then asked to verify: the order goes through once answered
+            after = self._ask(session, deal, job, session.wait_order, lambda a: a == drv.CAPTCHA, after, pressed=True)
+            if isinstance(after, ClaimResult):
+                return after
+        if after == drv.DONE:
+            return ClaimResult(deal, CLAIMED, "成功，已加入 Epic 收藏庫")
+        if after in (drv.CAPTCHA, drv.NOT_PRESSED_CAPTCHA):
+            return ClaimResult(deal, MANUAL, CAPTCHA_REASON)
+        if after == drv.LOGIN:
+            return ClaimResult(deal, MANUAL, LOGIN_REASON)
+        if after == drv.NOT_FREE:
+            return ClaimResult(deal, ABORTED, "結帳頁的總價不是 0")
+        if after == drv.NOT_PRESSED:
+            return self._redesign(deal, "按「下訂單」前讀不出總價或按鈕")
+        return ClaimResult(deal, UNSURE, UNSURE_REASON)
+
+    def _checks(self, deal: Deal, page: drv.PageState, ns: str, offer: str) -> ClaimResult | None:
+        """What the checkout page says about pressing "Place order": None when everything agrees,
+        otherwise how this try ends (nothing is pressed)."""
         if page.kind == drv.LOGIN:
             self._remember_login(False)   # the settings page should not keep saying 「已登入」
-            return ClaimResult(deal, MANUAL, "需要登入 Epic（或輸入二步驟驗證碼）")
+            return ClaimResult(deal, MANUAL, LOGIN_REASON)
         if page.kind == drv.CAPTCHA:
-            return ClaimResult(deal, MANUAL, "Epic 要求人機驗證")
+            return ClaimResult(deal, MANUAL, CAPTCHA_REASON)
         if page.kind == drv.OWNED:
             return ClaimResult(deal, OWNED, "已經擁有，不用領取")
         if page.kind != drv.READY:
@@ -402,24 +651,7 @@ class EpicClaimer:
             return self._redesign(deal, "讀不出總價")
         if page.total != 0:
             return ClaimResult(deal, ABORTED, "結帳頁的總價不是 0")
-        try:
-            after = session.place_order()
-        except drv.DriverError as e:  # the driver's promise: raised only before pressing
-            return ClaimResult(deal, MANUAL, str(e))
-        except Exception as e:  # anything else may have come after the press: never press again
-            log.warning("Epic：按「下訂單」時出錯（%s）", type(e).__name__)
-            return ClaimResult(deal, UNSURE, UNSURE_REASON)
-        if after == drv.DONE:
-            return ClaimResult(deal, CLAIMED, "成功，已加入 Epic 收藏庫")
-        if after == drv.CAPTCHA:
-            return ClaimResult(deal, MANUAL, "Epic 要求人機驗證")
-        if after == drv.LOGIN:
-            return ClaimResult(deal, MANUAL, "需要登入 Epic（或輸入二步驟驗證碼）")
-        if after == drv.NOT_FREE:
-            return ClaimResult(deal, ABORTED, "結帳頁的總價不是 0")
-        if after == drv.NOT_PRESSED:
-            return self._redesign(deal, "按「下訂單」前讀不出總價或按鈕")
-        return ClaimResult(deal, UNSURE, UNSURE_REASON)
+        return None
 
     @staticmethod
     def _no_offer(deal: Deal) -> ClaimResult:

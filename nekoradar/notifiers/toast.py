@@ -88,6 +88,7 @@ def _powershell() -> str:
 class WindowsToast(Notifier):
     label = "Windows 通知"
     batch = True
+    opens_here = True
     schema = [
         {"key": "show_image", "label": "顯示遊戲圖片", "type": "bool", "help": "每次檢查最多只跳一則通知：一款就顯示詳細資料，多款就列出名稱"},
         {"key": "toast_title", "label": "標題格式", "type": "text", "advanced": True},

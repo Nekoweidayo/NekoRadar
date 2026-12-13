@@ -54,6 +54,9 @@ class Notifier:
     # batch = True: the engine collects everything from one scan and calls
     # send_batch once (one Windows notification per check instead of many).
     batch = False
+    # True: shown on this computer, and clicking it opens the item's link here (so it can be
+    # given a link that works only on this computer: an item's "url_here").
+    opens_here = False
 
     def send_batch(self, groups: list[tuple[str, list[dict[str, Any]], str]]) -> None:
         for rule, items, template in groups:

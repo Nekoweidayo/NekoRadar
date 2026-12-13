@@ -6,6 +6,7 @@ so nothing reaches the network or Epic. Skipped when Playwright isn't installed
 import logging
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -96,7 +97,7 @@ class RealDriverTest(unittest.TestCase):
         if "/id/login" in url and "bounce=1" in url:   # a saved sign-in: Epic sends the browser back
             back = f"https://store.epicgames.com/purchase?offers=1-{NS}-{OFFER}"
             return route.fulfill(status=200, content_type="text/html",
-                                 body=f"<script>setTimeout(function(){{location.replace('{back}')}},800)</script>")
+                                 body=f"<script>setTimeout(function(){{location.replace('{back}')}},300)</script>")
         if "/id/login" in url:
             return route.fulfill(status=200, content_type="text/html", body="<p>Sign in</p>")
         if "/purchase" in url:
@@ -147,6 +148,86 @@ class RealDriverTest(unittest.TestCase):
         self.assertEqual(self.open("captcha_after").kind, d.READY)
         self.assertEqual(self.drv.place_order(), d.CAPTCHA)
 
+    # ---- a verification the user answers themselves (the test plays the user) ----
+    CF_GATE = ("<title>Just a moment...</title><div id='c'><p>Verify you are human</p></div><script>"
+               "window.pressed=0;window.userVerified=function(){document.title='Epic Games Store';"
+               "document.getElementById('c').outerHTML=%s}</script>")
+
+    def test_waits_while_the_user_verifies_then_reads_the_checkout_page(self):
+        self.cloudflare()
+        PAGES["cf_gate"] = self.CF_GATE % repr(total("NT$0") + button(DONE_JS))
+        self.assertEqual(self.open("cf_gate").kind, d.CAPTCHA)
+        before = list(self.requests)
+        st = self.drv.wait_checkout(1.0)                    # nobody answered it yet
+        self.assertEqual(st.kind, d.CAPTCHA)
+        self.assertEqual(self.requests, before)             # only looked: no navigation, nothing loaded
+        self.assertIn("Verify you are human", self.drv._page.inner_text("body"))   # ...and nothing clicked
+        # The user answers it a moment later, while the driver waits.
+        self.drv._page.evaluate("setTimeout(window.userVerified, 1500)")
+        t = time.monotonic()
+        st = self.drv.wait_checkout(30.0)
+        self.assertLess(time.monotonic() - t, 15)
+        self.assertEqual((st.kind, st.offer, st.total), (d.READY, f"{NS}-{OFFER}", 0.0))
+        self.assertEqual(self.drv.place_order(), d.DONE)
+
+    def test_the_page_after_verifying_is_read_like_any_other(self):
+        self.cloudflare()
+        PAGES["cf_paid"] = self.CF_GATE % repr(total("NT$268") + button(DONE_JS))
+        self.open("cf_paid")
+        self.drv._page.evaluate("window.userVerified()")
+        st = self.drv.wait_checkout(10.0)
+        self.assertEqual((st.kind, st.total), (d.READY, 268.0))     # the claimer stops here: not 0
+        self.assertEqual(self.drv.place_order(), d.NOT_FREE)
+        PAGES["cf_owned"] = self.CF_GATE % repr("<p>You already own this product.</p>")
+        self.open("cf_owned")
+        self.drv._page.evaluate("window.userVerified()")
+        self.assertEqual(self.drv.wait_checkout(10.0).kind, d.OWNED)
+
+    def test_waiting_stops_when_told_to(self):
+        self.cloudflare()
+        PAGES["cf_gate"] = self.CF_GATE % repr(total("NT$0") + button(DONE_JS))
+        self.open("cf_gate")
+        t = time.monotonic()
+        self.assertEqual(self.drv.wait_checkout(60.0, stop=lambda: True).kind, d.CAPTCHA)
+        self.assertLess(time.monotonic() - t, 10)
+
+    def test_verification_after_pressing_is_waited_for_without_pressing_again(self):
+        solve = "document.getElementById('talon_frame_checkout').remove();" + DONE_JS
+        PAGES["captcha_then_done"] = total("$0.00") + (
+            '<button class="payment-order-confirm__btn" onclick="window.pressed=(window.pressed||0)+1;'
+            + CAPTCHA_JS + '">Place Order</button>')
+        self.assertEqual(self.open("captcha_then_done").kind, d.READY)
+        self.assertEqual(self.drv.place_order(), d.CAPTCHA)
+        self.assertEqual(self.drv.wait_order(1.0), d.CAPTCHA)        # still there
+        self.drv._page.evaluate("setTimeout(function(){%s}, 1500)" % solve)   # the user answers it
+        self.assertEqual(self.drv.wait_order(30.0), d.DONE)
+        self.assertEqual(self.drv._page.evaluate("window.pressed"), 1)
+
+    def test_waiting_on_a_closed_window_is_an_error(self):
+        from unittest import mock
+        with mock.patch.object(pwd, "_closed", return_value=True), self.assertLogs("nekoradar.epic", logging.WARNING):
+            with self.assertRaises(d.DriverError):
+                self.drv.wait_checkout(5.0)
+        with mock.patch.object(self.drv, "_captcha", side_effect=RuntimeError("Target closed")), \
+                self.assertLogs("nekoradar.epic", logging.WARNING):
+            self.assertEqual(self.drv.wait_order(5.0), d.NO_CONFIRMATION)   # pressed already: never raises
+
+    def test_show_only_restores_the_window(self):
+        from unittest import mock
+        sent = []
+        cdp = mock.Mock()
+        cdp.send = lambda method, params=None: (sent.append((method, params)), {"windowId": 7})[1]
+        with mock.patch.object(self.drv._ctx, "new_cdp_session", return_value=cdp), \
+                mock.patch.object(self.drv._page, "bring_to_front") as front:
+            self.drv.show()
+        self.assertEqual(sent, [("Browser.getWindowForTarget", None),
+                                ("Browser.setWindowBounds", {"windowId": 7, "bounds": {"windowState": "normal"}})])
+        front.assert_called_once_with()
+        with mock.patch.object(self.drv._ctx, "new_cdp_session", side_effect=RuntimeError("gone")), \
+                self.assertLogs("nekoradar.epic", logging.WARNING):
+            with self.assertRaises(d.DriverError):
+                self.drv.show()
+
     def cloudflare(self, settle=1.0):
         self.addCleanup(setattr, pwd, "CHALLENGE_SETTLE", pwd.CHALLENGE_SETTLE)
         pwd.CHALLENGE_SETTLE = settle
@@ -164,7 +245,7 @@ class RealDriverTest(unittest.TestCase):
             st = self.open(page)
             self.assertEqual((st.kind, st.missing, st.diagnostic), (d.CAPTCHA, "", ""), page)
         self.assertFalse(self.drv.diagnostics.exists())    # not "an unrecognized page": nothing is kept
-        self.assertEqual(self.drv.place_order(), d.CAPTCHA)   # and nothing is pressed on it
+        self.assertEqual(self.drv.place_order(), d.NOT_PRESSED_CAPTCHA)   # and nothing is pressed on it
 
     def test_cloudflare_page_that_lets_the_browser_through_is_not_a_captcha(self):
         self.cloudflare(settle=3.0)
@@ -192,7 +273,9 @@ class RealDriverTest(unittest.TestCase):
         PAGES["bounce"] = ("<script>if(!sessionStorage.bounced){sessionStorage.bounced='1';"
                            "location.replace('https://www.epicgames.com/id/login?bounce=1')}</script>"
                            + total("NT$0") + button(DONE_JS))
-        self.assertEqual(self.open("bounce").kind, d.READY)
+        del self.requests[:]
+        st = self.open("bounce")
+        self.assertEqual(st.kind, d.READY, f"missing={st.missing!r}, requests={self.requests}")
 
     def test_owned(self):
         self.assertEqual(self.open("owned").kind, d.OWNED)
@@ -284,7 +367,7 @@ class CheckLoginTest(unittest.TestCase):
             if "/id/login" in url and "bounce=1" in url:   # a saved sign-in renewing the session
                 return route.fulfill(status=200, content_type="text/html; charset=utf-8",
                                      body="<script>setTimeout(function(){location.replace("
-                                          "'https://www.epicgames.com/account/personal')},800)</script>")
+                                          "'https://www.epicgames.com/account/personal')},300)</script>")
             if "/id/login" in url:
                 return route.fulfill(status=200, content_type="text/html; charset=utf-8",
                                      body="<html><head><title>登入</title></head><body>Sign in</body></html>")
@@ -304,7 +387,8 @@ class CheckLoginTest(unittest.TestCase):
 
     def test_passing_through_sign_in_to_renew_is_signed_in(self):
         with self.assertLogs("nekoradar.epic", logging.INFO) as logs:
-            self.assertIs(self.check("renewing"), True)
+            result = self.check("renewing")
+        self.assertIs(result, True, "\n".join(logs.output))   # on failure: the pages it passed through
         self.assertIn("/id/login → /account/personal", "\n".join(logs.output))
         self.assertNotIn("bounce", "\n".join(logs.output))   # paths only, never query strings
 

@@ -1541,6 +1541,33 @@ async function refreshEpic() {
   try { S.epic = await call("epic_status"); } catch { S.epic = null; }
 }
 
+// 需要你處理: a claim met Epic's human verification and waits for the user's yes. Nothing comes
+// forward until they press 「打開驗證視窗」 here (or click the Windows notification).
+// v: epic_status().verify, or what the "epic_verify" event carries (null: nothing is waiting).
+let epicVerifyClose = null, epicVerifyLater = "";   // epicVerifyLater: the giveaway「等一下再說」was pressed for
+const epicVerifyText = (v) => `《${v.title}》要你完成 Epic 的人機驗證才能領。按「打開驗證視窗」後，會跳出自動領取用的 Edge 視窗，請你自己完成驗證；完成後程式會接著幫你領。`;
+function epicVerifyPrompt(v) {
+  if (S.epic) S.epic.verify = v || null;
+  if (!v || v.state !== "asking") {
+    if (!v) epicVerifyLater = "";
+    const close = epicVerifyClose; epicVerifyClose = null; close?.();
+    return;
+  }
+  if (epicVerifyClose || epicVerifyLater === v.key) return;
+  const done = () => { const close = epicVerifyClose; epicVerifyClose = null; close?.(); };
+  const open = h("button", { class: "btn primary", onclick: async () => {
+    open.disabled = true;
+    try { await call("epic_verify_open"); toast("已打開 Epic 驗證視窗，請在那個視窗自己完成驗證。", "ok", 9000); } catch {}
+    done();
+  } }, "打開驗證視窗");
+  const skip = h("button", { class: "btn", onclick: async () => { try { await call("epic_verify_skip"); } catch {} done(); } }, "我自己領");
+  const later = h("button", { class: "btn", onclick: () => { epicVerifyLater = v.key; done(); } }, "等一下再說");
+  const until = v.until ? `到 ${fmtTime(v.until, false)} 還沒按，就會改成用你的預設瀏覽器打開結帳頁，讓你自己按「下訂單」。` : "";
+  epicVerifyClose = openModal("需要你處理：Epic 人機驗證", h("div", { class: "muted" },
+    h("p", {}, epicVerifyText(v)), h("p", {}, `${until}按「我自己領」會馬上這樣做。`)),
+    [later, skip, open], { onClose: () => { epicVerifyClose = null; }, small: true });
+}
+
 // What the user agrees to before Epic auto-claim can switch on. Automatic mode warns about the
 // account risk; semi-automatic (no Playwright) only explains that nothing gets pressed for them.
 // Resolves true when agreed (the consent is saved by then).
@@ -1559,7 +1586,8 @@ function epicConsentBox(st) {
       auto ? h("ul", {},
         h("li", {}, "只會領總價 0 元的限時免費遊戲。下單前確認 Epic 的折扣是 100%、結帳網址的商品就是偵測到的那款、結帳頁總價是 0，任何一項不符就停止。"),
         h("li", {}, "只按「下訂單」，不會碰付款方式或其他按鈕。"),
-        h("li", {}, "遇到人機驗證、需要登入或畫面跟預期不同時，會通知你並打開結帳頁，讓你自己按。"),
+        h("li", {}, "遇到人機驗證會先問你：你同意後才打開那個 Edge 視窗，讓你自己完成驗證（程式不會代你通過驗證），完成後程式會接著幫你領。你沒回應或驗證沒過，就改成通知你並打開結帳頁。"),
+        h("li", {}, "需要登入或畫面跟預期不同時，會通知你並打開結帳頁，讓你自己按。"),
         h("li", {}, "登入資料只存在這台電腦的專用資料夾，隨時可以在這裡登出並刪除。")) : null,
       h("label", { class: "check" }, tick, auto
         ? "我了解這是非官方的自動化，帳號可能被 Epic 停權，風險由我自己承擔。"
@@ -1614,18 +1642,28 @@ function epicGroup(group, row, raw, saveSetting) {
     : st.profile ? `登入狀態不明：${EPIC_UNKNOWN_HINT}` : "還沒登入";
   const semiTag = h("span", { class: "mode-tag" }, "只能半自動");
   // Agreed back when only semi-automatic was possible; the automatic part is installed now.
-  const reconsent = st.needs_reconsent ? h("small", { class: "reconsent-line" },
-    "已換成可以全自動領取的版本，要重新同意一次才會繼續：打開右邊的開關，看完說明並同意。") : null;
+  const reconsent = st.needs_reconsent ? h("small", { class: "reconsent-line" }, st.reconsent_why === "version"
+    ? "做法有變：現在遇到人機驗證會先問你，你同意並自己完成驗證後程式會接著領。要重新同意一次才會繼續：打開右邊的開關，看完說明並同意。"
+    : "已換成可以全自動領取的版本，要重新同意一次才會繼續：打開右邊的開關，看完說明並同意。") : null;
+  // A claim is waiting on a human verification right now.
+  const vf = st.verify;
+  const verifyRow = !vf ? null : vf.state === "asking"
+    ? row("需要你處理：Epic 人機驗證", epicVerifyText(vf).slice(0, -1),
+      h("div", { class: "btns" },
+        h("button", { class: "btn primary", onclick: async () => { try { await call("epic_verify_open"); } catch {} await after(); } }, "打開驗證視窗"),
+        h("button", { class: "btn plain", onclick: async () => { try { await call("epic_verify_skip"); } catch {} await after(); } }, "我自己領")))
+    : row("Epic 人機驗證", `驗證視窗已經打開：請在那個 Edge 視窗自己完成《${vf.title}》的驗證，完成後程式會接著幫你領`, null);
   const reconsentTag = st.needs_reconsent ? h("span", { class: "mode-tag" }, "待重新同意") : null;
   const beta = h("small", { class: "beta-line" }, `${EPIC_BETA}。`);
   return group(h("span", {}, "Epic 自動領取", h("span", { class: "mode-tag neutral" }, "Beta")),
     row(h("span", {}, "自動領取 Epic 限時免費遊戲", st.automatic ? null : semiTag, reconsentTag),
       h("span", {}, st.automatic
-        ? "非官方功能，預設關閉。只領總價 0 元的限免，遇到驗證或異常就改成通知你、打開結帳頁。"
+        ? "非官方功能，預設關閉。只領總價 0 元的限免。遇到人機驗證會先問你，同意後打開視窗讓你自己完成驗證，完成後接著領；其他異常就改成通知你、打開結帳頁。"
         : "這個版本沒有自動領取元件，開啟後只會通知你並打開結帳頁，讓你自己按「下訂單」。",
         beta, withdraw,   // both <small> lines are blocks here (.setting .txt small): no <br> between
         reconsent),
       sw),
+    verifyRow,
     st.automatic
       ? row("Epic 帳號", `${state}。登入資料只存在這台電腦，NekoRadar 不會讀出或另存。`,
         h("div", { class: "btns" }, loginBtn, st.profile ? logoutBtn : null))
@@ -1911,6 +1949,18 @@ window.nd = {
         data.ok === true ? "ok" : data.ok === false ? "error" : "info", 9000);
       refreshEpic().then(() => { if (S.view === "settings") rerender(); }).catch(() => {});
     }
+    else if (kind === "epic_verify") {
+      epicVerifyPrompt(data);
+      if (S.view === "settings") rerender();
+    }
+    else if (kind === "epic_late") {   // a claim that had waited for the user is over
+      if (data.claimed?.length) toast(`已自動領取到收藏庫：\n${data.claimed.join("\n")}`, "ok", 9000);
+      for (const p of data.problems || []) toast(`領取《${p.title}》：${p.reason}`, "error", 12000);
+      (async () => {
+        await refreshEpic(); await refreshState(); await reloadDeals();
+        if (S.view === "activity" || S.view === "settings") rerender();
+      })();
+    }
     else if (kind === "scan_done") {
       setBusy(false);
       for (const [msg, k, ms, tip] of scanToasts(data)) toast(msg, k, ms, tip);
@@ -2082,6 +2132,7 @@ async function boot() {
   let wn = null;
   try { wn = await window.pywebview.api.whats_new(); } catch {}
   openFirstWindow(whatsNewAction(S.ui, wn, S.info.version), wn);
+  if (S.epic?.verify) epicVerifyPrompt(S.epic.verify);   // asked while the window was closed: it can't wait
   // 下載並安裝 did not finish last time (selfupdate.startup): say so once
   window.pywebview.api.update_notice().then((n) => { if (typeof n === "string" && n) toast(n, "error", 20000); }).catch(() => {});
   setTimeout(() => checkUpdate(), 4000);

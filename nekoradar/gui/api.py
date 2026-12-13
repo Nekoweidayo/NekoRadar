@@ -23,6 +23,7 @@ from ..config import DEFAULT_SETTINGS, ConfigError, builtin_about, builtin_sourc
 from ..engine import App
 from ..models import Deal
 from ..rules import OPS, Rule, RuleError, sort_values
+from .. import epic_claim
 from ..epic_claim import DriverError
 from ..steam_account import NeedsBaseGame, SteamError
 
@@ -263,6 +264,8 @@ class Api:
         agree=False: 「撤回」: forgets the consent and switches auto_claim_epic off in config.toml."""
         app = self._c.require_app()
         app.epic.set_consent(bool(agree))
+        if not agree:
+            epic_claim.decline()   # a claim waiting for the user's yes stops waiting
         app.store.log_event("info", "epic", "已同意 Epic 自動領取的說明" if agree else "已撤回 Epic 自動領取的同意，並關閉自動領取")
         if not agree:
             raw = copy.deepcopy(self._c.raw)
@@ -270,6 +273,20 @@ class Api:
             self._c.save_raw(raw)
             app = self._c.require_app()
         return app.epic.status()
+
+    @safe
+    def epic_verify_open(self) -> dict[str, Any]:
+        """The user asked to see Epic's human verification: the claim that is waiting brings its
+        Edge window forward. Only this (or the clicked notification) ever does."""
+        if not epic_claim.agree():
+            raise ValueError("現在沒有在等人機驗證，可能已經逾時改成手動領取了")
+        return {"verify": epic_claim.waiting()}
+
+    @safe
+    def epic_verify_skip(self) -> dict[str, Any]:
+        """The user would rather claim it by hand: stop waiting, open the checkout page."""
+        epic_claim.decline()
+        return {"verify": epic_claim.waiting()}
 
     _epic_login_running = False
     _epic_login_checking = False   # the sign-in window is closed; a minimized Edge is checking

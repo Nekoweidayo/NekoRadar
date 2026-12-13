@@ -312,55 +312,87 @@ class PlaywrightDriver(d.Driver):
         try:
             self._page.goto(d.checkout_url(namespace, offer_id), wait_until="domcontentloaded",
                             timeout=LOAD_TIMEOUT)
-            deadline = time.monotonic() + FIND_TIMEOUT / 1000
-            on_login = None   # since when the sign-in page has been showing
-            challenged = None  # since when Cloudflare's verification page has been showing
-            while True:
-                try:
-                    if self._login_page():
-                        on_login = on_login or time.monotonic()
-                        if time.monotonic() - on_login >= LOGIN_SETTLE or time.monotonic() > deadline:
-                            return d.PageState(d.LOGIN)
-                        _pause(self._page, 500)
-                        continue
-                    on_login = None
-                    if self._captcha():
-                        return d.PageState(d.CAPTCHA)
-                    if self._challenge():
-                        challenged = challenged or time.monotonic()
-                        if time.monotonic() - challenged >= CHALLENGE_SETTLE or time.monotonic() > deadline:
-                            return d.PageState(d.CAPTCHA)
-                        _pause(self._page, 500)
-                        continue
-                    challenged = None
-                    if self._place_order_button() is not None:
-                        break
-                    text = self._body_text()
-                except Exception as e:
-                    if not _navigating(e):
-                        raise
-                    # Coming back from /id/ (or another hop): still navigating, look again. Only the
-                    # look at the checkout page gets here (the /id/ check reads the URL, which can't
-                    # fail), so the sign-in timer is already off.
-                    log.debug("Epic 結帳頁：頁面正在跳轉（%s）", _plain(e))
-                    text = ""
-                if OWNED_TEXT.search(text) and not NEEDS_BASE_TEXT.search(text):
-                    return d.PageState(d.OWNED, offer=offer_of(self._page.url))
-                if time.monotonic() > deadline:
-                    return self._unknown(d.MISSING_BUTTON)
-                _pause(self._page, 1000)
-            total, found = self._total()
-            if not found:
-                return self._unknown(d.MISSING_TOTAL)
-            return d.PageState(d.READY, offer=offer_of(self._page.url), total=total)
+            return self._look(None, None)
         except Exception as e:
             log.warning("Epic：打開結帳頁失敗（%s）", _plain(e))
             raise d.DriverError("打開 Epic 結帳頁失敗") from None
 
+    def show(self) -> None:
+        """Window management only (like _first_page): un-minimize the window and bring it forward."""
+        try:
+            cdp = self._ctx.new_cdp_session(self._page)
+            window = cdp.send("Browser.getWindowForTarget")["windowId"]
+            cdp.send("Browser.setWindowBounds", {"windowId": window, "bounds": {"windowState": "normal"}})
+            self._page.bring_to_front()
+        except Exception as e:
+            log.warning("Epic：無法把視窗帶到前面（%s）", _plain(e))
+            raise d.DriverError("無法打開 Epic 驗證視窗") from None
+
+    def wait_checkout(self, seconds: float, stop=None) -> d.PageState:
+        try:
+            if _closed(self._page):
+                raise RuntimeError("the window was closed")
+            return self._look(time.monotonic() + seconds, stop)
+        except Exception as e:
+            log.warning("Epic：等人機驗證時出錯（%s）", _plain(e))
+            raise d.DriverError("Epic 驗證視窗已經關掉，或讀不到畫面") from None
+
+    def _look(self, patient_until: float | None, stop) -> d.PageState:
+        """What the open page shows. patient_until None (open_checkout): a challenge that stays
+        is reported at once (a captcha) or after CHALLENGE_SETTLE (Cloudflare's page). With a
+        time (wait_checkout): a challenge is waited on until then; once none shows, the checkout
+        page gets FIND_TIMEOUT to appear, as after opening it."""
+        deadline = time.monotonic() + FIND_TIMEOUT / 1000
+        on_login = None   # since when the sign-in page has been showing
+        challenged = None  # since when Cloudflare's verification page has been showing
+        while True:
+            try:
+                if self._login_page():
+                    on_login = on_login or time.monotonic()
+                    if time.monotonic() - on_login >= LOGIN_SETTLE or time.monotonic() > deadline:
+                        return d.PageState(d.LOGIN)
+                    _pause(self._page, 500)
+                    continue
+                on_login = None
+                captcha = self._captcha()
+                if captcha or self._challenge():
+                    if patient_until is not None:   # the user is answering it: wait, press nothing
+                        if time.monotonic() > patient_until or (stop is not None and stop()):
+                            return d.PageState(d.CAPTCHA)
+                        deadline = time.monotonic() + FIND_TIMEOUT / 1000
+                        _pause(self._page, 1000)
+                        continue
+                    challenged = challenged or time.monotonic()
+                    if captcha or time.monotonic() - challenged >= CHALLENGE_SETTLE or time.monotonic() > deadline:
+                        return d.PageState(d.CAPTCHA)
+                    _pause(self._page, 500)
+                    continue
+                challenged = None
+                if self._place_order_button() is not None:
+                    break
+                text = self._body_text()
+            except Exception as e:
+                if not _navigating(e):
+                    raise
+                # Coming back from /id/ (or another hop): still navigating, look again. Only the
+                # look at the checkout page gets here (the /id/ check reads the URL, which can't
+                # fail), so the sign-in timer is already off.
+                log.debug("Epic 結帳頁：頁面正在跳轉（%s）", _plain(e))
+                text = ""
+            if OWNED_TEXT.search(text) and not NEEDS_BASE_TEXT.search(text):
+                return d.PageState(d.OWNED, offer=offer_of(self._page.url))
+            if time.monotonic() > deadline:
+                return self._unknown(d.MISSING_BUTTON)
+            _pause(self._page, 1000)
+        total, found = self._total()
+        if not found:
+            return self._unknown(d.MISSING_TOTAL)
+        return d.PageState(d.READY, offer=offer_of(self._page.url), total=total)
+
     def place_order(self) -> str:
         try:
             if self._captcha() or self._challenge():
-                return d.CAPTCHA
+                return d.NOT_PRESSED_CAPTCHA
             btn = self._place_order_button()
             total, found = self._total()
             if btn is None or not found or total is None:
@@ -375,12 +407,24 @@ class PlaywrightDriver(d.Driver):
         except Exception as e:  # the click may have gone through before the error: not known
             log.warning("Epic：按下訂單時出錯（%s）", _plain(e))
             return d.NO_CONFIRMATION
+        return self._outcome(None, None)
+
+    def wait_order(self, seconds: float, stop=None) -> str:
+        return self._outcome(time.monotonic() + seconds, stop)
+
+    def _outcome(self, patient_until: float | None, stop) -> str:
+        """What came of the press. patient_until None (place_order): a challenge is reported at
+        once. With a time (wait_order): it is waited on until then, and once none shows the
+        confirmation gets RESULT_TIMEOUT to appear. Never presses; never raises."""
         try:
             deadline = time.monotonic() + RESULT_TIMEOUT
             while time.monotonic() < deadline:
                 self._page.wait_for_timeout(1000)
                 if self._captcha():
-                    return d.CAPTCHA
+                    if patient_until is None or time.monotonic() > patient_until or (stop is not None and stop()):
+                        return d.CAPTCHA
+                    deadline = time.monotonic() + RESULT_TIMEOUT
+                    continue
                 if self._login_page():
                     return d.LOGIN
                 if DONE_TEXT.search(self._body_text()):

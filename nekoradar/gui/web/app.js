@@ -140,6 +140,9 @@ function setView(name) {
   render();
 }
 function render() {
+  // No page to draw: the settings or program info could not be read. The fatal message stays
+  // (a scan that ends in the background calls reloadDeals, which would draw the deals page over it).
+  if (S.bootTrouble?.fatal || !S.config || !S.info) return;
   const v = $("#view");
   const top = v.scrollTop;
   v.replaceChildren(VIEWS[S.view]());
@@ -273,8 +276,8 @@ VIEWS.deals = () => {
   if (!S.deals.length) {
     if (S.state?.config_error) return h("div", { class: "empty" }, h("b", {}, "設定檔有錯誤"), "請看上方的說明，修正後才會繼續檢查。");
     if (S.dealsFailed) return h("div", { class: "empty" }, h("b", {}, "特價清單暫時讀不到"),
-      "按「重新載入」再試一次；一直這樣的話，請結束 NekoRadar 再重新開啟。",
-      h("div", {}, h("button", { class: "btn primary", onclick: () => reloadDeals() }, "重新載入")));
+      "按「再讀一次特價」再試一次；一直這樣的話，請在右下角系統匣的 NekoRadar 貓咪圖示按右鍵，選「結束」，再重新開啟。",
+      h("div", {}, h("button", { class: "btn primary", onclick: () => reloadDeals() }, "再讀一次特價")));
     return h("div", { class: "empty" }, h("b", {}, "還沒有特價資料"),
       "按「立即檢查」抓取 Steam 和 Epic 目前的特價，大約要半分鐘。",
       h("div", {}, h("button", { class: "btn primary", onclick: () => startScan() }, "立即檢查")));
@@ -1785,7 +1788,7 @@ async function startScan(sources) {
 }
 function setBusy(on, text) {
   const b = $("#scan-btn");
-  b.classList.toggle("busy", on); b.disabled = on;
+  b.classList.toggle("busy", on); b.disabled = on || !!S.bootTrouble?.fatal;  // fatal: nothing works, it stays off
   $(".label", b).textContent = on ? "檢查中…" : "立即檢查";
   if (!on) hideProgress();
   if (text !== undefined) $("#scan-status").textContent = text;
@@ -2099,8 +2102,8 @@ async function bootLoad() {
   try { done = await Promise.allSettled(parts.map((p) => p.load())); } finally { S.quiet = false; }
   const failed = parts.filter((_, i) => done[i].status === "rejected" || done[i].value === false)
     .map(({ key, label }) => ({ key, label }));
-  const value = (i) => (done[i].status === "fulfilled" ? done[i].value : null);
-  return { info: value(0), config: value(1), failed };
+  const value = (key) => { const r = done[parts.findIndex((p) => p.key === key)]; return r.status === "fulfilled" ? r.value : null; };
+  return { info: value("info"), config: value("config"), failed };
 }
 
 // "讀不到" + labels, with a space where Chinese meets a Latin word (讀不到 Steam 登入狀態).
@@ -2116,7 +2119,7 @@ function bootTrouble(failed, configError) {
   if (!failed.length || (!fatal && configError)) return null;
   const what = cantRead(failed.map((f) => f.label));
   return { fatal, keys: failed.map((f) => f.key), text: fatal
-    ? `${what}，所以畫面沒辦法顯示。請按「重新載入」再試一次；一直這樣的話，請在右下角系統匣的 NekoRadar 貓咪圖示按右鍵，選「結束」，再重新開啟。`
+    ? `${what}。請按「重新載入」再試一次；一直這樣的話，請在右下角系統匣的 NekoRadar 貓咪圖示按右鍵，選「結束」，再重新開啟。`
     : `${what}，這部分先空著，其他功能照常可以用。按「重新載入」可以再試一次。` };
 }
 function showBootTrouble(t) {
@@ -2144,6 +2147,27 @@ function bootRecovered(key) {
   if (!rest.length) { S.bootTrouble = null; $("#boot-notice").hidden = true; return; }
   showBootTrouble(bootTrouble(rest, null));
 }
+// The 30-second refresh also tries the parts the notice still lists again (the check state is
+// refreshState's own), quietly: the notice already says they are missing. A part that loads now
+// takes itself off the notice (bootRecovered) and its page is drawn again.
+async function retryBootParts() {
+  const t = S.bootTrouble;
+  const again = !t || t.fatal ? [] : bootParts().filter((p) => p.key !== "state" && t.keys.includes(p.key));
+  if (!again.length) return;
+  let ok;
+  S.quiet = true;
+  try { ok = await Promise.all(again.map((p) => p.load().catch(() => false))); } finally { S.quiet = false; }
+  const back = again.filter((_, i) => ok[i]).map((p) => p.key);
+  if (!back.length) return;
+  if (back.includes("deals")) updateBadge();
+  if (S.view === "deals") rerenderDeals();
+  else if (S.view === "settings" || (S.view === "rules" && back.includes("deals"))) rerender();
+}
+function refreshTick() {
+  if (document.hidden) return;
+  refreshState();
+  retryBootParts();
+}
 
 async function boot() {
   $$("[data-icon]").forEach((i) => i.append(icon(i.dataset.icon)));
@@ -2160,8 +2184,8 @@ async function boot() {
   if (trouble?.fatal) return;  // the pages need both; the notice says what to do
   updateBadge();
   setView("deals");
-  setInterval(() => { if (!document.hidden) refreshState(); }, 30000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshState(); });
+  setInterval(refreshTick, 30000);
+  document.addEventListener("visibilitychange", refreshTick);
   // First run: the guide. After an update: this version's notes, once (changelog.should_show).
   let wn = null;
   try { wn = await window.pywebview.api.whats_new(); } catch {}

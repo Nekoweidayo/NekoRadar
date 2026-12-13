@@ -27,7 +27,7 @@
   --side: #eceef3; --panel: #ffffff; --panel-2: #f7f8fa; --panel-3: #eef0f4; --raise: #ffffff;
   --line: #e3e6ec; --line-strong: #d2d6de; --edge: rgba(255,255,255,.6);
   --text: #171a21; --muted: #5b6372; --faint: #8b93a3;
-  --good: #11934a; --warn: #8a5800; --bad: #d63b3b;  /* warn is only used for text: #8a5800 keeps 5:1 on the page background (WCAG AA) */
+  --good: #11934a; --warn: #8a5800; --bad: #d63b3b;  /* warn 用在文字，以及 #boot-notice 的底色和框線；#8a5800 當文字時在頁面底色上有 5:1（WCAG AA） */
   --sale: #16a34a; --on-sale: #fff; --gold: #d99a00;
   --hover: rgba(0,0,0,.035); --press: rgba(0,0,0,.06);
   --shadow: 0 16px 40px rgba(20,25,40,.16); --shadow-s: 0 1px 3px rgba(20,25,40,.08);
@@ -94,7 +94,8 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0;
 #banner .msg, #boot-notice .msg { flex: 1; }
 /* boot notice: some parts could not be read (warn); the whole page could not (.boot-fatal, bad) */
 #boot-notice { background: color-mix(in srgb, var(--warn) 12%, var(--panel)); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
-.boot-fatal { margin: 48px auto; max-width: 560px; padding: 20px 24px; border-radius: var(--r-m); font-size: 14px;
+/* #view > : beats the #view > div rule above, which would undo the max-width and the centring */
+#view > .boot-fatal { margin: 48px auto; max-width: 560px; padding: 20px 24px; border-radius: var(--r-m); font-size: 14px;
   background: color-mix(in srgb, var(--bad) 12%, var(--panel)); border: 1px solid color-mix(in srgb, var(--bad) 35%, transparent); }
 .boot-fatal p { margin: 8px 0 16px; line-height: 1.6; }
 body.boot-failed .nav { opacity: .45; pointer-events: none; }

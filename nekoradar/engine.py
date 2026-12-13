@@ -296,7 +296,7 @@ class App:
             return set()
         except SteamError as e:
             report.errors["steam"] = str(e)
-            self.store.log_event("error", "claim", f"自動領取：{e}")
+            self.store.log_event("error", "claim", f"自動領取：{e}", tag="failed")
             return set()
         got, failed = [], []
         for d in todo:
@@ -509,7 +509,7 @@ class App:
             except Exception as e:  # never let Steam stop the notifications
                 log.exception("auto claim")
                 why = report.fail("steam", e)
-                self.store.log_event("error", "claim", f"自動領取：{why}", _detail(e))
+                self.store.log_event("error", "claim", f"自動領取：{why}", _detail(e), tag="failed")
         claimed: set[str] = set()
         cache = {d.key: self.values(d) for d in fresh}
         for rule in self.config.rules:

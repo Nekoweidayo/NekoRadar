@@ -300,7 +300,12 @@ class Api:
 
     @safe
     def steam_logout(self) -> bool:
-        self._c.steam().logout()
+        steam = self._c.steam()
+        st = steam.status()
+        steam.logout()
+        if st.get("logged_in"):
+            name = st.get("account_name") or ""
+            self._c.store.log_event("info", "steam", f"已登出 Steam{f'：{name}' if name else ''}")
         return True
 
     @safe

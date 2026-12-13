@@ -28,6 +28,8 @@ HOME_OFFER = "903fd2fa644c463e859c99f5955fbb7d"
 STORE_PAGE = "https://store.epicgames.com/zh-Hant/p/skull-and-bones--deluxe-edition"
 TITLE = "Skull and Bones Deluxe Edition"
 SECRET = "EPIC_SSO_TOKEN_SHOULD_NEVER_LEAK"
+NOTE = "epic-checkout-diagnostic.txt"
+SAVED = "data\\epic-checkout-diagnostic.png／.txt"   # how the log names what was kept
 
 
 def feed():
@@ -135,34 +137,57 @@ class LookupTest(unittest.TestCase):
 
     def test_lookup_found(self):
         http = FakeHttp({CONTENT_URL: product()})
-        self.assertEqual(src.resolve_offer(http, "zh-Hant", "skull-and-bones", "deluxe-edition"), (REAL_NS, REAL_OFFER))
+        self.assertEqual(src.resolve_offer(http, "zh-Hant", "skull-and-bones", "deluxe-edition"),
+                         (src.FOUND, (REAL_NS, REAL_OFFER)))
         self.assertEqual(http.gets, [(CONTENT_URL + "zh-Hant/content/products/skull-and-bones", None)])
 
     def test_lookup_404_tries_english_then_gives_up(self):
         http = FakeHttp({CONTENT_URL: not_found()})
         with self.assertLogs("nekoradar.source.epic", logging.WARNING):
-            self.assertIsNone(src.resolve_offer(http, "zh-Hant", "skull-and-bones", "deluxe-edition"))
+            self.assertEqual(src.resolve_offer(http, "zh-Hant", "skull-and-bones", "deluxe-edition"), (src.ABSENT, None))
         self.assertEqual([u for u, _ in http.gets], [CONTENT_URL + "zh-Hant/content/products/skull-and-bones",
                                                      CONTENT_URL + "en-US/content/products/skull-and-bones"])
 
     def test_lookup_404_in_one_language_only(self):
         http = FakeHttp({CONTENT_URL + "zh-Hant/": not_found(), CONTENT_URL + "en-US/": product()})
-        self.assertEqual(src.resolve_offer(http, "zh-Hant", "skull-and-bones", "deluxe-edition"), (REAL_NS, REAL_OFFER))
+        self.assertEqual(src.resolve_offer(http, "zh-Hant", "skull-and-bones", "deluxe-edition"),
+                         (src.FOUND, (REAL_NS, REAL_OFFER)))
 
-    def test_lookup_wrong_shape_or_network_trouble(self):
-        for answer in ({"error": True, "message": "Page was not found"}, [], {"pages": []},
-                       HttpError("https://store-content.ak.epicgames.com/x", 503, "busy"),
+    def test_an_answer_without_the_offer_is_absent(self):
+        no_sale = product()
+        [page] = [x for x in no_sale["pages"] if x["_slug"] == "deluxe-edition"]
+        page["offer"]["hasOffer"] = False
+        gone = product()
+        gone["pages"] = [x for x in gone["pages"] if x["_slug"] != "deluxe-edition"]
+        for answer in (no_sale, gone, {"error": True, "message": "Page was not found"}, [], {"pages": []}):
+            http = FakeHttp({CONTENT_URL: answer})
+            with self.assertLogs("nekoradar.source.epic", logging.WARNING):
+                self.assertEqual(src.resolve_offer(http, "zh-Hant", "skull-and-bones", "deluxe-edition"),
+                                 (src.ABSENT, None), answer)
+            self.assertEqual(len(http.gets), 1)   # only "no such page" is worth asking in English
+
+    def test_no_answer_this_time_is_unknown_not_absent(self):
+        for answer in (HttpError("https://store-content.ak.epicgames.com/x", 503, "busy"),
+                       HttpError("https://store-content.ak.epicgames.com/x", 403, "Forbidden"),
                        HttpError("https://store-content.ak.epicgames.com/x", None, "timed out", kind="timeout"),
+                       HttpError("https://store-content.ak.epicgames.com/x", None, "refused", kind="connect"),
                        ValueError("not json")):
             http = FakeHttp({CONTENT_URL: answer})
             with self.assertLogs("nekoradar.source.epic", logging.WARNING):
-                self.assertIsNone(src.resolve_offer(http, "zh-Hant", "skull-and-bones", "deluxe-edition"), answer)
-            self.assertEqual(len(http.gets), 1)   # only "no such page" is worth asking in English
+                self.assertEqual(src.resolve_offer(http, "zh-Hant", "skull-and-bones", "deluxe-edition"),
+                                 (src.UNKNOWN, None), answer)
+            self.assertEqual(len(http.gets), 1)
+
+    def test_404_then_trouble_in_english_is_unknown(self):
+        http = FakeHttp({CONTENT_URL + "zh-Hant/": not_found(),
+                         CONTENT_URL + "en-US/": HttpError("https://store-content.ak.epicgames.com/x", 502, "bad")})
+        with self.assertLogs("nekoradar.source.epic", logging.WARNING):
+            self.assertEqual(src.resolve_offer(http, "zh-Hant", "skull-and-bones", "deluxe-edition"), (src.UNKNOWN, None))
 
     def test_lookup_never_asks_for_something_that_is_not_a_slug(self):
         http = FakeHttp({})
         for bad in ("", "../x", "a/b", "a?b"):
-            self.assertIsNone(src.resolve_offer(http, "zh-Hant", bad, ""))
+            self.assertEqual(src.resolve_offer(http, "zh-Hant", bad, ""), (src.ABSENT, None))
         self.assertEqual(http.gets, [])
 
     def test_the_locale_cannot_change_the_address(self):
@@ -174,6 +199,7 @@ class LookupTest(unittest.TestCase):
         http = FakeHttp({FEED_URL: feed(), CONTENT_URL: content})
         store = Store(":memory:")
         self.addCleanup(store.close)
+        self.store = store
         return src.EpicPromotions("epic", {}, Context(http, store, {})), http
 
     def test_fetch_puts_the_real_offer_in_extra(self):
@@ -181,10 +207,29 @@ class LookupTest(unittest.TestCase):
         [d] = [d for d in source.fetch() if d.title == TITLE]
         self.assertEqual((d.extra["epic_namespace"], d.extra["epic_offer_id"]), (REAL_NS, REAL_OFFER))
         self.assertTrue(d.extra["epic_resolved"] and d.extra["epic_placeholder"])
+        self.assertEqual(d.extra["epic_lookup"], src.FOUND)
         self.assertTrue(epic_claim.claimable(d))
         self.assertEqual(epic_claim.checkout_url(d), f"https://store.epicgames.com/purchase?offers=1-{REAL_NS}-{REAL_OFFER}")
         # one lookup: the unrevealed, upcoming mystery game has no page to ask about
         self.assertEqual(len([u for u, _ in http.gets if u.startswith(CONTENT_URL)]), 1)
+
+    def test_fetch_does_not_look_up_a_revealed_giveaway_that_has_not_started(self):
+        data = feed()
+        [soon] = [e for e in data["data"]["Catalog"]["searchStore"]["elements"] if e["title"] != TITLE]
+        self.assertTrue(soon["promotions"]["upcomingPromotionalOffers"] and not soon["promotions"]["promotionalOffers"])
+        soon["title"], soon["productSlug"] = "Next Game Gold Edition", "next-game--gold-edition"   # revealed early
+        http = FakeHttp({FEED_URL: data, CONTENT_URL: product()})
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        deals = src.EpicPromotions("epic", {}, Context(http, store, {})).fetch()
+        [d] = [d for d in deals if d.title == "Next Game Gold Edition"]
+        self.assertTrue(d.upcoming and d.extra["epic_placeholder"] and not d.extra["mystery"])
+        self.assertEqual((d.extra["epic_product"], d.extra["epic_page"]), ("next-game", "gold-edition"))
+        asked = [u for u, _ in http.gets if u.startswith(CONTENT_URL)]
+        self.assertEqual(asked, [CONTENT_URL + "zh-Hant/content/products/skull-and-bones"])   # the live one only
+        self.assertNotIn("epic_lookup", d.extra)
+        self.assertIsNone(d.extra["epic_namespace"])
+        self.assertFalse(epic_claim.claimable(d) or epic_claim.unresolved(d))
 
     def test_fetch_without_an_answer_leaves_no_offer(self):
         source, _ = self.source(not_found())
@@ -192,9 +237,72 @@ class LookupTest(unittest.TestCase):
             deals = source.fetch()
         [d] = [d for d in deals if d.title == TITLE]
         self.assertTrue(epic_claim.unresolved(d))
+        self.assertEqual(d.extra["epic_lookup"], src.ABSENT)
         self.assertNotIn("epic_resolved", d.extra)
         self.assertEqual(d.url, STORE_PAGE)
         self.assertEqual(len(deals), 2)   # the feed itself is still shown
+
+    def test_an_error_inside_the_lookup_does_not_take_the_feed_down(self):
+        import http.client
+        for error in (http.client.IncompleteRead(b"half"), OSError(f"reset {SECRET}"), RuntimeError("anything")):
+            source, _ = self.source(error)
+            with self.assertLogs("nekoradar.source.epic", logging.WARNING) as logs:
+                deals = source.fetch()
+            self.assertEqual(len(deals), 2, error)
+            [d] = [d for d in deals if d.title == TITLE]
+            self.assertEqual(d.extra["epic_lookup"], src.UNKNOWN)
+            self.assertFalse(epic_claim.claimable(d) or epic_claim.unresolved(d))   # undecided: nothing is done or said
+            text = "\n".join(logs.output)
+            self.assertIn(type(error).__name__, text)
+            self.assertNotIn(SECRET, text)     # the kind of error only
+
+    def test_no_answer_uses_the_offer_found_last_time(self):
+        source, http = self.source(product())
+        source.fetch()
+        http.routes[CONTENT_URL] = HttpError("https://store-content.ak.epicgames.com/x", None, "timed out", kind="timeout")
+        with self.assertLogs("nekoradar.source.epic", logging.WARNING):
+            [d] = [d for d in source.fetch() if d.title == TITLE]
+        self.assertEqual((d.extra["epic_lookup"], epic_claim.offer_key(d)), (src.FOUND, f"{REAL_NS}-{REAL_OFFER}"))
+        self.assertTrue(epic_claim.claimable(d))
+        [key] = self.store.keys_like(src.OFFER_KEY + "%")
+        self.assertEqual(key, f"{src.OFFER_KEY}skull-and-bones:deluxe-edition:{d.ends_at}")   # this giveaway's only
+
+    def test_no_answer_and_nothing_remembered_stays_undecided(self):
+        source, _ = self.source(HttpError("https://store-content.ak.epicgames.com/x", 503, "busy"))
+        with self.assertLogs("nekoradar.source.epic", logging.WARNING):
+            [d] = [d for d in source.fetch() if d.title == TITLE]
+        self.assertEqual(d.extra["epic_lookup"], src.UNKNOWN)
+        self.assertIsNone(d.extra["epic_namespace"])
+
+    def test_absent_forgets_what_was_found_before(self):
+        source, http = self.source(product())
+        source.fetch()
+        http.routes[CONTENT_URL] = not_found()
+        with self.assertLogs("nekoradar.source.epic", logging.WARNING):
+            source.fetch()
+        http.routes[CONTENT_URL] = ValueError("not json")
+        with self.assertLogs("nekoradar.source.epic", logging.WARNING):
+            [d] = [d for d in source.fetch() if d.title == TITLE]
+        self.assertEqual(d.extra["epic_lookup"], src.UNKNOWN)
+
+    def test_a_remembered_offer_that_is_not_two_ids_is_not_used(self):
+        source, _ = self.source(ValueError("not json"))
+        d0 = skull()
+        for bad in (["x/../y", REAL_OFFER], [REAL_NS], "text", {"ns": REAL_NS}, [REAL_NS, 5]):
+            self.store.put(f"{src.OFFER_KEY}skull-and-bones:deluxe-edition:{d0.ends_at}", bad)
+            with self.assertLogs("nekoradar.source.epic", logging.WARNING):
+                [d] = [d for d in source.fetch() if d.title == TITLE]
+            self.assertEqual(d.extra["epic_lookup"], src.UNKNOWN, bad)
+
+    def test_the_lookup_has_its_own_short_client(self):
+        from nekoradar.net import Http
+        shared = Http()
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        own = src.EpicPromotions("epic", {}, Context(shared, store, {}))._lookup_http()
+        self.assertIsNot(own, shared)
+        self.assertEqual((own.timeout, own.retries), (8, 1))
+        self.assertLess(own.timeout * (own.retries + 1), shared.timeout)
 
 
 class NoOfferTest(unittest.TestCase):
@@ -204,7 +312,11 @@ class NoOfferTest(unittest.TestCase):
         h = Harness(self)
         d = skull()
         [r] = h.claimer.run([d], now_for(d))
-        self.assertEqual((r.outcome, r.reason), (epic_claim.MANUAL, "找不到可以直接結帳的商品，請到商店頁手動領取"))
+        self.assertEqual((r.outcome, r.reason),
+                         (epic_claim.MANUAL, "Epic 這次的限免資料只是佔位項目，查不到真正能結帳的商品，請到商店頁手動領取"))
+        [line] = [e["message"] for e in h.store.events() if e["kind"] == "claim"]
+        self.assertEqual(line, f"自動領取《{TITLE}》（Epic）：{r.reason}")
+        self.assertEqual(line.count("手動領取"), 1)   # not "改成手動領取。…請到商店頁手動領取"
         self.assertTrue(r.tell and r.store_page)
         self.assertEqual(r.url, STORE_PAGE)
         self.assertEqual(h.opened_urls, [STORE_PAGE])
@@ -259,6 +371,61 @@ class NoOfferTest(unittest.TestCase):
                                        1_800_000_000), [])
 
 
+class UndecidedTest(unittest.TestCase):
+    """The lookup got no answer and nothing was remembered: not claimed, not told, nothing recorded."""
+
+    def undecided(self):
+        d = skull()
+        d.extra["epic_lookup"] = src.UNKNOWN
+        return d
+
+    def test_nothing_is_done_or_recorded(self):
+        d = self.undecided()
+        self.assertFalse(epic_claim.claimable(d) or epic_claim.unresolved(d))
+        for interactive in (True, False):
+            h = Harness(self)
+            self.assertEqual(h.claimer.pending([d], now_for(d), interactive), [])
+            self.assertEqual(h.claimer.run([d], now_for(d), interactive=interactive), [])
+            self.assertEqual((h.made, h.opened_urls, h.store.events()), (0, [], []))
+            self.assertEqual(h.store.keys_like(epic_claim.MARK + "%"), [])
+
+    def scan_app(self, content):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        app = make_app(self, tmp.name)
+        app.http.routes = {FEED_URL: feed(), CONTENT_URL: content}
+        return app
+
+    def test_a_scan_says_nothing_and_the_next_one_claims(self):
+        driver = Matching()
+        app = self.scan_app(HttpError("https://store-content.ak.epicgames.com/x", None, "timed out", kind="timeout"))
+        app.epic.driver_factory = lambda: driver
+        now = now_for(skull())
+        with self.assertLogs("nekoradar.source.epic", logging.WARNING):
+            report = app.scan(now=now)
+        self.assertEqual([s for s in app.notifiers["out"].sent if s[0].startswith("Epic") or s[0] == "自動領取"], [])
+        self.assertEqual((app.opened, driver.opened, report.claimed), ([], [], []))
+        self.assertEqual(app.store.keys_like(epic_claim.MARK + "%"), [])
+        self.assertFalse([k for k in report.errors if k.startswith("claim:")])
+        app.http.routes[CONTENT_URL] = product()
+        report = app.scan(now=now + 600)             # the same day
+        self.assertEqual(report.claimed, [TITLE])
+        self.assertEqual(driver.opened, [(REAL_NS, REAL_OFFER)])
+
+    def test_a_scan_that_gets_no_answer_after_a_good_one_still_claims(self):
+        driver = Matching(after=drv.CAPTCHA)
+        app = self.scan_app(product())
+        app.epic.driver_factory = lambda: driver
+        now = now_for(skull())
+        app.scan(now=now)                             # found; the try needs the user
+        app.http.routes[CONTENT_URL] = HttpError("https://store-content.ak.epicgames.com/x", 503, "busy")
+        with self.assertLogs("nekoradar.source.epic", logging.WARNING):
+            app.scan(now=now + 86400)                 # no answer: the remembered offer is tried
+        self.assertEqual(driver.opened, [(REAL_NS, REAL_OFFER)] * 2)
+        manual = [s for s in app.notifiers["out"].sent if s[0] == "Epic 需要手動領取"]
+        self.assertEqual(len(manual), 1)              # no "go to the store page" notice in between
+
+
 class ResolvedTest(unittest.TestCase):
     def test_claims_the_real_offer(self):
         h = Harness(self, driver=Matching())
@@ -269,7 +436,7 @@ class ResolvedTest(unittest.TestCase):
         self.assertEqual(h.store.get(epic_claim.MARK + d.key)["offer"], f"{REAL_NS}-{REAL_OFFER}")
 
     def test_no_button_on_a_looked_up_offer_is_not_called_a_redesign(self):
-        page = drv.PageState(drv.UNKNOWN, missing=drv.MISSING_BUTTON, diagnostic="epic-checkout-diagnostic.txt")
+        page = drv.PageState(drv.UNKNOWN, missing=drv.MISSING_BUTTON, diagnostic=SAVED)
         h = Harness(self, driver=FakeDriver(page=page))
         d = skull(resolved=True)
         with self.assertLogs("nekoradar.epic", logging.WARNING):
@@ -280,7 +447,8 @@ class ResolvedTest(unittest.TestCase):
         self.assertEqual(h.opened_urls, [STORE_PAGE])
         events = repr(h.store.events())
         self.assertNotIn("改版", r.reason + events)
-        self.assertIn("epic-checkout-diagnostic.txt", events)
+        [e] = [e["message"] for e in h.store.events() if e["kind"] == "epic"]
+        self.assertTrue(e.endswith("。畫面截圖和摘要存在資料夾的 data\\epic-checkout-diagnostic.png／.txt（只在這台電腦）"), e)
 
     def test_no_total_on_a_looked_up_offer_is_still_a_redesign(self):
         h = Harness(self, driver=FakeDriver(page=drv.PageState(drv.UNKNOWN, missing=drv.MISSING_TOTAL)))
@@ -288,16 +456,21 @@ class ResolvedTest(unittest.TestCase):
         with self.assertLogs("nekoradar.epic", logging.WARNING):
             [r] = h.claimer.run([d], now_for(d))
         self.assertIn("改版", r.reason)
-        self.assertFalse(r.store_page)
+        self.assertFalse(r.store_page)   # the button is there: the checkout page is still the place
+        self.assertEqual(r.url, f"https://store.epicgames.com/purchase?offers=1-{REAL_NS}-{REAL_OFFER}")
 
     def test_redesign_event_names_the_diagnostic(self):
         from test_epic_claim import giveaway
-        page = drv.PageState(drv.UNKNOWN, missing=drv.MISSING_BUTTON, diagnostic="epic-checkout-diagnostic.txt")
-        h = Harness(self, driver=FakeDriver(page=page))
-        with self.assertLogs("nekoradar.epic", logging.WARNING):
-            h.claimer.run([giveaway()], 1_800_000_000)
-        [e] = [e for e in h.store.events() if e["kind"] == "epic" and "改版" in e["message"]]
-        self.assertIn("epic-checkout-diagnostic.txt（只在這台電腦）", e["message"])
+        for kept, words in ((SAVED, "畫面截圖和摘要存在資料夾的 data\\epic-checkout-diagnostic.png／.txt（只在這台電腦）"),
+                            ("data\\epic-checkout-diagnostic.txt", "畫面摘要存在資料夾的 data\\epic-checkout-diagnostic.txt（只在這台電腦）")):
+            page = drv.PageState(drv.UNKNOWN, missing=drv.MISSING_BUTTON, diagnostic=kept)
+            h = Harness(self, driver=FakeDriver(page=page))
+            with self.assertLogs("nekoradar.epic", logging.WARNING):
+                [r] = h.claimer.run([giveaway()], 1_800_000_000)
+            [e] = [e for e in h.store.events() if e["kind"] == "epic" and "改版" in e["message"]]
+            self.assertTrue(e["message"].endswith(words), e["message"])
+            # an ordinary offer too: without the button, the link is the store page
+            self.assertEqual((r.url, r.store_page, h.opened_urls), (giveaway().url, True, [giveaway().url]))
 
 
 class AbortedRetryTest(unittest.TestCase):
@@ -345,6 +518,53 @@ class AbortedRetryTest(unittest.TestCase):
             [r] = h.claimer.run([d], now)
             self.assertEqual(r.outcome, epic_claim.CLAIMED, old)
 
+    def test_a_retry_after_the_offer_was_corrected_is_told_again(self):
+        # 12/13: the version that tried the placeholder told "手動" and opened the dead checkout page.
+        d = skull(resolved=True)
+        now = now_for(d)
+        old = {"ends_at": d.ends_at, "day": epic_claim._day(now), "outcome": epic_claim.MANUAL, "told": True}
+        no_button = FakeDriver(page=drv.PageState(drv.UNKNOWN, missing=drv.MISSING_BUTTON))
+        for driver, outcome, opened in ((self.paid(), epic_claim.ABORTED, []),      # aborted: told, no browser
+                                        (no_button, epic_claim.MANUAL, [STORE_PAGE])):
+            h = Harness(self, driver=driver)
+            h.store.put(epic_claim.MARK + d.key, dict(old))
+            with self.assertLogs("nekoradar.epic", logging.INFO):
+                [r] = h.claimer.run([d], now)
+            self.assertEqual((r.outcome, r.tell, r.url), (outcome, True, STORE_PAGE))
+            self.assertEqual(h.opened_urls, opened)
+            self.assertTrue(h.store.get(epic_claim.MARK + d.key)["told"])
+            self.assertEqual(h.claimer.run([d], now + 600), [])          # and once: not again today
+            [again] = h.claimer.run([d], now + 86400)
+            self.assertFalse(again.tell)                                 # nor tomorrow, the offer is the same
+
+    def test_told_again_when_a_recorded_offer_changes(self):
+        d = skull(resolved=True)
+        now = now_for(d)
+        h = Harness(self, driver=self.paid())
+        h.store.put(epic_claim.MARK + d.key, {"ends_at": d.ends_at, "day": epic_claim._day(now), "told": True,
+                                              "outcome": epic_claim.ABORTED, "offer": f"{REAL_NS}-{HOME_OFFER}"})
+        [r] = h.claimer.run([d], now)
+        self.assertEqual((r.outcome, r.tell), (epic_claim.ABORTED, True))
+
+    def test_the_store_page_notice_then_the_found_offer_is_told_again(self):
+        # told "go to the store page" while Epic had no offer; later it has one and the try needs the user
+        h = Harness(self, driver=FakeDriver(page=drv.PageState(drv.CAPTCHA)))
+        d = skull()
+        now = now_for(d)
+        h.claimer.run([d], now)
+        [r] = h.claimer.run([skull(resolved=True)], now + 600)
+        self.assertEqual((r.outcome, r.tell), (epic_claim.MANUAL, True))
+        self.assertEqual(r.url, f"https://store.epicgames.com/purchase?offers=1-{REAL_NS}-{REAL_OFFER}")
+
+    def test_an_ordinary_offer_is_not_told_twice(self):
+        from test_epic_claim import NOW, giveaway
+        h = Harness(self, driver=FakeDriver(page=drv.PageState(drv.CAPTCHA)))
+        g = giveaway()
+        h.store.put(epic_claim.MARK + g.key, {"ends_at": g.ends_at, "day": "2000-01-01", "told": True,
+                                              "outcome": epic_claim.MANUAL})     # an old record: no "offer"
+        [r] = h.claimer.run([g], NOW)
+        self.assertFalse(r.tell)
+
     def test_an_old_done_aborted_record_of_an_ordinary_offer_waits_for_tomorrow(self):
         from test_epic_claim import NOW, giveaway
         h = Harness(self, driver=Matching())
@@ -365,11 +585,43 @@ class AbortedRetryTest(unittest.TestCase):
             self.assertEqual(h.claimer.run([d], now), [], outcome)
             self.assertEqual(h.driver.ordered, 0)
 
-    def test_the_notice_no_longer_says_never(self):
-        tmpl = App.EPIC_NOTICES[epic_claim.ABORTED][1]
-        self.assertNotIn("不會再自動試", tmpl)
-        self.assertIn("明天會再自動試一次", tmpl)
-        self.assertIn("沒有下訂單", tmpl)
+    def test_retries_again_only_while_the_giveaway_outlasts_today(self):
+        import time
+        d = skull(resolved=True)
+        noon = time.mktime((2026, 12, 13, 12, 0, 0, 0, 0, -1))
+        midnight = time.mktime((2026, 12, 14, 0, 0, 0, 0, 0, -1))
+        for ends, want in ((midnight + 3600, True), (midnight + 1, True), (midnight, False),
+                           (noon + 3600, False), (None, True)):
+            d.ends_at = ends
+            self.assertIs(epic_claim.retries_again(d, noon), want, ends)
+
+    def notice(self, ends_in):
+        from nekoradar.notifiers import render
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        app = make_app(self, tmp.name)
+        data = feed()
+        now = now_for(skull())
+        [e] = [e for e in data["data"]["Catalog"]["searchStore"]["elements"] if e["title"] == TITLE]
+        import datetime
+        end = datetime.datetime.fromtimestamp(now + ends_in, datetime.timezone.utc)
+        e["promotions"]["promotionalOffers"][0]["promotionalOffers"][0]["endDate"] = end.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        app.http.routes = {FEED_URL: data, CONTENT_URL: product()}
+        app.epic.driver_factory = self.paid
+        app.scan(now=now)
+        [(label, [item], template)] = [s for s in app.notifiers["out"].sent if s[0] == "Epic 自動領取已中止"]
+        return render(template, item)
+
+    def test_the_notice_says_what_really_happens_next(self):
+        text = self.notice(86400 * 3)
+        self.assertEqual(text, f"{TITLE}：結帳頁的總價不是 0，沒有下訂單。限免結束前每天會再自動試一次"
+                               "（還是不符就一樣不下訂單），想領可以自己到 Epic 商店頁確認。")
+        self.assertNotIn("明天", text)
+
+    def test_the_notice_on_the_last_day_does_not_promise_another_try(self):
+        text = self.notice(60)   # over within the minute: before any tomorrow
+        self.assertEqual(text, f"{TITLE}：結帳頁的總價不是 0，沒有下訂單。這次限免今天結束，不會再自動試，"
+                               "想領請到商店頁手動領取。")
 
 
 class EngineTest(unittest.TestCase):
@@ -395,16 +647,17 @@ class EngineTest(unittest.TestCase):
         [(label, items, template)] = [s for s in app.notifiers["out"].sent if s[0].startswith("Epic")]
         self.assertEqual(label, "Epic 需要手動領取")
         [item] = items
-        self.assertEqual(render(template, item), f"{TITLE}：沒有自動領到，找不到可以直接結帳的商品，請到商店頁手動領取。"
-                                                 f"商店頁：{STORE_PAGE}")
+        self.assertEqual(render(template, item), f"{TITLE}：沒有自動領到，Epic 這次的限免資料只是佔位項目，"
+                                                 f"查不到真正能結帳的商品，請到商店頁手動領取。商店頁：{STORE_PAGE}")
         self.assertEqual(item["url"], STORE_PAGE)
         self.assertEqual((app.opened, made), ([STORE_PAGE], []))
         self.assertNotIn("正在自動領取 Epic 限免…", seen)
         self.assertEqual(report.errors[f"claim:{TITLE}"], epic_claim.NO_OFFER)
         everything = repr(app.notifiers["out"].sent) + repr(app.store.events()) + repr(report.errors)
-        for word in ("改版", "purchase?offers", "下訂單"):
+        for word in ("改版", "purchase?offers"):
             self.assertNotIn(word, everything)
         self.assertNotIn(FEED_ID, item["url"] + item["url_text"])
+        self.assertNotIn("下訂單", render(template, item) + item["url_hint"] + repr(app.store.events()))
         t = WindowsToast("w", {"type": "windows_toast"}, None, Path("."))
         [shown] = t.build(label, items, template)
         self.assertTrue(shown["body"].endswith("請到商店頁手動領取。點這則通知打開商店頁。"), shown["body"])
@@ -456,8 +709,8 @@ class FakeFrame:
         self.url = url
         self.buttons = list(buttons)
 
-    def get_by_role(self, role):
-        assert role == "button"
+    def locator(self, selector):
+        assert selector == pwd.DIAG_BUTTON
         return FakeLocator(self.buttons)
 
 
@@ -495,10 +748,10 @@ class DiagnosticTest(unittest.TestCase):
 
     def test_a_screenshot_and_a_summary_without_secrets(self):
         with self.assertLogs("nekoradar.epic", logging.WARNING) as logs:
-            name = pwd.save_diagnostic(FakePage(), self.folder, drv.MISSING_BUTTON)
-        self.assertEqual(name, "epic-checkout-diagnostic.txt")
+            kept = pwd.save_diagnostic(FakePage(), self.folder, drv.MISSING_BUTTON)
+        self.assertEqual(kept, SAVED)
         self.assertEqual(self.names(), ["epic-checkout-diagnostic.png", "epic-checkout-diagnostic.txt"])
-        text = (self.folder / name).read_text(encoding="utf-8")
+        text = (self.folder / NOTE).read_text(encoding="utf-8")
         for part in ("找不到：「下訂單」按鈕", "網址：https://store.epicgames.com/purchase\n",
                      f"結帳商品：{REAL_NS}-{REAL_OFFER}", "頁面標題：Epic Games Store",
                      "各 frame 的主機：store.epicgames.com、payment.example.com、（空白）",
@@ -509,6 +762,23 @@ class DiagnosticTest(unittest.TestCase):
         for secret in (SECRET, "token", "sid=", "cookie", "Cookie", "<html", "<button"):
             self.assertNotIn(secret, text + "\n".join(logs.output))
         self.assertEqual((self.folder / "epic-checkout-diagnostic.png").read_bytes(), b"\x89PNG fake")
+
+    def test_the_button_list_is_capped_over_all_frames_and_each_text_is_cut(self):
+        page = FakePage()
+        page.frames = [FakeFrame("https://store.epicgames.com/purchase", [(f"a{i} " + "y" * 200, True) for i in range(30)]),
+                       FakeFrame("https://payment.example.com/x", [(f"b{i}", True) for i in range(30)])]
+        with self.assertLogs("nekoradar.epic", logging.WARNING):
+            pwd.save_diagnostic(page, self.folder, drv.MISSING_BUTTON)
+        lines = (self.folder / NOTE).read_text(encoding="utf-8").splitlines()
+        buttons = [ln for ln in lines if ln.startswith("- ")]
+        self.assertEqual(len(buttons), 40)                                   # 30 + the first 10 of the next frame
+        self.assertEqual(lines[-40:], buttons)                               # and nothing after them
+        self.assertEqual(buttons[30], "- b0（payment.example.com）")
+        self.assertEqual(buttons[-1], "- b9（payment.example.com）")
+        for i, ln in enumerate(buttons[:30]):
+            text = ln[2:ln.index("（")]
+            self.assertEqual(len(text), 80, ln)                              # each text cut to 80 characters
+            self.assertTrue(text.startswith(f"a{i} yyy"))
 
     def test_only_the_latest_is_kept(self):
         pwd.save_diagnostic(FakePage(title="first", shot=b"one"), self.folder, drv.MISSING_BUTTON)
@@ -524,8 +794,8 @@ class DiagnosticTest(unittest.TestCase):
         pwd.save_diagnostic(FakePage(shot=b"old"), self.folder, drv.MISSING_BUTTON)
         failing = FakePage(title="second", shot_error=RuntimeError(f"Timeout {SECRET}"))
         with self.assertLogs("nekoradar.epic", logging.INFO) as logs:
-            name = pwd.save_diagnostic(failing, self.folder, drv.MISSING_BUTTON)
-        self.assertEqual(name, "epic-checkout-diagnostic.txt")
+            kept = pwd.save_diagnostic(failing, self.folder, drv.MISSING_BUTTON)
+        self.assertEqual(kept, "data\\epic-checkout-diagnostic.txt")   # says only what is really there
         self.assertEqual(self.names(), ["epic-checkout-diagnostic.txt"])
         self.assertNotIn(SECRET, "\n".join(logs.output))
 
@@ -545,8 +815,8 @@ class DiagnosticTest(unittest.TestCase):
             def screenshot(self, path, timeout=None):
                 raise RuntimeError("Target closed")
         with self.assertLogs("nekoradar.epic", logging.INFO):
-            name = pwd.save_diagnostic(Gone(), self.folder, drv.MISSING_BUTTON)
-        text = (self.folder / name).read_text(encoding="utf-8")
+            pwd.save_diagnostic(Gone(), self.folder, drv.MISSING_BUTTON)
+        text = (self.folder / NOTE).read_text(encoding="utf-8")
         self.assertIn("頁面標題：讀不到（RuntimeError）", text)
         self.assertIn("看得見的按鈕：沒有", text)
         self.assertNotIn(SECRET, text)
@@ -558,6 +828,7 @@ class DiagnosticTest(unittest.TestCase):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         [line] = [ln for ln in readme.splitlines() if "epic-checkout-diagnostic" in ln]
         self.assertIn("只存在這台電腦", line)
+        self.assertIn("截圖和摘要都可能有你的 Epic 帳號名稱", line)
         self.assertNotIn("上傳", line)
         source = (ROOT / "nekoradar" / "epic_claim" / "playwright_driver.py").read_text(encoding="utf-8")
         body = source[source.index("def describe_page"):source.index("def _plain")]

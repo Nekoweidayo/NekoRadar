@@ -12,12 +12,14 @@ Falls back to the user ("semi-automatic": notify, and open the checkout page in 
 default browser so they press the button themselves) on anything unexpected: no
 Playwright or Edge, not signed in, a two-step code, a captcha, a page that changed,
 any error inside the browser, or running out of time.
-Aborts (notify only, no browser) when one of the three checks disagrees; tried again the
-next day, or at once when the giveaway's offer changed (it had been matched to the wrong one).
+Aborts (notify only, no browser) when one of the three checks disagrees; tried again each
+day until the giveaway ends, or at once when the giveaway's offer changed (it had been matched
+to the wrong one, or to none): that try's outcome is then told again.
 When "Place order" was pressed but no confirmation appeared, says so ("unsure") and
 never presses again.
-A giveaway whose feed entry is only a placeholder and whose real offer couldn't be looked up
-(sources/epic.py) has no checkout page to open: the user is sent to its store page instead.
+A giveaway whose feed entry is only a placeholder and that Epic's product content has no
+offer for (sources/epic.py) has no checkout page to open: the user is sent to its store page
+instead. While the lookup merely got no answer, nothing is done or said: the next scan asks again.
 
 Each giveaway gets at most one automatic try per day, and each outcome is told once.
 Nothing this module logs or sends contains cookies, tokens or page content. When the checkout
@@ -69,7 +71,7 @@ CONSENT_TEXT = {
 BROKEN = "自動領取元件發生錯誤"
 UNKNOWN_HINT = "按「登入 Epic」打開視窗看看，已登入的話直接關掉就好"
 UNSURE_REASON = "已按下「下訂單」但沒看到完成畫面，請到 Epic 收藏庫確認"
-NO_OFFER = "找不到可以直接結帳的商品，請到商店頁手動領取"
+NO_OFFER = "Epic 這次的限免資料只是佔位項目，查不到真正能結帳的商品，請到商店頁手動領取"
 NO_BUTTON = "結帳頁沒有「下訂單」按鈕，這款可能不能直接結帳，請到商店頁手動領取"
 
 
@@ -99,9 +101,19 @@ def claimable(deal: Deal) -> bool:
 
 
 def unresolved(deal: Deal) -> bool:
-    """A live giveaway the feed lists only as a placeholder, whose real offer wasn't found:
-    there is no checkout page for it, the user claims it on the store page."""
-    return _giveaway(deal) and bool((deal.extra or {}).get("epic_placeholder")) and not offer_key(deal)
+    """A live giveaway the feed lists only as a placeholder, and Epic has no offer for it:
+    there is no checkout page, the user claims it on the store page. Not one whose lookup just
+    got no answer this time ("unknown"): that one is neither claimed nor told until a scan knows."""
+    ex = deal.extra or {}
+    return (_giveaway(deal) and bool(ex.get("epic_placeholder")) and not offer_key(deal)
+            and ex.get("epic_lookup") != "unknown")
+
+
+def retries_again(deal: Deal, now: float) -> bool:
+    """Whether an aborted try gets another: the giveaway is still on when the next day starts."""
+    t = time.localtime(now)
+    tomorrow = time.mktime((t.tm_year, t.tm_mon, t.tm_mday + 1, 0, 0, 0, 0, 0, -1))
+    return not deal.ends_at or deal.ends_at > tomorrow
 
 
 @dataclass
@@ -228,7 +240,8 @@ class EpicClaimer:
 
         An aborted try is not final: it had no order placed, so it is tried again the next day.
         A try made against another offer than the giveaway has now (the feed entry was matched
-        to the wrong offer, or to none, and that was corrected) doesn't count as today's try."""
+        to the wrong offer, or to none, and that was corrected) doesn't count as today's try,
+        and what was told about it is forgotten: this try's outcome is told anew."""
         today = _day(now)
         todo: list[tuple[Deal, dict[str, Any]]] = []
         seen: set[str] = set()
@@ -247,6 +260,8 @@ class EpicClaimer:
             tried = mark.get("offer", "" if (deal.extra or {}).get("epic_resolved") else current)
             if current and mark.get("day") == today and tried == current:  # one automatic try a day
                 continue
+            if current and tried != current and "told" in mark:
+                mark = {k: v for k, v in mark.items() if k != "told"}
             if not interactive and mark.get("told"):
                 continue
             todo.append((deal, mark))
@@ -343,12 +358,18 @@ class EpicClaimer:
         if page.kind == drv.OWNED:
             return ClaimResult(deal, OWNED, "已經擁有，不用領取")
         if page.kind != drv.READY:
+            # No "Place order" button: the checkout page is no place to send the user either,
+            # whatever the reason, so the manual link is the store page.
             if page.missing == drv.MISSING_BUTTON and deal.extra.get("epic_resolved"):
                 # The offer was looked up from the store page, not given by the feed: a checkout
                 # page with no order summary more likely means it can't be bought this way.
                 log.warning("Epic：%s 的結帳頁沒有%s", deal.key, page.missing)
                 self.store.log_event("warn", "epic", f"《{deal.title}》{NO_BUTTON}{self._saved(page)}")
                 return ClaimResult(deal, MANUAL, NO_BUTTON, url=deal.url, store_page=True)
+            if page.missing == drv.MISSING_BUTTON:
+                r = self._redesign(deal, f"找不到{page.missing}", page)
+                r.url, r.store_page = deal.url, True
+                return r
             if page.missing:
                 return self._redesign(deal, f"找不到{page.missing}", page)
             return ClaimResult(deal, MANUAL, "Epic 結帳頁出現預期外的畫面")
@@ -385,7 +406,10 @@ class EpicClaimer:
 
     @staticmethod
     def _saved(page: drv.PageState | None) -> str:
-        return f"。畫面摘要存在資料夾的 {page.diagnostic}（只在這台電腦）" if page is not None and page.diagnostic else ""
+        if page is None or not page.diagnostic:
+            return ""
+        what = "畫面截圖和摘要" if ".png" in page.diagnostic else "畫面摘要"
+        return f"。{what}存在資料夾的 {page.diagnostic}（只在這台電腦）"
 
     def _redesign(self, deal: Deal, what: str, page: drv.PageState | None = None) -> ClaimResult:
         log.warning("Epic 結帳頁可能改版：%s（%s）", what, deal.key)
@@ -419,7 +443,9 @@ class EpicClaimer:
                     log.warning("Epic：無法用預設瀏覽器打開%s", "商店頁" if r.store_page else "結帳頁")
         self.store.put(MARK + deal.key, mark)
         level = {CLAIMED: "info", OWNED: "info", MANUAL: "warn", ABORTED: "error", UNSURE: "warn"}[r.outcome]
-        what = {CLAIMED: r.reason, OWNED: r.reason, MANUAL: f"改成手動領取。{r.reason}",
+        # a reason that already says to claim it by hand isn't introduced by the same words
+        what = {CLAIMED: r.reason, OWNED: r.reason,
+                MANUAL: r.reason if "手動領取" in r.reason else f"改成手動領取。{r.reason}",
                 ABORTED: f"已中止。{r.reason}", UNSURE: f"結果不確定。{r.reason}"}[r.outcome]
         if r.tell or r.outcome == OWNED:
             self.store.log_event(level, "claim", f"自動領取《{deal.title}》（Epic）：{what}",

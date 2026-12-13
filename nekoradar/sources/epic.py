@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import Any
 
 from ..models import Deal
-from ..net import HttpError
+from ..net import Http, HttpError
 from ..registry import source
 from . import Source
 
@@ -23,6 +23,9 @@ FREE_PAGE = "https://store.epicgames.com/{locale}/free-games"
 CONTENT = "https://store-content.ak.epicgames.com/api/{locale}/content/products/{product}"
 CONTENT_FALLBACK_LOCALE = "en-US"
 TEST_SELLER = "Epic Dev Test Account"
+# What a lookup of a placeholder's real offer came to (extra["epic_lookup"]).
+FOUND, ABSENT, UNKNOWN = "found", "absent", "unknown"
+OFFER_KEY = "epic:offer:"   # + product:page:ends_at -> the offer last found, for when a lookup gets no answer
 VAULTED = "freegames/vaulted"
 OFFER_KINDS = {"BASE_GAME": "game", "EDITION": "game", "DLC": "dlc", "ADD_ON": "dlc",
                "BUNDLE": "bundle", "OTHERS": "other", None: "game"}
@@ -67,13 +70,45 @@ class EpicPromotions(Source):
                                              "allowCountries": c["country"]})
         deals = parse_feed(data, self.name, c["locale"], bool(c["include_upcoming"]))
         for deal in deals:
-            ex = deal.extra
-            if ex.get("epic_placeholder") and ex.get("epic_product") and deal.free_to_keep and not deal.upcoming:
-                found = resolve_offer(self.ctx.http, c["locale"], ex["epic_product"], ex.get("epic_page") or "")
-                if found:
-                    ex["epic_namespace"], ex["epic_offer_id"] = found
-                    ex["epic_resolved"] = True
+            if deal.extra.get("epic_placeholder") and deal.free_to_keep and not deal.upcoming and not deal.extra.get("mystery"):
+                self.look_up(deal)
         return deals
+
+    def _lookup_http(self):
+        """The product content is an extra: one short try and one retry of its own, so a slow
+        answer doesn't hold the scan the way the shared client's patience would."""
+        http = self.ctx.http
+        return Http(min_interval=0.5, timeout=8, retries=1) if isinstance(http, Http) else http
+
+    def look_up(self, deal: Deal) -> None:
+        """Find a live placeholder's real offer and put it in extra, with how the lookup went
+        (extra["epic_lookup"]). No answer this time: the offer found last time is used; without
+        one the giveaway is left undecided, for the next scan. Never fails the feed."""
+        ex = deal.extra
+        product, page = ex.get("epic_product") or "", ex.get("epic_page") or ""
+        try:
+            state, offer = resolve_offer(self._lookup_http(), self.cfg["locale"], product, page)
+        except Exception as e:   # e.g. a connection cut mid-answer: nothing learned this time
+            self.log.warning("Epic：查 %s 的商品內容時出錯（%s）", product, type(e).__name__)
+            state, offer = UNKNOWN, None
+        store = self.ctx.store
+        key = f"{OFFER_KEY}{product}:{page}:{deal.ends_at}"
+        try:
+            if state == FOUND:
+                store.put(key, list(offer))
+            elif state == ABSENT:
+                store.put(key, None)
+            else:
+                last = store.get(key)
+                if (isinstance(last, list) and len(last) == 2
+                        and all(isinstance(x, str) and _ID.fullmatch(x) for x in last)):
+                    state, offer = FOUND, (last[0], last[1])
+        except Exception as e:   # no store, or it failed: only the fallback is lost
+            self.log.debug("Epic：商品查詢的備援紀錄用不了（%s）", type(e).__name__)
+        ex["epic_lookup"] = state
+        if state == FOUND:
+            ex["epic_namespace"], ex["epic_offer_id"] = offer
+            ex["epic_resolved"] = True
 
 
 def _slug(e: dict[str, Any]) -> str:
@@ -163,11 +198,13 @@ def find_offer(content, page: str) -> tuple[str, str] | None:
     return None
 
 
-def resolve_offer(http, locale: str, product: str, page: str) -> tuple[str, str] | None:
-    """Ask Epic's public product content which offer a store page sells. None when it can't be
-    told (not found, another shape, the network): the giveaway then goes to the user by hand."""
+def resolve_offer(http, locale: str, product: str, page: str) -> tuple[str, tuple[str, str] | None]:
+    """Ask Epic's public product content which offer a store page sells: (FOUND, (namespace,
+    offer id)), (ABSENT, None) when Epic answered and there is none (no such product in either
+    language, no such page, a page that sells nothing), or (UNKNOWN, None) when no usable answer
+    came this time (the network, a busy or refusing server, something that isn't JSON)."""
     if not _SLUG.fullmatch(product or ""):
-        return None
+        return ABSENT, None
     for loc in dict.fromkeys((locale, CONTENT_FALLBACK_LOCALE)):
         url = CONTENT.format(locale=urllib.parse.quote(str(loc), safe=""), product=product)
         try:
@@ -175,17 +212,18 @@ def resolve_offer(http, locale: str, product: str, page: str) -> tuple[str, str]
         except HttpError as e:
             if e.status == 404:   # no such product in this language: try the other one
                 continue
-            log.warning("Epic：查不到 %s 的商品內容（%s）", product, e.status or e.kind)
-            return None
-        except ValueError:        # not JSON
-            log.warning("Epic：%s 的商品內容格式不對", product)
-            return None
+            log.warning("Epic：這次查不到 %s 的商品內容（%s）", product, e.status or e.kind)
+            return UNKNOWN, None
+        except ValueError:        # not JSON (an error page in between?)
+            log.warning("Epic：%s 的商品內容不是預期的格式，這次當成查不到", product)
+            return UNKNOWN, None
         found = find_offer(content, page)
         if found is None:
-            log.warning("Epic：%s 的商品內容裡找不到可結帳的商品（頁面 %s）", product, page or "home")
-        return found
+            log.warning("Epic：%s 的商品內容裡沒有可結帳的商品（頁面 %s）", product, page or "home")
+            return ABSENT, None
+        return FOUND, found
     log.warning("Epic：沒有 %s 這個商品的內容頁", product)
-    return None
+    return ABSENT, None
 
 
 def parse_feed(data: dict[str, Any], source_name: str, locale: str, include_upcoming: bool) -> list[Deal]:

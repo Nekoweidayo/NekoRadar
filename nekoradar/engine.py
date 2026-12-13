@@ -379,8 +379,7 @@ class App:
     EPIC_NOTICES = {
         epic_claim.CLAIMED: ("自動領取", "已加入你的 Epic 收藏庫"),
         epic_claim.MANUAL: ("Epic 需要手動領取", "{title}：沒有自動領到，{claim_error}。{url_text}"),
-        epic_claim.ABORTED: ("Epic 自動領取已中止", "{title}：{claim_error}，沒有下訂單。"
-                             "明天會再自動試一次（還是不符就一樣不下訂單），想領可以自己到 Epic 商店頁確認。"),
+        epic_claim.ABORTED: ("Epic 自動領取已中止", "{title}：{claim_error}，沒有下訂單。{retry_text}"),
         epic_claim.UNSURE: ("Epic 領取結果不確定", "{title}：已按下「下訂單」但沒看到完成畫面，請到 Epic 收藏庫確認。"),
     }
     EPIC_URL_TEXT = "請在結帳頁自己按「下訂單」：{url}"
@@ -388,6 +387,9 @@ class App:
     # ...and when there is no checkout page to give (the reason already says to go to the store page)
     EPIC_STORE_TEXT = "商店頁：{url}"
     EPIC_STORE_HINT = "點這則通知打開商店頁。"
+    # {retry_text}, after an aborted try: what happens next
+    EPIC_RETRY = "限免結束前每天會再自動試一次（還是不符就一樣不下訂單），想領可以自己到 Epic 商店頁確認。"
+    EPIC_NO_RETRY = "這次限免今天結束，不會再自動試，想領請到商店頁手動領取。"
     EPIC_PAUSED = "Epic 登入視窗還開著，這次先不自動領取"
     EPIC_RECONSENT = "Epic 自動領取停了：已換成可以全自動領取的版本，要到「設定」重新同意一次才會繼續"
     EPIC_RECONSENT_KEY = "epic:reconsent_told"   # the consent (its ts) this was said for
@@ -434,7 +436,8 @@ class App:
                 groups.setdefault(r.outcome, []).append(
                     {**self.values(r.deal), "url": r.url, "rule": label, "claim_error": r.reason,
                      "url_text": (self.EPIC_STORE_TEXT if r.store_page else self.EPIC_URL_TEXT).format(url=r.url),
-                     "url_hint": self.EPIC_STORE_HINT if r.store_page else self.EPIC_URL_HINT})
+                     "url_hint": self.EPIC_STORE_HINT if r.store_page else self.EPIC_URL_HINT,
+                     "retry_text": self.EPIC_RETRY if epic_claim.retries_again(r.deal, when) else self.EPIC_NO_RETRY})
         for outcome, items in groups.items():
             label, template = self.EPIC_NOTICES[outcome]
             self._announce(label, items, template, held)

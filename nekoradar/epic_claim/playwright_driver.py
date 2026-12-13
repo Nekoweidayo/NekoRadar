@@ -90,6 +90,8 @@ DIAGNOSTIC = "epic-checkout-diagnostic"   # .png and .txt in the data folder
 DIAG_BUTTONS = 40      # at most this many button texts,
 DIAG_TEXT = 80         # each cut to this many characters
 SHOT_TIMEOUT = 10_000  # ms
+DIAG_BUTTON = ":is(button, [role='button'], input[type='submit'])" + "".join(
+    f":not({outside} *)" for outside in ("header", "nav", "[role='banner']", "[role='navigation']"))
 
 
 def _host(url: str) -> str:
@@ -102,7 +104,8 @@ def _host(url: str) -> str:
 def describe_page(page, missing: str) -> list[str]:
     """What a person needs to see why the checkout page wasn't recognized, and nothing more:
     the address without its query string, the offer in it, the title, the texts of the buttons
-    on show and the host of each frame. No cookies, no storage, no page HTML."""
+    on show and the host of each frame. No cookies, no storage, no page HTML. Buttons in the
+    page's header and navigation are left out: that is where the account's name is shown."""
     lines = [f"時間：{time.strftime('%Y-%m-%d %H:%M:%S')}", f"找不到：{missing}"]
     try:
         url = page.url
@@ -122,7 +125,7 @@ def describe_page(page, missing: str) -> list[str]:
     buttons: list[str] = []
     for f in frames:
         try:
-            loc = f.get_by_role("button")
+            loc = f.locator(DIAG_BUTTON)
             for i in range(min(loc.count(), DIAG_BUTTONS)):
                 b = loc.nth(i)
                 if len(buttons) < DIAG_BUTTONS and b.is_visible():
@@ -137,7 +140,8 @@ def describe_page(page, missing: str) -> list[str]:
 def save_diagnostic(page, folder: Path, missing: str) -> str:
     """Keep one screenshot and one summary of an unrecognized checkout page in folder, replacing
     the ones from last time. Stays on this computer: nothing here sends them anywhere. Best
-    effort; returns the summary's file name, or "" when it couldn't be written."""
+    effort; returns what was kept the way the log names it ("data\\epic-checkout-diagnostic.png／.txt",
+    or just the .txt when the screenshot failed), "" when nothing could be written."""
     shot, note = folder / f"{DIAGNOSTIC}.png", folder / f"{DIAGNOSTIC}.txt"
     try:
         folder.mkdir(parents=True, exist_ok=True)
@@ -153,11 +157,13 @@ def save_diagnostic(page, folder: Path, missing: str) -> str:
         tmp = folder / f"{DIAGNOSTIC}.tmp.png"
         page.screenshot(path=str(tmp), timeout=SHOT_TIMEOUT)
         os.replace(tmp, shot)
+        kept = f"{folder.name}\\{DIAGNOSTIC}.png／.txt"
     except Exception as e:   # a minimized window can refuse: the summary is still there
         log.info("Epic：無法儲存結帳頁的截圖（%s）", _plain(e))
         (folder / f"{DIAGNOSTIC}.tmp.png").unlink(missing_ok=True)
-    log.warning("Epic：結帳頁看不懂，診斷資料存在 %s（只在這台電腦）", note.name)
-    return note.name
+        kept = f"{folder.name}\\{note.name}"
+    log.warning("Epic：結帳頁看不懂，診斷資料存在 %s（只在這台電腦）", kept)
+    return kept
 
 
 def _plain(e: BaseException) -> str:

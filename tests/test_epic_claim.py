@@ -215,7 +215,11 @@ class FallbackTest(unittest.TestCase):
     def test_redesign_is_detected_and_logged(self):
         h = Harness(self, driver=FakeDriver(page=drv.PageState(drv.UNKNOWN, missing="「下訂單」按鈕")))
         with self.assertLogs("nekoradar.epic", logging.WARNING) as logs:
-            self.assert_manual(h, "改版")
+            [r] = h.claimer.run([giveaway()], NOW)
+        # no button to press on the checkout page either: the user is sent to the store page
+        self.assertEqual((r.outcome, r.url, r.store_page), (epic_claim.MANUAL, giveaway().url, True))
+        self.assertIn("改版", r.reason)
+        self.assertEqual(h.opened_urls, [giveaway().url])
         self.assertIn("改版", "\n".join(logs.output))
         self.assertTrue(any("改版" in e["message"] for e in h.store.events()))
 
@@ -715,7 +719,9 @@ class EngineWiringTest(unittest.TestCase):
 
     def test_aborted_notice_says_when_it_tries_again(self):
         tmpl = App.EPIC_NOTICES[epic_claim.ABORTED][1]
-        self.assertTrue(tmpl.endswith("明天會再自動試一次（還是不符就一樣不下訂單），想領可以自己到 Epic 商店頁確認。"))
+        self.assertTrue(tmpl.endswith("沒有下訂單。{retry_text}"))
+        self.assertIn("每天會再自動試一次", App.EPIC_RETRY)
+        self.assertIn("不會再自動試", App.EPIC_NO_RETRY)
 
     def test_unsure_has_its_own_notice(self):
         app = make_app(self, self.home, driver=FakeDriver(after=drv.NO_CONFIRMATION))

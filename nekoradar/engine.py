@@ -35,7 +35,7 @@ def friendly_error(e: Exception, notify: bool = False) -> str:
         if notify and e.maybe_sent:
             return f"{unsure_reason(e, who)}，可能已經送到，為了不重複通知，這次不會再送"
         if e.status is None or e.status == 429 or e.status >= 500:
-            return f"{http_reason(e, who)}，{'下次檢查時會再送一次' if notify else '稍後會自動再試'}"
+            return f"{http_reason(e, who, sending=notify)}，{'下次檢查時會再送一次' if notify else '稍後會自動再試'}"
         sp = " " if who[-1:].isascii() else ""
         if notify:
             return f"{who}{sp}拒絕了這則通知，請檢查這個通知管道的設定（例如 Webhook 網址是否正確）"
@@ -97,9 +97,10 @@ def _store_of(err: Exception, unknown: str = "商店") -> str:
     return (store_name(host) if host else "") or unknown
 
 
-def http_reason(err: Exception, store: str = "") -> str:
+def http_reason(err: Exception, store: str = "", sending: bool = False) -> str:
     """Why a request failed, in everyday words: "Steam 伺服器忙線中". No status codes:
-    those go to http_detail(), which the UI shows only as a tooltip."""
+    those go to http_detail(), which the UI shows only as a tooltip. sending: the request sent a
+    notification (a 429 limits how often one may send, not how often one may ask)."""
     store = store or _store_of(err)
     s = store + (" " if store[-1:].isascii() else "")      # 「Steam 伺服器」, 「商店伺服器」
     status = getattr(err, "status", None)
@@ -113,7 +114,7 @@ def http_reason(err: Exception, store: str = "") -> str:
             return f"{s}回應很慢（超過 {after:g} 秒沒有回應）" if after else f"{s}回應很慢"
         return f"連不上{' ' if store[:1].isascii() else ''}{store}（可能是網路問題）"
     if status == 429:
-        return f"{s}限制了短時間內的查詢次數"
+        return f"{s}限制了短時間內的{'傳送' if sending else '查詢'}次數"
     if status == 503:
         return f"{s}伺服器忙線中"
     if status == 504:

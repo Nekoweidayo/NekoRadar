@@ -329,7 +329,7 @@ class NoticeWordsTest(unittest.TestCase):
         url = "https://hooks.example.com/secret-path"
         cases = [(HttpError(url, 500, "x", maybe_sent=True), "接收端伺服器暫時出錯，可能已經送到，為了不重複通知，這次不會再送"),
                  (HttpError(url, 503, "x"), "接收端伺服器忙線中，下次檢查時會再送一次"),
-                 (HttpError(url, 429, "x"), "接收端限制了短時間內的查詢次數，下次檢查時會再送一次"),
+                 (HttpError(url, 429, "x"), "接收端限制了短時間內的傳送次數，下次檢查時會再送一次"),
                  (HttpError(url, None, "refused"), "連不上接收端（可能是網路問題），下次檢查時會再送一次"),
                  (HttpError(url, None, "t", kind="connect_timeout"),
                   "接收端一直沒有接受連線（可能是網路或防火牆問題），下次檢查時會再送一次"),
@@ -344,6 +344,15 @@ class NoticeWordsTest(unittest.TestCase):
         # a store's error is worded as before
         self.assertEqual(friendly_error(HttpError("https://store.steampowered.com/x", 503, "x")),
                          "Steam 伺服器忙線中，稍後會自動再試")
+
+    def test_a_rate_limited_notification_is_about_sending_not_asking(self):
+        """429 from a notifier limits how often one may send; from a store, how often one may ask."""
+        from nekoradar.engine import friendly_error, http_reason
+        self.assertEqual(friendly_error(HttpError(DISCORD, 429, "x"), notify=True),
+                         "Discord 限制了短時間內的傳送次數，下次檢查時會再送一次")
+        steam = HttpError("https://store.steampowered.com/x", 429, "x")
+        self.assertEqual(friendly_error(steam), "Steam 限制了短時間內的查詢次數，稍後會自動再試")
+        self.assertEqual(http_reason(steam), "Steam 限制了短時間內的查詢次數")   # the scan progress line
 
 
 CONFIG = """

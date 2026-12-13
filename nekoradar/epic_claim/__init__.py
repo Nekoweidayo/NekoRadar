@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
 from ..models import Deal
+from ..sources import epic as feed
 from . import driver as drv
 from . import profile
 from .driver import DriverError, DriverUnavailable  # noqa: F401  (for the GUI)
@@ -72,6 +73,7 @@ BROKEN = "自動領取元件發生錯誤"
 UNKNOWN_HINT = "按「登入 Epic」打開視窗看看，已登入的話直接關掉就好"
 UNSURE_REASON = "已按下「下訂單」但沒看到完成畫面，請到 Epic 收藏庫確認"
 NO_OFFER = "Epic 這次的限免資料只是佔位項目，查不到真正能結帳的商品，請到商店頁手動領取"
+NO_ANSWER = "這幾次都查不到 Epic 的商品資料，請到商店頁手動領取"
 NO_BUTTON = "結帳頁沒有「下訂單」按鈕，這款可能不能直接結帳，請到商店頁手動領取"
 
 
@@ -103,10 +105,11 @@ def claimable(deal: Deal) -> bool:
 def unresolved(deal: Deal) -> bool:
     """A live giveaway the feed lists only as a placeholder, and Epic has no offer for it:
     there is no checkout page, the user claims it on the store page. Not one whose lookup just
-    got no answer this time ("unknown"): that one is neither claimed nor told until a scan knows."""
+    got no answer this time (feed.UNKNOWN): that one is neither claimed nor told until a scan
+    knows, or until the source gives up waiting (feed.NO_ANSWER), which is told like "no offer"."""
     ex = deal.extra or {}
     return (_giveaway(deal) and bool(ex.get("epic_placeholder")) and not offer_key(deal)
-            and ex.get("epic_lookup") != "unknown")
+            and feed.lookup_state(deal) != feed.UNKNOWN)
 
 
 def retries_again(deal: Deal, now: float) -> bool:
@@ -262,6 +265,10 @@ class EpicClaimer:
                 continue
             if current and tried != current and "told" in mark:
                 mark = {k: v for k, v in mark.items() if k != "told"}
+            # The command line only said "not claimed here": the desktop app's first real try
+            # is news, so its outcome is told once more.
+            if interactive and mark.get("cli"):
+                mark = {k: v for k, v in mark.items() if k not in ("told", "cli")}
             if not interactive and mark.get("told"):
                 continue
             todo.append((deal, mark))
@@ -282,8 +289,13 @@ class EpicClaimer:
         if not todo:
             return []
         if not interactive:
-            return [self._finish(self._no_offer(d) if unresolved(d) else ClaimResult(d, MANUAL, "命令列模式不會自動領取"),
-                                 {**m, "ends_at": d.ends_at}, now, interactive=False) for d, m in todo]
+            # No try is made, so no "day"; but the offer told about is recorded, or the next run
+            # would take it for a corrected offer and tell again. "cli": see pending.
+            return [self._finish(self._no_offer(d), {**m, "ends_at": d.ends_at}, now, interactive=False)
+                    if unresolved(d) else
+                    self._finish(ClaimResult(d, MANUAL, "命令列模式不會自動領取"),
+                                 {**m, "ends_at": d.ends_at, "offer": offer_key(d), "cli": True}, now, interactive=False)
+                    for d, m in todo]
         if not any(claimable(d) for d, _ in todo):   # nothing to open Edge for: no need for the profile
             return [self._finish(self._no_offer(d), {**m, "ends_at": d.ends_at}, now, interactive=True)
                     for d, m in todo]
@@ -368,6 +380,7 @@ class EpicClaimer:
                 return ClaimResult(deal, MANUAL, NO_BUTTON, url=deal.url, store_page=True)
             if page.missing == drv.MISSING_BUTTON:
                 r = self._redesign(deal, f"找不到{page.missing}", page)
+                r.reason += "，請到商店頁手動領取"
                 r.url, r.store_page = deal.url, True
                 return r
             if page.missing:
@@ -402,14 +415,15 @@ class EpicClaimer:
 
     @staticmethod
     def _no_offer(deal: Deal) -> ClaimResult:
-        return ClaimResult(deal, MANUAL, NO_OFFER, url=deal.url, store_page=True)
+        reason = NO_ANSWER if feed.lookup_state(deal) == feed.NO_ANSWER else NO_OFFER
+        return ClaimResult(deal, MANUAL, reason, url=deal.url, store_page=True)
 
     @staticmethod
     def _saved(page: drv.PageState | None) -> str:
         if page is None or not page.diagnostic:
             return ""
         what = "畫面截圖和摘要" if ".png" in page.diagnostic else "畫面摘要"
-        return f"。{what}存在資料夾的 {page.diagnostic}（只在這台電腦）"
+        return f"。{what}存在 NekoRadar 資料夾的 {page.diagnostic}，只在這台電腦"
 
     def _redesign(self, deal: Deal, what: str, page: drv.PageState | None = None) -> ClaimResult:
         log.warning("Epic 結帳頁可能改版：%s（%s）", what, deal.key)

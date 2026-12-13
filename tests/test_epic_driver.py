@@ -175,7 +175,7 @@ class RealDriverTest(unittest.TestCase):
         self.addCleanup(setattr, self.drv, "diagnostics", None)
         with self.assertLogs("nekoradar.epic", logging.WARNING):
             st = self.open("diag")
-        kept = "data\\epic-checkout-diagnostic.png／.txt"
+        kept = "data 裡（epic-checkout-diagnostic.png 和 .txt）"
         self.assertEqual((st.kind, st.missing, st.diagnostic), (d.UNKNOWN, d.MISSING_BUTTON, kept))
         names = ["epic-checkout-diagnostic.png", "epic-checkout-diagnostic.txt"]
         self.assertEqual(sorted(p.name for p in folder.iterdir()), names)

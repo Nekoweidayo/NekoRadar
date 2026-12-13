@@ -140,8 +140,8 @@ def describe_page(page, missing: str) -> list[str]:
 def save_diagnostic(page, folder: Path, missing: str) -> str:
     """Keep one screenshot and one summary of an unrecognized checkout page in folder, replacing
     the ones from last time. Stays on this computer: nothing here sends them anywhere. Best
-    effort; returns what was kept the way the log names it ("data\\epic-checkout-diagnostic.png／.txt",
-    or just the .txt when the screenshot failed), "" when nothing could be written."""
+    effort; returns what was kept the way the log names it ("data 裡（epic-checkout-diagnostic.png
+    和 .txt）", or just the .txt when the screenshot failed), "" when nothing could be written."""
     shot, note = folder / f"{DIAGNOSTIC}.png", folder / f"{DIAGNOSTIC}.txt"
     try:
         folder.mkdir(parents=True, exist_ok=True)
@@ -157,11 +157,11 @@ def save_diagnostic(page, folder: Path, missing: str) -> str:
         tmp = folder / f"{DIAGNOSTIC}.tmp.png"
         page.screenshot(path=str(tmp), timeout=SHOT_TIMEOUT)
         os.replace(tmp, shot)
-        kept = f"{folder.name}\\{DIAGNOSTIC}.png／.txt"
+        kept = f"{folder.name} 裡（{DIAGNOSTIC}.png 和 .txt）"
     except Exception as e:   # a minimized window can refuse: the summary is still there
         log.info("Epic：無法儲存結帳頁的截圖（%s）", _plain(e))
         (folder / f"{DIAGNOSTIC}.tmp.png").unlink(missing_ok=True)
-        kept = f"{folder.name}\\{note.name}"
+        kept = f"{folder.name} 裡（{note.name}）"
     log.warning("Epic：結帳頁看不懂，診斷資料存在 %s（只在這台電腦）", kept)
     return kept
 

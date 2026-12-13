@@ -50,7 +50,7 @@ class PageState:
     total: float | None = None    # the order total shown on the page, None if not found or unclear
     missing: str = ""             # for UNKNOWN: which part of the page wasn't found (a redesign?)
     diagnostic: str = ""          # for UNKNOWN: what was kept on this computer, as the log says it
-                                  # ("data\\epic-checkout-diagnostic.png／.txt"), "" if nothing
+                                  # ("data 裡（epic-checkout-diagnostic.png 和 .txt）"), "" if nothing
 
 
 class DriverError(Exception):

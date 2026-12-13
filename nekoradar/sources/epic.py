@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 import urllib.parse
 from datetime import datetime
 from typing import Any
@@ -24,8 +25,12 @@ CONTENT = "https://store-content.ak.epicgames.com/api/{locale}/content/products/
 CONTENT_FALLBACK_LOCALE = "en-US"
 TEST_SELLER = "Epic Dev Test Account"
 # What a lookup of a placeholder's real offer came to (extra["epic_lookup"]).
-FOUND, ABSENT, UNKNOWN = "found", "absent", "unknown"
-OFFER_KEY = "epic:offer:"   # + product:page:ends_at -> the offer last found, for when a lookup gets no answer
+# NO_ANSWER: unknown for too long (NO_ANSWER_AFTER), or with too little of the giveaway left to wait.
+FOUND, ABSENT, UNKNOWN, NO_ANSWER = "found", "absent", "unknown", "no_answer"
+NO_ANSWER_AFTER = 24 * 3600   # s
+# + product:page:ends_at -> [namespace, offer id] last found (used when a lookup gets no answer),
+# or {"unknown_since": ts} while no lookup has got an answer yet
+OFFER_KEY = "epic:offer:"
 VAULTED = "freegames/vaulted"
 OFFER_KINDS = {"BASE_GAME": "game", "EDITION": "game", "DLC": "dlc", "ADD_ON": "dlc",
                "BUNDLE": "bundle", "OTHERS": "other", None: "game"}
@@ -64,14 +69,18 @@ class EpicPromotions(Source):
         {"key": "interval_minutes", "label": "檢查間隔（分鐘）", "type": "number", "help": "留空＝用「設定」裡的預設值"},
     ]
 
+    clock = staticmethod(time.time)   # tests set this
+
     def fetch(self) -> list[Deal]:
         c = self.cfg
         data = self.ctx.http.get_json(FEED, {"locale": c["locale"], "country": c["country"],
                                              "allowCountries": c["country"]})
         deals = parse_feed(data, self.name, c["locale"], bool(c["include_upcoming"]))
+        http = None
         for deal in deals:
             if deal.extra.get("epic_placeholder") and deal.free_to_keep and not deal.upcoming and not deal.extra.get("mystery"):
-                self.look_up(deal)
+                http = http or self._lookup_http()
+                self.look_up(deal, http)
         return deals
 
     def _lookup_http(self):
@@ -80,35 +89,67 @@ class EpicPromotions(Source):
         http = self.ctx.http
         return Http(min_interval=0.5, timeout=8, retries=1) if isinstance(http, Http) else http
 
-    def look_up(self, deal: Deal) -> None:
+    def look_up(self, deal: Deal, http=None) -> None:
         """Find a live placeholder's real offer and put it in extra, with how the lookup went
-        (extra["epic_lookup"]). No answer this time: the offer found last time is used; without
-        one the giveaway is left undecided, for the next scan. Never fails the feed."""
+        (extra["epic_lookup"], read with lookup_state). No answer this time: the offer found
+        last time is used; without one the giveaway is left undecided (UNKNOWN) for the next
+        scan, but not forever: after NO_ANSWER_AFTER of that, or with less than that left of
+        the giveaway, it becomes NO_ANSWER and the user is told to go to the store page.
+        Never fails the feed."""
         ex = deal.extra
         product, page = ex.get("epic_product") or "", ex.get("epic_page") or ""
         try:
-            state, offer = resolve_offer(self._lookup_http(), self.cfg["locale"], product, page)
+            state, offer = resolve_offer(http or self._lookup_http(), self.cfg["locale"], product, page)
         except Exception as e:   # e.g. a connection cut mid-answer: nothing learned this time
             self.log.warning("Epic：查 %s 的商品內容時出錯（%s）", product, type(e).__name__)
             state, offer = UNKNOWN, None
+        now = self.clock()
         store = self.ctx.store
         key = f"{OFFER_KEY}{product}:{page}:{deal.ends_at}"
         try:
+            last = store.get(key)
             if state == FOUND:
                 store.put(key, list(offer))
             elif state == ABSENT:
+                # On purpose also over an offer found earlier: Epic has just answered that this
+                # page sells nothing, so the older answer is no longer something to check out with.
                 store.put(key, None)
-            else:
-                last = store.get(key)
-                if (isinstance(last, list) and len(last) == 2
-                        and all(isinstance(x, str) and _ID.fullmatch(x) for x in last)):
-                    state, offer = FOUND, (last[0], last[1])
+            elif (isinstance(last, list) and len(last) == 2
+                    and all(isinstance(x, str) and _ID.fullmatch(x) for x in last)):
+                state, offer = FOUND, (last[0], last[1])
+            else:   # undecided: since when?
+                since = last.get("unknown_since") if isinstance(last, dict) else None
+                if not isinstance(since, (int, float)) or isinstance(since, bool) or since > now:
+                    since = now
+                    store.put(key, {"unknown_since": int(since)})
+                if now - since >= NO_ANSWER_AFTER or (deal.ends_at and deal.ends_at - now < NO_ANSWER_AFTER):
+                    state = NO_ANSWER
+            if state != UNKNOWN or last is None:   # something was written: a moment to tidy up
+                self._forget_ended(store, now)
         except Exception as e:   # no store, or it failed: only the fallback is lost
             self.log.debug("Epic：商品查詢的備援紀錄用不了（%s）", type(e).__name__)
         ex["epic_lookup"] = state
         if state == FOUND:
             ex["epic_namespace"], ex["epic_offer_id"] = offer
             ex["epic_resolved"] = True
+
+    @staticmethod
+    def _forget_ended(store, now: float) -> None:
+        """Drop the lookup records of giveaways that are over (the key ends with their end time)."""
+        for key in store.keys_like(OFFER_KEY + "%"):
+            ends = key.rpartition(":")[2]
+            if ends.isdigit() and int(ends) < now:
+                store.drop(key)
+
+
+def lookup_state(deal: Deal) -> str:
+    """How the lookup of a placeholder's real offer went: FOUND, ABSENT, UNKNOWN or NO_ANSWER.
+    A placeholder nothing was looked up for (it has no store page to ask about) is ABSENT; an
+    entry that is no placeholder is FOUND (the feed's own offer)."""
+    ex = deal.extra or {}
+    if not ex.get("epic_placeholder"):
+        return FOUND
+    return ex.get("epic_lookup") if ex.get("epic_lookup") in (FOUND, UNKNOWN, NO_ANSWER) else ABSENT
 
 
 def _slug(e: dict[str, Any]) -> str:

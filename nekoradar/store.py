@@ -246,6 +246,11 @@ class Store:
         return [r["k"] for r in self.db.execute("SELECT k FROM kv WHERE k LIKE ?", (pattern,))]
 
     @locked
+    def drop(self, k: str) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM kv WHERE k=?", (k,))
+
+    @locked
     def put(self, k: str, v: Any) -> None:
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO kv VALUES (?,?,?)",

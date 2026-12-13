@@ -1,7 +1,6 @@
 # Run the unit tests on every push and pull request, on Windows (the only platform NekoRadar runs
 # on) with the Python version README and requirements.txt ask for (3.13).
-# Playwright (requirements-epic.txt) is not installed here, so the tests that drive a real Edge
-# (test_epic_driver) skip themselves; everything else runs. The JS tests use the runner's Node.
+# The JS tests use the runner's Node.
 name: tests
 
 on:

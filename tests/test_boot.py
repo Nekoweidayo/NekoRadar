@@ -1,11 +1,11 @@
-"""app.js boot: the six calls of the first screen go out together, and one that fails leaves only
+"""app.js boot: the five calls of the first screen go out together, and one that fails leaves only
 its own part empty with a notice that says so (optimization report item 4). Runs in Node."""
 import json
 import unittest
 
 import jsrun
 
-PIECES = ["callApi", "call", "callQuiet", "caller", "loadDeals", "reloadDeals", "refreshSteam", "refreshEpic", "refreshState",
+PIECES = ["callApi", "call", "callQuiet", "caller", "loadDeals", "reloadDeals", "refreshSteam", "refreshState",
           "bootParts", "bootLoad", "cantRead", "bootTrouble", "showBootTrouble", "bootRecovered",
           "retryBootParts", "refreshTick", "setView", "render", "saveConfig"]
 
@@ -40,7 +40,6 @@ ANSWERS = {
     "info": {"version": "9.9.9"},
     "get_config": {"config": {"rules": []}, "ui": {"theme": "dark"}},
     "steam_status": {"logged_in": False},
-    "epic_status": {"automatic": False},
     "state": {"scanning": False, "sources": [], "config_error": None},
     "deals": {"deals": [{"key": "steam:1", "title": "A"}]},
 }
@@ -49,7 +48,7 @@ ANSWERS = {
 def page(script, failures=None, together=True, real=()):
     """Run script (may await; ends with done(...)) with the app.js pieces and a fake pywebview api.
     failures: {name: "throw" | "error"}; "throw" is a Python exception (the promise rejects),
-    "error" is the {"error": ...} answer of @safe. together: hold every answer until six calls
+    "error" is the {"error": ...} answer of @safe. together: hold every answer until five calls
     have started, so a boot that waits for one before the next hangs. real: names in SOFT to take
     from app.js instead of an empty stub."""
     src = jsrun.source()
@@ -69,7 +68,7 @@ def page(script, failures=None, together=True, real=()):
         "  };",
         "  if (!together) return Promise.resolve().then(answer);",
         "  return new Promise((resolve, reject) => { pending.push(() => { try { resolve(answer()); } catch (e) { reject(e); } });",
-        "    if (started.length === 6) pending.forEach((go) => go()); });",
+        "    if (started.length === 5) pending.forEach((go) => go()); });",
         "} }) } };",
         "const timer = setTimeout(() => { done({ hung: started }); process.exit(0); }, 3000);",
         script,
@@ -86,7 +85,7 @@ done({ started, info: r.info, config: r.config, failed: r.failed.map((f) => f.ke
 
 @unittest.skipUnless(jsrun.NODE, "Node.js is not installed")
 class BootLoadTest(unittest.TestCase):
-    def test_all_six_calls_go_out_together(self):
+    def test_all_five_calls_go_out_together(self):
         r = page(LOAD)
         self.assertNotIn("hung", r, "boot waited for one call before starting the next")
         self.assertEqual(sorted(r["started"]), sorted(ANSWERS))
@@ -106,17 +105,17 @@ class BootLoadTest(unittest.TestCase):
         self.assertEqual(r["trouble"]["text"], "讀不到特價清單，這部分先空著，其他功能照常可以用。按「重新載入」可以再試一次。")
 
     def test_no_error_toast_per_part_while_booting(self):
-        r = page(LOAD, {"steam_status": "error", "epic_status": "throw", "state": "throw"})
-        self.assertEqual(r["failed"], ["steam", "epic", "state"])
+        r = page(LOAD, {"steam_status": "error", "state": "throw"})
+        self.assertEqual(r["failed"], ["steam", "state"])
         self.assertEqual(r["toasts"], [])                             # the notice says it once
         self.assertIsNone(r["steam"])
-        self.assertTrue(r["trouble"]["text"].startswith("讀不到 Steam 登入狀態、Epic 狀態、檢查狀態，"))
+        self.assertTrue(r["trouble"]["text"].startswith("讀不到 Steam 登入狀態、檢查狀態，"))
         self.assertEqual(r["deals"], ANSWERS["deals"]["deals"])
 
     def test_no_part_toasts_its_own_error_while_booting(self):
-        """Each of the six, one at a time, answering {"error": ...}: that part is listed (fatal
+        """Each of the five, one at a time, answering {"error": ...}: that part is listed (fatal
         for the program info and the settings) and no toast shows."""
-        parts = {"info": "info", "get_config": "config", "steam_status": "steam", "epic_status": "epic",
+        parts = {"info": "info", "get_config": "config", "steam_status": "steam",
                  "state": "state", "deals": "deals"}
         self.assertEqual(sorted(parts), sorted(ANSWERS))
         for name, key in parts.items():
@@ -125,7 +124,7 @@ class BootLoadTest(unittest.TestCase):
                 self.assertEqual(r["failed"], [key])
                 self.assertEqual(r["toasts"], [])
                 self.assertEqual(r["trouble"]["fatal"], key in ("info", "config"))
-                self.assertEqual(sorted(r["started"]), sorted(ANSWERS))   # the other five were still asked
+                self.assertEqual(sorted(r["started"]), sorted(ANSWERS))   # the other four were still asked
 
     def test_without_settings_or_info_the_page_says_what_to_do(self):
         for name, key in (("get_config", "config"), ("info", "info")):
@@ -354,21 +353,21 @@ done({ seen });
         self.assertEqual(second[1:], [False, False])
         self.assertEqual(third, [True])
 
-    def test_epic_and_the_check_state_come_off_the_notice_too(self):
+    def test_steam_and_the_check_state_come_off_the_notice_too(self):
         r = page("""
 const loaded = await bootLoad();
 S.config = loaded.config.config; S.info = loaded.info;
 showBootTrouble(bootTrouble(loaded.failed, null));
 const seen = [[text($("#boot-notice")), $("#boot-notice").hidden]];
 failures = {}; together = false;
-await refreshEpic();
+await refreshSteam();
 seen.push([text($("#boot-notice")), $("#boot-notice").hidden, S.bootTrouble.keys]);
 await refreshState();
 seen.push([$("#boot-notice").hidden, S.bootTrouble]);
 done({ seen });
-""", {"epic_status": "throw", "state": "error"})
+""", {"steam_status": "throw", "state": "error"})
         first, second, third = r["seen"]
-        self.assertTrue(first[0].startswith("讀不到 Epic 狀態、檢查狀態，"))
+        self.assertTrue(first[0].startswith("讀不到 Steam 登入狀態、檢查狀態，"))
         self.assertFalse(first[1])
         self.assertTrue(second[0].startswith("讀不到檢查狀態，"))
         self.assertEqual(second[1:], [False, ["state"]])
@@ -440,10 +439,9 @@ done({ ...out, toasts });
         self.assertEqual(r["toasts"], [])
 
     def test_a_part_that_comes_back_draws_the_rules_and_settings_pages_again(self):
-        """The settings page shows the Steam and Epic state, the rules page counts deals: each is
+        """The settings page shows the Steam state, the rules page counts deals: each is
         drawn again when a part it shows has loaded, and left alone otherwise."""
         cases = [("settings", {"steam_status": "throw"}, 1, 0),   # view, missing at start, redraws, badge updates
-                 ("settings", {"epic_status": "throw"}, 1, 0),
                  ("settings", {"deals": "throw"}, 1, 1),
                  ("rules", {"deals": "throw"}, 1, 1),
                  ("rules", {"steam_status": "throw"}, 0, 0)]      # the rules page does not show Steam's state

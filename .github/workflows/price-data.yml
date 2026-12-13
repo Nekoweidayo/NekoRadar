@@ -63,5 +63,5 @@ jobs:
       - name: Fail the run if collecting failed
         if: steps.collect.outcome == 'failure'
         run: |
-          echo "::error::price_collector.py failed; what it collected (if anything) was committed. See the Collect prices step."
+          echo "::error::price_collector.py failed; what it collected was committed only if the collector finished writing (saved=true). See the Collect prices step."
           exit 1

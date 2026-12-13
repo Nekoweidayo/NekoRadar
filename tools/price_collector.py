@@ -29,8 +29,8 @@ from nekoradar.store import Store  # noqa: E402
 
 log = logging.getLogger("collector")
 FORMAT = 1
-# More search pages than this share failed (after the retries): the run is marked failed so it shows
-# in the Actions tab, after saving what it did collect.
+# More than this share of the requests (search pages and store item batches) failed (after the
+# retries): the run is marked failed so it shows in the Actions tab, after saving what it did collect.
 MAX_FAILED_SHARE = 0.5
 
 
@@ -144,6 +144,10 @@ def main(argv: list[str] | None = None) -> int:
                                       "on_sale": sorted(current)}, separators=(",", ":")), encoding="utf-8")
     log.info("%d files changed", written)
     mark_saved()
+    if search.batches_stopped or lookup.batches_stopped:
+        log.error("%d store item batches in a row failed, so the rest were not asked for; the data "
+                  "collected is saved, but this run counts as failed", SteamSearch.MAX_FAILED_IN_A_ROW)
+        return 1
     failed = len(search.failed_pages) + len(search.failed_batches) + len(lookup.failed_batches)
     tried = search.pages_done + search.batches_done + lookup.batches_done
     if tried and failed / tried > MAX_FAILED_SHARE:

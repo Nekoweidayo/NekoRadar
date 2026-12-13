@@ -16,7 +16,7 @@ import price_collector  # noqa: E402
 from nekoradar.engine import http_detail, http_reason  # noqa: E402
 from nekoradar.net import Http, HttpError  # noqa: E402
 from nekoradar.sources import Context  # noqa: E402
-from nekoradar.sources.steam import GET_ITEMS, SEARCH, SteamSearch  # noqa: E402
+from nekoradar.sources.steam import GET_ITEMS, SEARCH, SteamApps, SteamSearch  # noqa: E402
 from nekoradar.store import Store  # noqa: E402
 
 
@@ -148,6 +148,77 @@ class SkipFailedPagesTest(unittest.TestCase):
         with self.assertRaises(HttpError):
             self.search(FakeSteam(4, bad={1}), skip=False)
 
+    def test_only_an_http_error_is_skipped(self):
+        """Anything else (a bug in the parsing, say) is raised even with skip_failed_pages."""
+        steam = FakeSteam(4)
+        with mock.patch("nekoradar.sources.steam.parse_search_html", side_effect=TypeError("a bug")):
+            with self.assertRaises(TypeError):
+                self.search(steam)
+
+
+class SkipFailedBatchesTest(unittest.TestCase):
+    """GetItems batches of 50 (SteamSource._details), with skip_failed_pages."""
+
+    def apps(self, steam, count, skip=True):
+        ctx = Context(steam, Store(":memory:"), {})
+        self.addCleanup(ctx.store.close)
+        return SteamApps("t", {"appids": list(range(1, count + 1)), "skip_failed_pages": skip,
+                               "bundles": False, "only_discounted": False}, ctx)
+
+    def test_many_batches_failing_in_a_row_stop_asking(self):
+        """12 batches; the 3rd and every one after it fail: after 5 in a row no more requests go
+        out, the rest count as failed, and what the first two answered is kept."""
+        n = SteamApps.MAX_FAILED_IN_A_ROW
+        steam = FakeSteam(0, bad_batches=set(range(2, 12)))
+        s = self.apps(steam, 600)
+        with self.assertLogs("nekoradar.source.t", "WARNING") as logs:
+            deals = s.fetch()
+        self.assertEqual(steam.batches, 2 + n)                     # not all 12
+        self.assertEqual(s.failed_batches, list(range(2, 12)))    # the ones not tried count as failed
+        self.assertEqual(s.batches_done, 12)
+        self.assertTrue(s.batches_stopped)
+        self.assertEqual(sorted(int(d.id) for d in deals), list(range(1, 101)))
+        self.assertIn(f"{n} store item batches in a row failed; not trying the other 5", logs.output[-1])
+
+    def test_a_good_batch_resets_the_count_in_a_row(self):
+        steam = FakeSteam(0, bad_batches={0, 1, 2, 3, 5, 6, 7, 8})  # 4 failed, 1 good, 4 failed, 3 good
+        s = self.apps(steam, 600)
+        with self.assertLogs("nekoradar.source.t", "WARNING"):
+            deals = s.fetch()
+        self.assertEqual(steam.batches, 12)
+        self.assertEqual((s.failed_batches, s.batches_done, s.batches_stopped),
+                         ([0, 1, 2, 3, 5, 6, 7, 8], 12, False))
+        self.assertEqual(len(deals), 200)
+
+    def test_without_skip_a_failed_batch_fails_the_fetch(self):
+        """The app's own sources: the HttpError comes out, and nothing is listed as skipped."""
+        steam = FakeSteam(0, bad_batches={1})
+        s = self.apps(steam, 120, skip=False)
+        with self.assertRaises(HttpError):
+            s.fetch()
+        self.assertEqual((s.failed_batches, s.batches_done, s.batches_stopped), ([], 1, False))
+        self.assertEqual(steam.batches, 2)
+
+    def test_only_an_http_error_is_skipped(self):
+        class Buggy(FakeSteam):
+            def get_json(self, url, params=None, **kw):
+                if url.startswith(GET_ITEMS):
+                    raise TypeError("a bug")
+                return super().get_json(url, params, **kw)
+        s = self.apps(Buggy(0), 120)
+        with self.assertRaises(TypeError):
+            s.fetch()
+        self.assertEqual(s.failed_batches, [])
+
+    def test_each_fetch_starts_counting_again(self):
+        steam = FakeSteam(0, bad_batches={1})
+        s = self.apps(steam, 120)
+        with self.assertLogs("nekoradar.source.t", "WARNING"):
+            s.fetch()
+        self.assertEqual((s.failed_batches, s.batches_done), ([1], 3))
+        s.fetch()                                                   # all three answer this time
+        self.assertEqual((s.failed_batches, s.batches_done, s.batches_stopped), ([], 3, False))
+
 
 class CollectorCase(unittest.TestCase):
     def run_collector(self, steam, index=None):
@@ -233,6 +304,22 @@ class FailedBatchTest(CollectorCase):
             code, files, _ = self.run_collector(steam)
         self.assertEqual((code, files, self.saved), (1, [], ""))   # nothing found: nothing touched
 
+    def test_failed_batches_of_the_search_count_towards_the_failed_share(self):
+        """1 page of 200 games: 4 batches of 50, and the 1st, 2nd and 4th fail (never 5 in a row,
+        and no lookup this run). 3 of 1 page + 4 batches = 60 %: more than half, so the run counts
+        as failed, after saving the 50 games of the batch that answered."""
+        steam = FakeSteam(1, size=200, bad_batches={0, 1, 3})
+        with self.assertLogs("collector", "ERROR") as logs:
+            code, files, index = self.run_collector(steam)
+        self.assertEqual(steam.batches, 4)                          # all were asked for
+        self.assertEqual(code, 1)
+        self.assertEqual(files, list(range(101, 151)))
+        self.assertEqual(index["on_sale"], files)
+        self.assertEqual(self.saved, "saved=true\n")
+        self.assertIn("3 of 4 store item batches failed and were skipped", "\n".join(logs.output))
+        self.assertTrue(any("more than 50% of the requests" in line for line in logs.output))
+        self.assertFalse(any("in a row" in line for line in logs.output))
+
     def test_failed_lookup_batches_keep_those_games_for_next_time(self):
         steam = FakeSteam(1, bad_batches={1})                       # batch 0: search, batch 1: the lookup
         with self.assertLogs("collector", "ERROR"):
@@ -253,6 +340,41 @@ class FailedBatchTest(CollectorCase):
         self.assertEqual(files, [1, 2, 3])
         self.assertEqual(index["on_sale"], [1, 2, 3, *gone])
         self.assertEqual(self.saved, "saved=true\n")
+
+    def test_a_failed_lookup_batch_still_takes_the_games_back_at_full_price_off_the_index(self):
+        """120 games left the sale list: batches of 50, 50, 20, the 2nd fails. The ones in the
+        batches that answered are back at full price: recorded and off the index. The 50 of the
+        failed batch stay in the index, to be looked up next time."""
+        gone = list(range(5001, 5121))
+        steam = FakeSteam(1, bad_batches={2}, full_price=set(gone))  # batch 0: search, 1-3: the lookup
+        with self.assertLogs("collector", "ERROR"):
+            code, files, index = self.run_collector(steam, index=gone)
+        self.assertEqual(code, 0)                                   # 1 failed of 1 page + 4 batches
+        answered = gone[:50] + gone[100:]
+        self.assertEqual(files, [1, 2, 3, *answered])
+        self.assertEqual(index["on_sale"], [1, 2, 3, *gone[50:100]])
+        self.assertEqual(self.saved, "saved=true\n")
+
+    def test_batches_failing_in_a_row_save_what_came_and_fail_the_run(self):
+        """1 page of 600 games: 12 batches, the first two answer and the rest fail. After 5 in a row
+        the collector stops asking, writes the 100 games it has, and the run counts as failed."""
+        steam = FakeSteam(1, size=600, bad_batches=set(range(2, 12)))
+        with self.assertLogs("collector", "ERROR") as logs:
+            code, files, index = self.run_collector(steam)
+        self.assertEqual(steam.batches, 2 + SteamSearch.MAX_FAILED_IN_A_ROW)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(files), 100)
+        self.assertEqual(index["on_sale"], files)
+        self.assertEqual(self.saved, "saved=true\n")
+        self.assertTrue(any("batches in a row failed, so the rest were not asked for" in line for line in logs.output))
+
+    def test_batches_failing_in_a_row_fail_the_run_whatever_the_share(self):
+        """30 batches, only the last five fail: 5 of 31 requests is far under half, but five in a
+        row means Steam went down before the end, so the run still counts as failed."""
+        steam = FakeSteam(1, size=1500, bad_batches=set(range(25, 30)))
+        with self.assertLogs("collector", "ERROR"):
+            code, files, _ = self.run_collector(steam)
+        self.assertEqual((code, len(files), self.saved), (1, 1250, "saved=true\n"))
 
     def test_exactly_half_failing_still_counts_as_a_good_run(self):
         """2 of 4 requests failed (page 2 of 2, and the one lookup batch): half is not "more than
@@ -282,6 +404,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertGreater(last, wf.index("git push origin HEAD:price-data"))
         commit = wf[wf.index("name: Commit"):wf.index("git push origin HEAD:price-data")]
         self.assertIn("if: steps.collect.outputs.saved == 'true'", commit)   # never after a crash
+        self.assertIn("committed only if the collector finished writing (saved=true)", wf[last:])
 
 
 if __name__ == "__main__":

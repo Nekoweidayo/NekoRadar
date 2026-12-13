@@ -13,6 +13,7 @@ from typing import Any, Iterable
 
 from .. import local_steam
 from ..models import Deal
+from ..net import HttpError
 from ..registry import source
 from ..rules import KIND_RULES_ONLY
 from . import Context, Source
@@ -53,10 +54,21 @@ class SteamSource(Source):
         {"key": "interval_minutes", "label": "檢查間隔（分鐘）", "type": "number", "help": "留空＝用「設定」裡的預設值"},
     ]
 
+    # skip_failed_pages (not in the settings page; the price collector uses it): a request that
+    # still fails after the retries (an HttpError) is skipped instead of failing the whole fetch:
+    # a search page goes to failed_pages (SteamSearch.targets), a GetItems batch to failed_batches
+    # (_details). After this many failures in a row Steam is down: the rest count as failed too,
+    # without being asked for. Any other exception is a bug and is raised as always.
+    MAX_FAILED_IN_A_ROW = 5
+
     def __init__(self, name: str, cfg: dict[str, Any], ctx: Context):
         super().__init__(name, cfg, ctx)
+        self._reset_batches()
+
+    def _reset_batches(self) -> None:
         self.failed_batches: list[int] = []   # with skip_failed_pages: GetItems batches given up on
-        self.batches_done = 0
+        self.batches_done = 0                 # batches read or given up on
+        self.batches_stopped = False          # MAX_FAILED_IN_A_ROW batches in a row failed: the rest were not asked for
 
     def app_ids(self) -> list[int]:
         raise NotImplementedError
@@ -68,6 +80,7 @@ class SteamSource(Source):
 
     def fetch(self) -> list[Deal]:
         # Progress: the search pages are the first 30 % of the work, game details most of the rest.
+        self._reset_batches()
         self.step("搜尋特價", 0.0)
         ids, others = self.targets()
         bundles = self.cfg.get("bundles", True)
@@ -113,6 +126,7 @@ class SteamSource(Source):
         deals: list[Deal] = []
         found: dict[int, int] = {}  # bundle id -> best combined discount seen
         batches = (len(ids) + 49) // 50
+        in_a_row = 0
         for i in range(0, len(ids), 50):
             chunk = ids[i:i + 50]
             if label:
@@ -128,13 +142,23 @@ class SteamSource(Source):
             try:
                 data = self.ctx.http.get_json(GET_ITEMS, {"input_json": json.dumps(payload)})
                 store_items = (data.get("response") or {}).get("store_items") or []
-            except Exception as e:
+            except HttpError as e:
                 if not self.cfg.get("skip_failed_pages"):
                     raise
-                self.failed_batches.append(i // 50)
+                n = i // 50
+                self.failed_batches.append(n)
                 self.batches_done += 1
-                self.log.warning("store item batch %d (%d items) failed, skipped: %s", i // 50 + 1, len(chunk), e)
+                in_a_row += 1
+                self.log.warning("store item batch %d/%d (%d items) failed, skipped: %s", n + 1, batches, len(chunk), e)
+                if in_a_row >= self.MAX_FAILED_IN_A_ROW:
+                    self.failed_batches += range(n + 1, batches)
+                    self.batches_done += batches - n - 1
+                    self.batches_stopped = True
+                    self.log.error("%d store item batches in a row failed; not trying the other %d",
+                                   in_a_row, batches - n - 1)
+                    break
                 continue
+            in_a_row = 0
             self.batches_done += 1
             for item in store_items:
                 try:
@@ -307,12 +331,6 @@ class SteamSearch(SteamSource):
         {"key": "pages", "label": "抓幾頁（每頁 50 款）", "type": "number"},
     ] + SteamSource.schema
 
-    # skip_failed_pages (not in the settings page; the price collector uses it): a page that still
-    # fails after the retries is skipped and listed in failed_pages instead of failing the whole
-    # search (GetItems batches likewise, in failed_batches; see _details). After this many failed
-    # pages in a row Steam is down: the rest count as failed too.
-    MAX_FAILED_IN_A_ROW = 5
-
     def targets(self) -> tuple[list[int], list[tuple[str, int]]]:
         ids: list[int] = []
         others: list[tuple[str, int]] = []
@@ -331,7 +349,7 @@ class SteamSearch(SteamSource):
             try:
                 data = self.ctx.http.get_json(SEARCH, params)
                 rows = parse_search_html(data.get("results_html", ""))
-            except Exception as e:
+            except HttpError as e:  # skip_failed_pages: see SteamSource.MAX_FAILED_IN_A_ROW
                 if not skip:
                     raise
                 self.failed_pages.append(page)

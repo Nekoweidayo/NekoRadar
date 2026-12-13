@@ -38,6 +38,15 @@ _FINAL = re.compile(r'data-price-final="(\d+)"')
 _TITLE = re.compile(r'<span class="title">(.*?)</span>', re.S)
 
 
+def _answer(data: Any, url: str) -> dict[str, Any]:
+    """A Steam answer must be a JSON object. Valid JSON that is something else (null, a list: seen
+    when Steam is busy) is as unusable as an empty answer, so it is the same HttpError ("bad_body"):
+    the source fails like on any temporary error, or skips the request with skip_failed_pages."""
+    if not isinstance(data, dict):
+        raise HttpError(url, None, f"回應不是 JSON 物件（{type(data).__name__}）", kind="bad_body")
+    return data
+
+
 class SteamSource(Source):
     hosts = {"steampowered.com": "Steam", "steamcommunity.com": "Steam"}
     defaults = {"cc": "tw", "language": "tchinese", "review_scope": "all", "only_discounted": True,
@@ -58,8 +67,10 @@ class SteamSource(Source):
     # still fails after the retries (an HttpError) is skipped instead of failing the whole fetch:
     # a search page goes to failed_pages (SteamSearch.targets), a GetItems batch to failed_batches
     # (_details). After this many failures in a row Steam is down: the rest count as failed too,
-    # without being asked for. Any other exception is a bug and is raised as always.
+    # without being asked for, and pages_stopped / batches_stopped says so (see stopped).
+    # Any other exception is a bug and is raised as always.
     MAX_FAILED_IN_A_ROW = 5
+    pages_stopped = False   # set by SteamSearch.targets; the other sources read no pages
 
     def __init__(self, name: str, cfg: dict[str, Any], ctx: Context):
         super().__init__(name, cfg, ctx)
@@ -69,6 +80,12 @@ class SteamSource(Source):
         self.failed_batches: list[int] = []   # with skip_failed_pages: GetItems batches given up on
         self.batches_done = 0                 # batches read or given up on
         self.batches_stopped = False          # MAX_FAILED_IN_A_ROW batches in a row failed: the rest were not asked for
+
+    @property
+    def stopped(self) -> bool:
+        """With skip_failed_pages: this fetch gave up early, on the search pages or the GetItems
+        batches, because MAX_FAILED_IN_A_ROW requests in a row failed."""
+        return self.pages_stopped or self.batches_stopped
 
     def app_ids(self) -> list[int]:
         raise NotImplementedError
@@ -140,7 +157,7 @@ class SteamSource(Source):
                                  "include_all_purchase_options": True, "include_included_items": True},
             }
             try:
-                data = self.ctx.http.get_json(GET_ITEMS, {"input_json": json.dumps(payload)})
+                data = _answer(self.ctx.http.get_json(GET_ITEMS, {"input_json": json.dumps(payload)}), GET_ITEMS)
                 store_items = (data.get("response") or {}).get("store_items") or []
             except HttpError as e:
                 if not self.cfg.get("skip_failed_pages"):
@@ -339,6 +356,7 @@ class SteamSearch(SteamSource):
         skip = bool(self.cfg.get("skip_failed_pages"))
         self.failed_pages: list[int] = []   # 0-based
         self.pages_done = 0                 # pages read or given up on
+        self.pages_stopped = False          # MAX_FAILED_IN_A_ROW pages in a row failed: the rest were not asked for
         in_a_row = 0
         for page in range(pages):
             if page >= pages:  # shrunk to the real count below, and the last page was skipped
@@ -347,7 +365,7 @@ class SteamSearch(SteamSource):
             params = {**self.cfg["params"], "cc": self.cfg["cc"], "l": self.cfg["language"],
                       "infinite": 1, "json": 1, "start": page * size, "count": size}
             try:
-                data = self.ctx.http.get_json(SEARCH, params)
+                data = _answer(self.ctx.http.get_json(SEARCH, params), SEARCH)
                 rows = parse_search_html(data.get("results_html", ""))
             except HttpError as e:  # skip_failed_pages: see SteamSource.MAX_FAILED_IN_A_ROW
                 if not skip:
@@ -359,6 +377,7 @@ class SteamSearch(SteamSource):
                 if in_a_row >= self.MAX_FAILED_IN_A_ROW:
                     self.failed_pages += range(page + 1, pages)
                     self.pages_done = pages
+                    self.pages_stopped = True
                     self.log.error("%d search pages in a row failed; not trying the other %d",
                                    in_a_row, pages - page - 1)
                     break

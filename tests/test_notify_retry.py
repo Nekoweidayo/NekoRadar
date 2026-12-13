@@ -65,6 +65,7 @@ class PostRetryTest(unittest.TestCase):
         unreachable.errno = __import__("errno").EHOSTUNREACH
         for effect in (refused(), urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed")),
                        urllib.error.URLError(unreachable),
+                       urllib.error.URLError(OSError(errno.ENETDOWN, "Network is down")),  # while connecting
                        urllib.error.URLError(TimeoutError("timed out")),          # connect timed out
                        urllib.error.URLError(TimeoutError(10060, "connect failed")),
                        urllib.error.URLError(ssl.SSLError(1, "handshake failure")),
@@ -366,10 +367,12 @@ class EngineNotifyOnceTest(unittest.TestCase):
         self.assertEqual(calls, 0)                       # and not again at the next check
 
     def test_could_not_connect_is_retried_and_sent_next_time(self):
-        for effect in (refused(), urllib.error.URLError(TimeoutError("timed out"))):
+        for effect in (refused(), urllib.error.URLError(TimeoutError("timed out")),
+                       urllib.error.URLError(OSError(errno.ENETDOWN, "Network is down"))):
             with self.subTest(effect=effect):
                 self.setUp()
                 self.check_owed(effect)
+                self.assertFalse(any("可能已經送到" in e["message"] for e in self.app.store.events()))
 
     def test_a_connection_cut_off_after_sending_is_not_called_unreachable(self):
         for effect in (ConnectionResetError(10054, "reset"), ssl.SSLEOFError(8, "EOF occurred"),

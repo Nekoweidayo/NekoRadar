@@ -36,21 +36,42 @@ MAX_FAILED_SHARE = 0.5
 
 class PatientHttp(Http):
     """GitHub runners share IP addresses, so Steam rate-limits them (HTTP 429) much
-    sooner than a home connection. Slow down and wait it out instead of failing."""
+    sooner than a home connection. Slow down and wait it out instead of failing.
+
+    The waiting is done once, not once per request: when a request has used up every wait
+    (15 minutes) and Steam still says 429, `limited` is set and the requests after it fail at the
+    first 429, without waiting or retrying, until one is answered again. One collector run shares
+    one PatientHttp, so its three loops (search pages, their GetItems batches, the lookup batches)
+    each give up after MAX_FAILED_IN_A_ROW quick failures. Waiting 15 minutes for each of those
+    requests would take longer than the workflow's timeout-minutes: the job would be cancelled
+    before anything was saved."""
 
     def __init__(self, waits=(60, 120, 180, 240, 300), sleep=time.sleep):
         super().__init__(min_interval=3.0, retries=2)
         self.waits, self.sleep = waits, sleep
+        self.limited = False   # Steam kept answering 429 through a whole round of waits
 
     def get_json(self, url, params=None, **kw):
         for wait in (*self.waits, None):
+            retries = self.retries
+            if self.limited:
+                self.retries = 0   # one try: no Retry-After wait inside Http.request either
             try:
-                return super().get_json(url, params, **kw)
+                answer = super().get_json(url, params, **kw)
             except HttpError as e:
-                if e.status != 429 or wait is None:
+                if e.status != 429 or wait is None or self.limited:
+                    if e.status == 429 and not self.limited:
+                        self.limited = True
+                        log.error("Steam still asks us to slow down after waiting %d minutes; "
+                                  "not waiting for the requests after this one", sum(self.waits) // 60)
                     raise
                 log.warning("Steam asked us to slow down; waiting %ds", wait)
                 self.sleep(wait)
+            else:
+                self.limited = False
+                return answer
+            finally:
+                self.retries = retries
 
 
 def load(path: Path) -> dict:
@@ -103,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     index = load(index_path)
     now = int(time.time())
 
+    # One PatientHttp for the whole run (the search and the lookup below): its `limited` state is shared.
     ctx = Context(PatientHttp(), Store(":memory:"), {})
     cfg = {"cc": args.cc, "language": "english", "params": {"specials": 1},
            "pages": args.max_pages, "page_size": 100, "only_discounted": True,
@@ -144,9 +166,10 @@ def main(argv: list[str] | None = None) -> int:
                                       "on_sale": sorted(current)}, separators=(",", ":")), encoding="utf-8")
     log.info("%d files changed", written)
     mark_saved()
-    if search.batches_stopped or lookup.batches_stopped:
-        log.error("%d store item batches in a row failed, so the rest were not asked for; the data "
-                  "collected is saved, but this run counts as failed", SteamSearch.MAX_FAILED_IN_A_ROW)
+    if search.stopped or lookup.stopped:
+        log.error("%d requests in a row failed (search pages or store item batches), so the rest were "
+                  "not asked for; the data collected is saved, but this run counts as failed",
+                  SteamSearch.MAX_FAILED_IN_A_ROW)
         return 1
     failed = len(search.failed_pages) + len(search.failed_batches) + len(lookup.failed_batches)
     tried = search.pages_done + search.batches_done + lookup.batches_done

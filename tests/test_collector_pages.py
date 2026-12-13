@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -104,6 +105,22 @@ class FakeSteam:
         return {"response": {"tags": []}}
 
 
+class OddAnswers(FakeSteam):
+    """Valid JSON that is not an object (null, a list) for the search pages and GetItems calls listed."""
+
+    def __init__(self, *a, odd_pages=None, odd_batches=None, **kw):
+        super().__init__(*a, **kw)
+        self.odd_pages, self.odd_batches = odd_pages or {}, odd_batches or {}
+
+    def get_json(self, url, params=None, **kw):
+        answer = super().get_json(url, params, **kw)
+        if url.startswith(SEARCH) and self.searched[-1] in self.odd_pages:
+            return self.odd_pages[self.searched[-1]]
+        if url.startswith(GET_ITEMS) and self.batches - 1 in self.odd_batches:
+            return self.odd_batches[self.batches - 1]
+        return answer
+
+
 class SkipFailedPagesTest(unittest.TestCase):
     def search(self, steam, skip=True, pages=10):
         ctx = Context(steam, Store(":memory:"), {})
@@ -148,6 +165,32 @@ class SkipFailedPagesTest(unittest.TestCase):
         with self.assertRaises(HttpError):
             self.search(FakeSteam(4, bad={1}), skip=False)
 
+    def test_a_page_that_is_json_but_not_an_object_is_skipped_too(self):
+        """null or a list is valid JSON, so the client does not retry it; the source treats it as
+        the unusable answer it is (bad_body) instead of stopping on an AttributeError."""
+        for odd in (None, [], [1, 2], "busy", 0):
+            with self.subTest(odd=odd):
+                steam = OddAnswers(4, odd_pages={1: odd})
+                with self.assertLogs("nekoradar.source.t", "WARNING") as logs:
+                    s, ids = self.search(steam)
+                self.assertEqual(ids, [1, 2, 3, 2001, 2002, 2003, 3001, 3002, 3003])
+                self.assertEqual((s.failed_pages, s.pages_done, s.pages_stopped), ([1], 4, False))
+                self.assertIn("search page 2/4 failed, skipped", logs.output[0])
+        with self.assertRaises(HttpError) as cm:              # the app's own sources: a temporary error
+            self.search(OddAnswers(4, odd_pages={1: None}), skip=False)
+        self.assertEqual((cm.exception.status, cm.exception.kind), (None, "bad_body"))
+        self.assertEqual(http_reason(cm.exception), "Steam 回傳的內容不完整或看不懂")
+
+    def test_stopping_early_is_flagged(self):
+        s, _ = self.search(FakeSteam(4, bad={1}))
+        self.assertFalse(s.pages_stopped or s.stopped)       # one skipped page is not "stopped"
+        with self.assertLogs("nekoradar.source.t", "WARNING"):
+            s, _ = self.search(FakeSteam(20, bad=set(range(2, 20))), pages=20)
+        self.assertTrue(s.pages_stopped and s.stopped)
+        s.ctx.http.bad = set()
+        s.targets()                                             # the next search starts clean
+        self.assertFalse(s.stopped)
+
     def test_only_an_http_error_is_skipped(self):
         """Anything else (a bug in the parsing, say) is raised even with skip_failed_pages."""
         steam = FakeSteam(4)
@@ -189,6 +232,21 @@ class SkipFailedBatchesTest(unittest.TestCase):
         self.assertEqual((s.failed_batches, s.batches_done, s.batches_stopped),
                          ([0, 1, 2, 3, 5, 6, 7, 8], 12, False))
         self.assertEqual(len(deals), 200)
+
+    def test_a_batch_that_is_json_but_not_an_object_is_skipped_too(self):
+        for odd in (None, [], "busy"):
+            with self.subTest(odd=odd):
+                steam = OddAnswers(0, odd_batches={1: odd})
+                s = self.apps(steam, 120)
+                with self.assertLogs("nekoradar.source.t", "WARNING") as logs:
+                    deals = s.fetch()
+                self.assertEqual((s.failed_batches, s.batches_done, s.stopped), ([1], 3, False))
+                self.assertEqual(len(deals), 70)
+                self.assertIn("store item batch 2/3 (50 items) failed, skipped", logs.output[0])
+        s = self.apps(OddAnswers(0, odd_batches={0: None}), 120, skip=False)
+        with self.assertRaises(HttpError) as cm:
+            s.fetch()
+        self.assertEqual(cm.exception.kind, "bad_body")
 
     def test_without_skip_a_failed_batch_fails_the_fetch(self):
         """The app's own sources: the HttpError comes out, and nothing is listed as skipped."""
@@ -366,7 +424,8 @@ class FailedBatchTest(CollectorCase):
         self.assertEqual(len(files), 100)
         self.assertEqual(index["on_sale"], files)
         self.assertEqual(self.saved, "saved=true\n")
-        self.assertTrue(any("batches in a row failed, so the rest were not asked for" in line for line in logs.output))
+        self.assertTrue(any("requests in a row failed (search pages or store item batches), so the rest "
+                            "were not asked for" in line for line in logs.output))
 
     def test_batches_failing_in_a_row_fail_the_run_whatever_the_share(self):
         """30 batches, only the last five fail: 5 of 31 requests is far under half, but five in a
@@ -375,6 +434,33 @@ class FailedBatchTest(CollectorCase):
         with self.assertLogs("collector", "ERROR"):
             code, files, _ = self.run_collector(steam)
         self.assertEqual((code, len(files), self.saved), (1, 1250, "saved=true\n"))
+
+    def test_search_pages_failing_in_a_row_fail_the_run_like_batches_do(self):
+        """10 pages, the last five fail: the search stops there (5 in a row). 5 of 10 pages + 1
+        batch is under half, but stopping early fails the run whatever the share, the same as for
+        the batches; what the first five pages found is saved first."""
+        steam = FakeSteam(10, bad={5, 6, 7, 8, 9})
+        with self.assertLogs("collector", "ERROR") as logs:
+            code, files, index = self.run_collector(steam)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(files), 15)
+        self.assertEqual(index["on_sale"], files)
+        self.assertEqual(self.saved, "saved=true\n")
+        self.assertTrue(any("requests in a row failed" in line for line in logs.output))
+        self.assertFalse(any("more than 50%" in line for line in logs.output))
+
+    def test_a_json_answer_that_is_not_an_object_does_not_end_the_run(self):
+        """Page 2 answers null and the 2nd GetItems batch answers []: both are skipped, the rest is saved."""
+        steam = OddAnswers(4, size=30, odd_pages={1: None}, odd_batches={1: []})
+        with self.assertLogs("collector", "ERROR") as logs:
+            code, files, index = self.run_collector(steam)
+        self.assertEqual(code, 0)                                   # 2 failed of 4 pages + 2 batches
+        self.assertEqual(len(files), 50)                            # 90 games found, the 2nd batch (40) lost
+        self.assertEqual(index["on_sale"], files)
+        self.assertEqual(self.saved, "saved=true\n")
+        text = "\n".join(logs.output)
+        self.assertIn("1 of 4 search pages failed and were skipped: 2", text)
+        self.assertIn("1 of 2 store item batches failed and were skipped", text)
 
     def test_exactly_half_failing_still_counts_as_a_good_run(self):
         """2 of 4 requests failed (page 2 of 2, and the one lookup batch): half is not "more than
@@ -395,6 +481,172 @@ class FailedBatchTest(CollectorCase):
         self.assertEqual(self.saved, "")
 
 
+class RateLimited:
+    """urllib.request.urlopen for a Steam that answers through a FakeSteam until the request named
+    by `since` ("page" or "batch", n: the n-th search page or GetItems call, 0-based), and HTTP 429
+    for every request from then on, whatever it asks. `until`: answers again after that many 429s."""
+
+    def __init__(self, steam, since, until=None):
+        self.steam, self.since, self.until = steam, since, until
+        self.down = False
+        self.calls = self.refused = 0
+
+    def __call__(self, req, timeout=None):
+        self.calls += 1
+        url = urllib.parse.urlsplit(req.full_url)
+        base = f"{url.scheme}://{url.netloc}{url.path}"
+        params = {k: int(v) if v.isdigit() else v for k, v in urllib.parse.parse_qsl(url.query)}
+        kind, n = self.since
+        if (kind == "page" and base.startswith(SEARCH) and params["start"] // params["count"] >= n) \
+                or (kind == "batch" and base.startswith(GET_ITEMS) and self.steam.batches >= n):
+            self.down = True
+        if self.down and self.until is not None and self.refused >= self.until:
+            self.down, self.since = False, ("never", 0)
+        if self.down:
+            self.refused += 1
+            raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, None)
+        resp = mock.MagicMock()
+        resp.__enter__.return_value.status = 200
+        resp.__enter__.return_value.read.return_value = json.dumps(self.steam.get_json(base, params)).encode("utf-8")
+        return resp
+
+
+ROUND = 60 + 120 + 180 + 240 + 300      # PatientHttp's waits for one request: 15 minutes
+TIMEOUT = 120 * 60                      # timeout-minutes of price-data.yml
+
+
+class RateLimitTest(CollectorCase):
+    """Steam answers 429 from some request on and never recovers. The collector waits its 15
+    minutes once, then gives up quickly on what is left: the run ends (and saves what it has) far
+    inside the workflow's 120 minutes. Every wait is recorded instead of slept."""
+
+    def run_limited(self, wire, index=None):
+        self.waited, self.patient = [], []
+        self.made = []
+        real = price_collector.PatientHttp
+
+        def patient():
+            self.made.append(real(sleep=self.patient.append))
+            return self.made[-1]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        data = Path(tmp.name)
+        (data / "steam").mkdir(parents=True)
+        if index is not None:
+            (data / "steam" / "tw-index.json").write_text(json.dumps({"on_sale": index}), encoding="utf-8")
+        output = data / "github_output"
+        output.write_text("", encoding="utf-8")
+        with mock.patch.object(price_collector, "PatientHttp", patient), \
+                mock.patch("urllib.request.urlopen", side_effect=wire), \
+                mock.patch("time.sleep", side_effect=self.waited.append), \
+                mock.patch("random.random", return_value=0.5), \
+                mock.patch.dict("os.environ", {"GITHUB_OUTPUT": str(output)}), \
+                mock.patch.object(price_collector.logging, "basicConfig"), \
+                self.assertLogs("collector", "ERROR") as logs, self.assertLogs("nekoradar", "WARNING"):
+            code = price_collector.main(["--data", str(data), "--max-pages", "10"])
+        self.saved = output.read_text(encoding="utf-8")
+        self.logs = "\n".join(logs.output)
+        files = sorted(int(p.stem) for p in (data / "steam" / "tw").glob("*.json"))
+        written = json.loads((data / "steam" / "tw-index.json").read_text(encoding="utf-8")) \
+            if (data / "steam" / "tw-index.json").exists() else None
+        return code, files, written
+
+    def check_waits(self):
+        """One round of patient waits, once; everything slept together stays far under the timeout."""
+        self.assertEqual(len(self.made), 1)                         # one PatientHttp for the whole run
+        self.assertEqual(self.patient, [60, 120, 180, 240, 300])
+        total = sum(self.patient) + sum(self.waited)
+        self.assertLess(total, 25 * 60, f"waited {total / 60:.0f} minutes")
+        self.assertLess(total, TIMEOUT / 4)
+        self.assertIn("Steam still asks us to slow down after waiting 15 minutes", self.logs)
+        return total
+
+    def test_429_from_the_middle_of_the_search_batches(self):
+        """6 pages of 100: 12 batches. From the 5th batch on Steam only says 429: it is waited for
+        once (15 minutes), the next four fail at once, the search stops, and the lookup of the
+        games that left the sale list fails just as fast. The 200 games that came are saved."""
+        steam = FakeSteam(6, size=100)
+        wire = RateLimited(steam, ("batch", 4))
+        code, files, index = self.run_limited(wire, index=list(range(9001, 9121)))
+        self.check_waits()
+        self.assertEqual(steam.batches, 4)
+        self.assertEqual((code, len(files), self.saved), (1, 200, "saved=true\n"))
+        self.assertEqual(index["on_sale"], sorted([*files, *range(9001, 9121)]))   # the lookup failed: kept
+        # the waited-for batch: 6 rounds of 3 tries; then 4 batches and 3 lookup batches, 1 try each
+        self.assertEqual(wire.refused, 6 * 3 + 4 + 3)
+
+    def test_429_for_the_last_few_batches_only(self):
+        """Only the 11th and 12th batch (and then the lookup) get 429: not five in a row, so nothing
+        stops early, but the second one must not wait another 15 minutes."""
+        steam = FakeSteam(6, size=100)
+        wire = RateLimited(steam, ("batch", 10))
+        code, files, index = self.run_limited(wire, index=list(range(9001, 9121)))
+        self.check_waits()
+        self.assertEqual((code, len(files), self.saved), (0, 500, "saved=true\n"))   # 5 failed of 6 + 12 + 3
+        self.assertEqual(index["on_sale"], sorted([*files, *range(9001, 9121)]))
+        self.assertEqual(wire.refused, 6 * 3 + 1 + 3)
+
+    def test_429_from_the_last_search_pages_on(self):
+        """The 8th page and everything after it gets 429: three pages fail (one waited for), then
+        the batches fail at once and stop after five. Nothing came, so nothing is touched, and the
+        run ends in about 15 minutes instead of 15 minutes per page and batch."""
+        steam = FakeSteam(10, size=100)
+        wire = RateLimited(steam, ("page", 7))
+        code, files, index = self.run_limited(wire)
+        total = self.check_waits()
+        self.assertEqual((code, files, index, self.saved), (1, [], None, ""))
+        self.assertEqual(steam.searched, list(range(7)))
+        # 3 pages (the first waited for: 6 rounds of 3 tries), the tag list, then 5 of the 14 batches
+        self.assertEqual(wire.refused, 6 * 3 + 2 + 1 + 5)
+        self.assertGreater(TIMEOUT / total, 4)
+
+    def test_without_the_shared_state_the_same_run_would_pass_the_timeout(self):
+        """What the three tests above guard against, in numbers: every request waiting its own 15
+        minutes (3 pages + 5 batches here) is 2 hours of waiting alone."""
+        self.assertGreaterEqual((3 + 5) * ROUND, TIMEOUT)
+
+    def test_an_answer_ends_the_limited_state(self):
+        """Steam answers again after a while: the next 429 is waited for patiently again."""
+        waits = []
+        http = price_collector.PatientHttp(sleep=waits.append)
+        steam = FakeSteam(3)
+        wire = RateLimited(steam, ("page", 0), until=6 * 3 + 2)     # one whole round, and two requests more
+
+        def ask(page=0):
+            return http.get_json(SEARCH, {"start": page * 3, "count": 3})
+        with mock.patch("urllib.request.urlopen", side_effect=wire), mock.patch("time.sleep"), \
+                self.assertLogs("collector", "WARNING"), self.assertLogs("nekoradar.net", "WARNING"):
+            with self.assertRaises(HttpError):
+                ask()                                               # waits the whole round
+            self.assertTrue(http.limited)
+            self.assertEqual((waits, wire.calls), ([60, 120, 180, 240, 300], 18))
+            for _ in range(2):
+                with self.assertRaises(HttpError) as cm:
+                    ask()                                           # 1 try each, no wait
+                self.assertEqual(cm.exception.status, 429)
+            self.assertEqual((len(waits), wire.calls, http.retries), (5, 20, 2))
+            self.assertEqual(ask()["total_count"], 9)               # Steam is back
+            self.assertFalse(http.limited)
+            wire.since, wire.until = ("page", 1), wire.refused + 3  # 429 again, for one request's 3 tries
+            self.assertEqual(ask(1)["total_count"], 9)              # waited 60 s for it, then answered
+        self.assertEqual(waits, [60, 120, 180, 240, 300, 60])
+        self.assertFalse(http.limited)
+
+    def test_other_errors_do_not_start_or_end_the_limited_state(self):
+        http = price_collector.PatientHttp(sleep=lambda s: None)
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=urllib.error.HTTPError("u", 503, "Unavailable", {}, None)) as urlopen, \
+                mock.patch("time.sleep"), self.assertLogs("nekoradar.net", "WARNING"):
+            with self.assertRaises(HttpError):
+                http.get_json(SEARCH, {"start": 0, "count": 3})
+            self.assertEqual((http.limited, urlopen.call_count), (False, 3))
+            http.limited = True
+            with self.assertRaises(HttpError):
+                http.get_json(SEARCH, {"start": 0, "count": 3})
+        self.assertTrue(http.limited)                               # only an answer ends it
+        self.assertEqual((urlopen.call_count, http.retries), (4, 2))
+
+
 class WorkflowTest(unittest.TestCase):
     def test_a_failed_collect_is_committed_then_fails_the_run(self):
         wf = (ROOT / ".github" / "workflows" / "price-data.yml").read_text(encoding="utf-8")
@@ -405,6 +657,7 @@ class WorkflowTest(unittest.TestCase):
         commit = wf[wf.index("name: Commit"):wf.index("git push origin HEAD:price-data")]
         self.assertIn("if: steps.collect.outputs.saved == 'true'", commit)   # never after a crash
         self.assertIn("committed only if the collector finished writing (saved=true)", wf[last:])
+        self.assertIn(f"timeout-minutes: {TIMEOUT // 60}", wf)      # what RateLimitTest measures against
 
 
 if __name__ == "__main__":

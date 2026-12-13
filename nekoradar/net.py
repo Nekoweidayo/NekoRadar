@@ -74,7 +74,7 @@ def _failure_kind(e: BaseException) -> str:
 
 # Methods that may be sent again without doing the thing twice (RFC 9110 idempotent methods).
 _IDEMPOTENT = ("GET", "HEAD", "OPTIONS", "PUT", "DELETE")
-_UNREACHABLE = {errno.ENETUNREACH, errno.EHOSTUNREACH}
+_UNREACHABLE = {errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN}  # no way to the host: nothing left this computer
 
 
 def _never_sent(e: BaseException) -> bool:

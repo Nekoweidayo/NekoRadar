@@ -1,17 +1,24 @@
 """Epic auto-claim (sign-in, checkout, consent, kind choice) is gone; Epic giveaways are still
 found and announced with their store page link. What an earlier build left behind (settings in
 config.toml, kv rows, 紀錄 lines) must load without errors and stay where it is."""
+import copy
 import json
+import os
 import re
 import tempfile
+import tomllib
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
-from helpers import ROOT, FakeHttp
+from helpers import ROOT, FakeHttp, fixture
 
 from nekoradar.config import DEFAULT_SETTINGS, load
 from nekoradar.engine import App
 from nekoradar.gui.api import Api
+from nekoradar.notifiers.discord import DiscordWebhook
+from nekoradar.notifiers.toast import WindowsToast
 from nekoradar.store import Store
 
 CONFIG = """
@@ -131,19 +138,99 @@ const drawn = (e) => eventItems(e).map((n) => ({ tag: n.tag, text: n.kids.map((k
                          [[{"tag": "button", "text": "打開商店頁面", "label": "打開《Old Free Game》的商店頁面"}]])
 
 
+FEED = "https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions"
+SLUG = "ghostrunner-2"
+PAGE = f"https://store.epicgames.com/zh-Hant/p/{SLUG}"
+
+
+def feed_with_a_free_game():
+    """The fixture feed with one ordinary product (it has a store page slug) free to keep right now."""
+    data = copy.deepcopy(fixture("epic_promotions.json"))
+    game = next(e for e in data["data"]["Catalog"]["searchStore"]["elements"] if e.get("productSlug") == SLUG)
+    day = lambda n: (datetime.now(timezone.utc) + timedelta(days=n)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    game["promotions"] = {"upcomingPromotionalOffers": [], "promotionalOffers": [{"promotionalOffers": [
+        {"startDate": day(-1), "endDate": day(6), "discountSetting": {"discountType": "PERCENTAGE", "discountPercentage": 0}}]}]}
+    game["price"]["totalPrice"]["discountPrice"] = 0
+    return data
+
+
 class StillNotifiesTest(Base):
-    def test_an_epic_giveaway_is_announced_with_its_store_page_link(self):
-        app = self.make()
+    def scan_lines(self, app):
         rep = app.scan()
         self.assertEqual(rep.errors, {})
         lines = [json.loads(x) for x in (self.dir / "out.jsonl").read_text(encoding="utf-8").splitlines()]
-        epic = [d for line in lines for d in line.get("deals", [line]) if d.get("store") in ("epic", "Epic")]
+        return [d for line in lines for d in line.get("deals", [line]) if d.get("store") in ("epic", "Epic")]
+
+    def test_an_epic_giveaway_is_announced_with_its_store_page_link(self):
+        epic = self.scan_lines(self.make())
         self.assertTrue(epic)
         for d in epic:
             self.assertRegex(d["url"], r"^https://store\.epicgames\.com/")
             self.assertNotIn("purchase", d["url"])   # the store page, not a checkout page
         text = (self.dir / "out.txt").read_text(encoding="utf-8")
         self.assertIn("https://store.epicgames.com/", text)   # the default template prints {url}
+
+    def test_a_giveaway_with_a_store_page_links_to_that_page(self):
+        """An ordinary product (not a mystery slot): the link is its own /p/<slug> page."""
+        app = self.make()
+        app.http.routes[FEED] = feed_with_a_free_game()
+        game = [d for d in self.scan_lines(app) if d["url"].endswith("/" + SLUG)]
+        self.assertEqual(len(game), 1)
+        self.assertEqual(game[0]["url"], PAGE)
+        self.assertTrue(game[0]["free_to_keep"])
+        for word in ("purchase", "checkout", "offers="):
+            self.assertNotIn(word, game[0]["url"])
+        self.assertIn(PAGE, (self.dir / "out.txt").read_text(encoding="utf-8"))
+
+    def values(self):
+        app = self.make()
+        app.http.routes[FEED] = feed_with_a_free_game()
+        app.scan()
+        deal = next(d for d in app.store.active_deals() if d.url == PAGE)
+        return app.values(deal)
+
+    def test_the_windows_notification_opens_the_deal_s_page(self):
+        v = self.values()
+        toast = WindowsToast("t", {"type": "windows_toast"}, FakeHttp(), self.dir)
+        one = toast.build("free", [v])
+        self.assertEqual([t["url"] for t in one], [PAGE])
+        other = {**v, "title": "Other", "url": "https://store.epicgames.com/zh-Hant/p/other"}
+        many = toast.build("free", [v, other])   # more than max_each: one summary, opening the first
+        self.assertEqual([t["url"] for t in many], [PAGE])
+
+    def test_the_discord_embed_links_to_the_deal_s_page(self):
+        v = self.values()
+        discord = DiscordWebhook("d", {"type": "discord_webhook", "url": "https://discord.invalid/hook"}, FakeHttp(), self.dir)
+        self.assertEqual(discord.embed("free", v)["url"], v["url"])
+        self.assertEqual(v["url"], PAGE)
+
+
+class SavingKeepsOldKeysTest(unittest.TestCase):
+    def test_saving_from_the_settings_page_keeps_the_old_epic_keys(self):
+        """The window saves the whole config back: the keys nothing reads any more stay in the file."""
+        from nekoradar.gui.app import Controller
+        tags = ["epic-tag:1216", "epic-cat:addons"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.toml"
+            path.write_text(CONFIG.format(old=f"auto_claim_epic = true\nauto_claim_epic_tags = {json.dumps(tags)}"),
+                            encoding="utf-8")
+            env = {"NEKORADAR_HOME": tmp, "NEKORADAR_CONFIG": str(path)}
+            with mock.patch.dict(os.environ, env):
+                c = Controller()
+                try:
+                    self.assertIsNone(c.config_error)
+                    api = Api(c)
+                    raw = copy.deepcopy(api.get_config()["config"])
+                    raw["settings"]["quiet_hours"] = "23:30-08:00"
+                    self.assertTrue(api.save_config(raw).get("ok"))
+                    self.assertIsNone(c.config_error)
+                    saved = tomllib.loads(path.read_text(encoding="utf-8"))["settings"]
+                    self.assertEqual(saved["quiet_hours"], "23:30-08:00")   # the change was written
+                    self.assertIs(saved["auto_claim_epic"], True)
+                    self.assertEqual(saved["auto_claim_epic_tags"], tags)
+                finally:
+                    if c.store is not None:
+                        c.store.close()
 
 
 class DependenciesTest(unittest.TestCase):

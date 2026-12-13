@@ -414,7 +414,7 @@ class SteamTerms(SteamSource):
             self.step(f"搜尋「{term}」（第 {n + 1}/{len(terms)} 個關鍵字）", 0.3 * n / len(terms))
             params = {"term": term, "specials": 1, "cc": self.cfg["cc"], "l": self.cfg["language"],
                       "infinite": 1, "json": 1, "start": 0, "count": int(self.cfg["per_term"])}
-            data = self.ctx.http.get_json(SEARCH, params)
+            data = _answer(self.ctx.http.get_json(SEARCH, params), SEARCH)
             ids += [r["appid"] for r in parse_search_html(data.get("results_html", ""))]
             others += parse_search_others(data.get("results_html", ""))
         return ids, others
@@ -457,7 +457,7 @@ class SteamWishlist(SteamSource):
         steamid = who["steamid"]
         if who["via"] == "invalid":
             raise ValueError("steam_wishlist 需要 17 位數的 steamid")
-        data = self.ctx.http.get_json(WISHLIST, {"steamid": steamid})
+        data = _answer(self.ctx.http.get_json(WISHLIST, {"steamid": steamid}), WISHLIST)
         items = (data.get("response") or {}).get("items") or []
         if not items:
             self.log.warning("願望清單是空的，或個人檔案的遊戲詳細資料不是公開")

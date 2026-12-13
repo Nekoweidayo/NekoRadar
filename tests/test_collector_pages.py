@@ -17,7 +17,7 @@ import price_collector  # noqa: E402
 from nekoradar.engine import http_detail, http_reason  # noqa: E402
 from nekoradar.net import Http, HttpError  # noqa: E402
 from nekoradar.sources import Context  # noqa: E402
-from nekoradar.sources.steam import GET_ITEMS, SEARCH, SteamApps, SteamSearch  # noqa: E402
+from nekoradar.sources.steam import GET_ITEMS, SEARCH, WISHLIST, SteamApps, SteamSearch, SteamTerms, SteamWishlist  # noqa: E402
 from nekoradar.store import Store  # noqa: E402
 
 
@@ -197,6 +197,40 @@ class SkipFailedPagesTest(unittest.TestCase):
         with mock.patch("nekoradar.sources.steam.parse_search_html", side_effect=TypeError("a bug")):
             with self.assertRaises(TypeError):
                 self.search(steam)
+
+
+class OtherSourcesOddAnswerTest(unittest.TestCase):
+    """The app's other Steam sources: JSON that is not an object is the same temporary error
+    ("bad_body") as an empty answer, not an AttributeError."""
+
+    def source(self, cls, cfg, answer):
+        asked = []
+
+        class Steam:
+            def get_json(self, url, params=None, **kw):
+                asked.append(url)
+                return answer
+        ctx = Context(Steam(), Store(":memory:"), {})
+        self.addCleanup(ctx.store.close)
+        return cls("t", cfg, ctx), asked
+
+    def test_name_search_and_wishlist(self):
+        cases = [(SteamTerms, {"terms": ["Hollow Knight", "Celeste"]}, SEARCH),
+                 (SteamWishlist, {"steamid": "76561198000000001"}, WISHLIST)]
+        for cls, cfg, url in cases:
+            for odd in (None, [], "busy"):
+                with self.subTest(source=cls.__name__, odd=odd):
+                    s, asked = self.source(cls, cfg, odd)
+                    with self.assertRaises(HttpError) as cm:
+                        s.app_ids()
+                    e = cm.exception
+                    self.assertEqual((e.status, e.kind, e.url), (None, "bad_body", url))
+                    self.assertEqual(http_reason(e), "Steam 回傳的內容不完整或看不懂")
+                    self.assertEqual(asked, [url])            # the first answer ends it
+            with self.subTest(source=cls.__name__, odd="an object"):
+                s, _ = self.source(cls, cfg, {})              # an object with nothing in it is fine
+                with self.assertNoLogs("nekoradar.source.t", "ERROR"):
+                    self.assertEqual(s.app_ids(), [])
 
 
 class SkipFailedBatchesTest(unittest.TestCase):
@@ -506,10 +540,11 @@ class RateLimited:
     by `since` ("page" or "batch", n: the n-th search page or GetItems call, 0-based), and HTTP 429
     for every request from then on, whatever it asks. `until`: answers again after that many 429s."""
 
-    def __init__(self, steam, since, until=None):
+    def __init__(self, steam, since, until=None, nulls=()):
         self.steam, self.since, self.until = steam, since, until
+        self.nulls = set(nulls)   # while down, these requests (1 = the first one refused) get 200 and `null`
         self.down = False
-        self.calls = self.refused = 0
+        self.calls = self.refused = self.odd = 0
 
     def __call__(self, req, timeout=None):
         self.calls += 1
@@ -522,12 +557,37 @@ class RateLimited:
             self.down = True
         if self.down and self.until is not None and self.refused >= self.until:
             self.down, self.since = False, ("never", 0)
+        resp = mock.MagicMock()
+        resp.__enter__.return_value.status = 200
+        if self.down and self.refused + self.odd + 1 in self.nulls:
+            self.odd += 1
+            resp.__enter__.return_value.read.return_value = b"null"
+            return resp
         if self.down:
             self.refused += 1
             raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, None)
+        resp.__enter__.return_value.read.return_value = json.dumps(self.steam.get_json(base, params)).encode("utf-8")
+        return resp
+
+
+class RefusedAtFirst:
+    """urlopen for a Steam that says 429 to the first 3 tries of every request (one Http.request
+    with its 2 retries), then answers it: every request costs one patient wait of 60 seconds."""
+
+    def __init__(self, steam):
+        self.steam, self.tries, self.refused = steam, {}, 0
+
+    def __call__(self, req, timeout=None):
+        n = self.tries[req.full_url] = self.tries.get(req.full_url, 0) + 1
+        if n <= 3:
+            self.refused += 1
+            raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, None)
+        url = urllib.parse.urlsplit(req.full_url)
+        params = {k: int(v) if v.isdigit() else v for k, v in urllib.parse.parse_qsl(url.query)}
         resp = mock.MagicMock()
         resp.__enter__.return_value.status = 200
-        resp.__enter__.return_value.read.return_value = json.dumps(self.steam.get_json(base, params)).encode("utf-8")
+        resp.__enter__.return_value.read.return_value = json.dumps(
+            self.steam.get_json(f"{url.scheme}://{url.netloc}{url.path}", params)).encode("utf-8")
         return resp
 
 
@@ -619,6 +679,98 @@ class RateLimitTest(CollectorCase):
         # 3 pages (the first waited for: 6 rounds of 3 tries), the tag list, then 5 of the 14 batches
         self.assertEqual(wire.refused, 6 * 3 + 2 + 1 + 5)
         self.assertGreater(TIMEOUT / total, 4)
+
+    def test_a_null_answer_between_429s_does_not_start_the_waiting_again(self):
+        """429 for a whole round, then one request gets 200 and `null`, then 429 again. `null` is
+        not Steam letting requests through: the limited state stays, and the 429s after it are not
+        waited for. (Taken as a success, every null would buy the next request its own 15 minutes.)"""
+        for nulls in ({19}, {19, 21, 23, 25}):                      # the 18 before: the round's 6 x 3 tries
+            with self.subTest(nulls=nulls):
+                steam = FakeSteam(6, size=100)
+                wire = RateLimited(steam, ("batch", 4), nulls=nulls)
+                code, files, index = self.run_limited(wire, index=list(range(9001, 9121)))
+                self.check_waits()                                  # one round, once
+                self.assertEqual(wire.odd, len(nulls))
+                self.assertTrue(self.made[0].limited)
+                self.assertEqual(steam.batches, 4)                  # a null is no answer: nothing came of it
+                self.assertEqual((code, len(files), self.saved), (1, 200, "saved=true\n"))
+                self.assertEqual(wire.refused + wire.odd, 6 * 3 + 4 + 3)
+
+    def test_a_null_answer_is_a_failed_request_for_the_collector(self):
+        http = price_collector.PatientHttp(sleep=lambda s: None)
+        for body in (b"null", b"[]", b"[1, 2]", b'"busy"', b"0"):
+            with self.subTest(body=body):
+                http.limited = True
+                with mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: response(body)) as urlopen, \
+                        mock.patch("time.sleep"):
+                    with self.assertRaises(HttpError) as cm:
+                        http.get_json(SEARCH, {"start": 0, "count": 3})
+                self.assertEqual((cm.exception.status, cm.exception.kind), (None, "bad_body"))
+                self.assertTrue(http.limited)                       # not an answer that ends it
+                self.assertEqual(urlopen.call_count, 1)             # valid JSON: nothing to retry
+        with mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: response(b"{}")), mock.patch("time.sleep"):
+            self.assertEqual(http.get_json(SEARCH, {"start": 0, "count": 3}), {})
+        self.assertFalse(http.limited)                              # an object does
+
+    def test_the_whole_run_waits_no_longer_than_its_budget(self):
+        """Steam refuses every request at first and answers it after one 60-second wait, so no
+        request ever uses up a whole round. 10 pages, the tag list, 20 batches and 6 lookup batches
+        would be 37 waits; after 35 minutes of them the collector stops waiting for good: the last
+        two lookup batches fail at their first 429, and everything collected is saved."""
+        steam = FakeSteam(10, size=100)
+        wire = RefusedAtFirst(steam)
+        gone = list(range(20001, 20301))                            # 6 lookup batches
+        code, files, index = self.run_limited(wire, index=gone)
+        http = self.made[0]
+        budget = price_collector.PatientHttp.BUDGET
+        self.assertEqual(budget, 35 * 60)
+        self.assertEqual(self.patient, [60] * 35)
+        self.assertEqual((http.waited, http.spent, http.limited), (budget, True, True))
+        total = sum(self.patient) + sum(self.waited)
+        self.assertLessEqual(sum(self.patient), budget + ROUND)
+        self.assertLess(total, TIMEOUT / 2, f"waited {total / 60:.0f} minutes")
+        self.assertIn("waited 35 minutes for Steam's rate limit in this run; not waiting any more", self.logs)
+        self.assertEqual(wire.refused, 35 * 3 + 2)                  # the last two: one try each
+        self.assertEqual((code, len(files), self.saved), (0, 1000 + 200, "saved=true\n"))
+        self.assertEqual(index["on_sale"], sorted([*range(1, 101), *[p * 1000 + n for p in range(1, 10) for n in range(1, 101)],
+                                                   *gone]))          # still discounted, or not looked up: kept
+
+    def test_a_spent_budget_stays_limited_after_an_answer(self):
+        waits = []
+        http = price_collector.PatientHttp(sleep=waits.append, budget=120)
+        steam = FakeSteam(3)
+        wire = RefusedAtFirst(steam)
+
+        def ask(page):
+            return http.get_json(SEARCH, {"start": page * 3, "count": 3})
+        with mock.patch("urllib.request.urlopen", side_effect=wire), mock.patch("time.sleep"), \
+                self.assertLogs("collector", "WARNING") as logs, self.assertLogs("nekoradar.net", "WARNING"):
+            self.assertEqual(ask(0)["total_count"], 9)
+            self.assertEqual((http.waited, http.spent, http.limited), (60, False, False))
+            self.assertEqual(ask(1)["total_count"], 9)              # the 2nd wait spends the budget; then answered
+            self.assertEqual((http.waited, http.spent, http.limited), (120, True, True))
+            with self.assertRaises(HttpError) as cm:
+                ask(2)                                              # refused: not waited for any more
+            self.assertEqual(cm.exception.status, 429)
+            self.assertEqual(ask(1)["total_count"], 9)              # an answer does not end it now
+            self.assertTrue(http.limited)
+        self.assertEqual(waits, [60, 60])
+        self.assertEqual(sum("not waiting any more" in line for line in logs.output), 1)
+
+    def test_while_limited_other_errors_are_tried_once_too(self):
+        """Not only a 429: while Steam is turning the runner away, a 503 or a timeout is not
+        retried either (written down in PatientHttp's docstring)."""
+        http = price_collector.PatientHttp(sleep=lambda s: None)
+        for error in (urllib.error.HTTPError("u", 503, "Unavailable", {}, None), TimeoutError("timed out")):
+            with self.subTest(error=error):
+                for limited, tries in ((False, 3), (True, 1)):
+                    http.limited = limited
+                    with mock.patch("urllib.request.urlopen", side_effect=error) as urlopen, mock.patch("time.sleep"), \
+                            self.assertLogs("nekoradar.net", "WARNING") if not limited else self.assertNoLogs("collector", "ERROR"):
+                        with self.assertRaises(HttpError):
+                            http.get_json(SEARCH, {"start": 0, "count": 3})
+                    self.assertEqual((urlopen.call_count, http.limited, http.retries), (tries, limited, 2))
+        self.assertIn("tried once only, whatever goes wrong", " ".join(price_collector.PatientHttp.__doc__.split()))
 
     def test_without_the_shared_state_the_same_run_would_pass_the_timeout(self):
         """What the three tests above guard against, in numbers: every request waiting its own 15

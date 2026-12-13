@@ -40,16 +40,30 @@ class PatientHttp(Http):
 
     The waiting is done once, not once per request: when a request has used up every wait
     (15 minutes) and Steam still says 429, `limited` is set and the requests after it fail at the
-    first 429, without waiting or retrying, until one is answered again. One collector run shares
-    one PatientHttp, so its three loops (search pages, their GetItems batches, the lookup batches)
+    first 429, without waiting, until one is answered again. One collector run shares one
+    PatientHttp, so its three loops (search pages, their GetItems batches, the lookup batches)
     each give up after MAX_FAILED_IN_A_ROW quick failures. Waiting 15 minutes for each of those
     requests would take longer than the workflow's timeout-minutes: the job would be cancelled
-    before anything was saved."""
+    before anything was saved.
 
-    def __init__(self, waits=(60, 120, 180, 240, 300), sleep=time.sleep):
+    - While limited, every request is tried once only, whatever goes wrong (a 5xx or a timeout
+      too, not just a 429): Steam is turning this runner away, so it is asked as little as possible.
+    - Only a JSON object ends the limited state. Steam also answers a busy runner with 200 and
+      `null`; that is no sign it is letting requests through again, and it is raised as the same
+      "bad_body" HttpError the sources skip.
+    - The whole run waits at most `budget` seconds for 429s (35 minutes), plus the round that
+      was under way when it ran out. After that it stays limited for good, so a Steam that lets
+      one request through after every wait cannot stretch the run past the timeout either.
+      (Counted: the waits made here, not the few seconds between Http.request's own retries.)"""
+
+    BUDGET = 35 * 60
+
+    def __init__(self, waits=(60, 120, 180, 240, 300), sleep=time.sleep, budget=BUDGET):
         super().__init__(min_interval=3.0, retries=2)
-        self.waits, self.sleep = waits, sleep
-        self.limited = False   # Steam kept answering 429 through a whole round of waits
+        self.waits, self.sleep, self.budget = waits, sleep, budget
+        self.limited = False   # Steam kept answering 429 through a whole round of waits (or the budget is spent)
+        self.waited = 0        # seconds waited for 429s so far, this run
+        self.spent = False     # waited >= budget: limited stays set
 
     def get_json(self, url, params=None, **kw):
         for wait in (*self.waits, None):
@@ -58,6 +72,8 @@ class PatientHttp(Http):
                 self.retries = 0   # one try: no Retry-After wait inside Http.request either
             try:
                 answer = super().get_json(url, params, **kw)
+                if not isinstance(answer, dict):
+                    raise HttpError(url, None, f"回應不是 JSON 物件（{type(answer).__name__}）", kind="bad_body")
             except HttpError as e:
                 if e.status != 429 or wait is None or self.limited:
                     if e.status == 429 and not self.limited:
@@ -67,8 +83,13 @@ class PatientHttp(Http):
                     raise
                 log.warning("Steam asked us to slow down; waiting %ds", wait)
                 self.sleep(wait)
+                self.waited += wait
+                if self.waited >= self.budget and not self.spent:
+                    self.spent = self.limited = True
+                    log.error("waited %d minutes for Steam's rate limit in this run; not waiting any more",
+                              self.waited // 60)
             else:
-                self.limited = False
+                self.limited = self.spent
                 return answer
             finally:
                 self.retries = retries

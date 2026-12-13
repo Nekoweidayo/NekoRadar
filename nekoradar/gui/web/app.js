@@ -283,12 +283,12 @@ VIEWS.deals = () => {
   if (!S.deals.length) {
     if (S.state?.config_error) return h("div", { class: "empty" }, h("b", {}, "設定檔有錯誤"), "請看上方的說明，修正後才會繼續檢查。");
     if (S.dealsFailed) {
-      // One button to try again on the screen: the notice above has 重新載入 when it is showing
-      // (it reloads everything, this list too); otherwise the one here.
-      const again = S.bootTrouble ? "上方的「重新載入」" : "「再讀一次特價」";
+      // When the notice above already lists this list, its 重新載入 is the one button for it
+      // (it reloads everything). Otherwise (no notice, or one about other parts) the button is here.
+      const above = !!S.bootTrouble?.keys.includes("deals");
       return h("div", { class: "empty" }, h("b", {}, "特價清單暫時讀不到"),
-        `按${again}再試一次；一直這樣的話，請在右下角系統匣的 NekoRadar 貓咪圖示按右鍵，選「結束」，再重新開啟。`,
-        S.bootTrouble ? null : h("div", {}, h("button", { class: "btn primary", onclick: () => reloadDeals() }, "再讀一次特價")));
+        `按${above ? "上方的「重新載入」" : "「再讀一次特價」"}再試一次；一直這樣的話，請在右下角系統匣的 NekoRadar 貓咪圖示按右鍵，選「結束」，再重新開啟。`,
+        above ? null : h("div", {}, h("button", { class: "btn primary", onclick: () => reloadDeals() }, "再讀一次特價")));
     }
     return h("div", { class: "empty" }, h("b", {}, "還沒有特價資料"),
       "按「立即檢查」抓取 Steam 和 Epic 目前的特價，大約要半分鐘。",
@@ -2155,11 +2155,7 @@ function bootRecovered(key) {
   const t = S.bootTrouble;
   if (!t || t.fatal || !t.keys.includes(key)) return;
   const rest = bootParts().filter((p) => p.key !== key && t.keys.includes(p.key));
-  if (!rest.length) {
-    S.bootTrouble = null; $("#boot-notice").hidden = true;
-    if (S.dealsFailed && S.view === "deals") rerender();  // its empty state pointed at the notice's button
-    return;
-  }
+  if (!rest.length) { S.bootTrouble = null; $("#boot-notice").hidden = true; return; }
   showBootTrouble(bootTrouble(rest, null));
 }
 // The 30-second refresh also tries the parts the notice still lists again (the check state is

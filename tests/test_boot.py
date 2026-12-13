@@ -113,6 +113,20 @@ class BootLoadTest(unittest.TestCase):
         self.assertTrue(r["trouble"]["text"].startswith("讀不到 Steam 登入狀態、Epic 狀態、檢查狀態，"))
         self.assertEqual(r["deals"], ANSWERS["deals"]["deals"])
 
+    def test_no_part_toasts_its_own_error_while_booting(self):
+        """Each of the six, one at a time, answering {"error": ...}: that part is listed (fatal
+        for the program info and the settings) and no toast shows."""
+        parts = {"info": "info", "get_config": "config", "steam_status": "steam", "epic_status": "epic",
+                 "state": "state", "deals": "deals"}
+        self.assertEqual(sorted(parts), sorted(ANSWERS))
+        for name, key in parts.items():
+            with self.subTest(call=name):
+                r = page(LOAD, {name: "error"})
+                self.assertEqual(r["failed"], [key])
+                self.assertEqual(r["toasts"], [])
+                self.assertEqual(r["trouble"]["fatal"], key in ("info", "config"))
+                self.assertEqual(sorted(r["started"]), sorted(ANSWERS))   # the other five were still asked
+
     def test_without_settings_or_info_the_page_says_what_to_do(self):
         for name, key in (("get_config", "config"), ("info", "info")):
             with self.subTest(name=name):
@@ -291,6 +305,25 @@ done({ seen, stillNotice, alone: [buttons(alone), text(alone)] });
         self.assertIn("按「再讀一次特價」再試一次", r["alone"][1])
         self.assertNotIn("重新載入", r["alone"][1])
 
+    def test_a_notice_about_other_parts_leaves_the_deals_page_its_own_button(self):
+        """The notice only points at its 重新載入 for the list when it lists the list. A notice
+        about Steam's state says nothing of the deals, so the page keeps 再讀一次特價."""
+        r = page("""
+const buttons = (x) => (x && typeof x === "object" ? (x.tag === "button" ? [text(x)] : (x.kids || []).flatMap(buttons)) : []);
+const loaded = await bootLoad();
+S.config = loaded.config.config; S.info = loaded.info;
+showBootTrouble(bootTrouble(loaded.failed, null));
+together = false; failures = { deals: "throw", steam_status: "throw" };
+await reloadDeals();                                   // the list fails later
+const p = VIEWS.deals();
+done({ keys: S.bootTrouble.keys, notice: text($("#boot-notice")), page: buttons(p), words: text(p) });
+""", {"steam_status": "throw"})
+        self.assertEqual(r["keys"], ["steam"])
+        self.assertTrue(r["notice"].startswith("讀不到 Steam 登入狀態，"))
+        self.assertEqual(r["page"], ["再讀一次特價"])
+        self.assertIn("按「再讀一次特價」再試一次", r["words"])
+        self.assertNotIn("上方", r["words"])
+
     def test_the_fatal_message_has_the_main_button_and_the_notice_a_small_one(self):
         r = page("""
 const button = (x) => (x.tag === "button" ? x : (x.kids || []).filter((k) => k && typeof k === "object").map(button).find(Boolean));
@@ -433,6 +466,43 @@ done({{ shown, still, redraws: drawn - before[0], badge: badges - before[1], vie
                 self.assertEqual(r["view"], f"{name} page {1 + redraws}")
                 self.assertTrue(r["notice"])                         # the part loaded: the notice is gone
                 self.assertEqual(r["toasts"], [])
+
+    def test_the_state_refresh_failing_after_the_start_says_so(self):
+        """Booted with nothing wrong; then the 30-second refresh's own call (the check state)
+        answers {"error": ...}: that is not a boot part being retried, so it toasts."""
+        r = self.booted("""
+const before = [toasts.length, S.bootTrouble ?? null];
+failures = { state: "error" };
+intervals[0][0](); await settle();
+done({ before, asked: asked(), toasts, notice: $("#boot-notice").hidden });
+""", {})
+        self.assertEqual(r["before"], [0, None])
+        self.assertEqual(r["asked"], ["state"])
+        self.assertEqual(r["toasts"], ["設定尚未載入"])
+        self.assertTrue(r["notice"])                                 # no notice comes up for it
+
+    def test_the_deals_page_keeps_its_button_when_the_notice_about_steam_goes(self):
+        """The notice lists only Steam's state; the list fails later, on the deals page. Steam's
+        state then loads and the notice goes: the page, drawn again, has 再讀一次特價."""
+        r = self.booted("""
+const buttons = (x) => (x && typeof x === "object" ? (x.tag === "button" ? [text(x)] : (x.kids || []).flatMap(buttons)) : []);
+const seen = [];
+const look = () => seen.push([S.bootTrouble?.keys ?? null, $("#boot-notice").hidden, S.dealsFailed, buttons($("#view")), view()]);
+failures = { deals: "throw", steam_status: "throw" };
+await reloadDeals(); look();                           // the real rerenderDeals → rerender → render
+failures = { deals: "throw" };
+const ok = await refreshSteam(); rerender(); look();
+done({ ok, view: S.view, seen });
+""", {"steam_status": "throw"})
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["view"], "deals")
+        first, second = r["seen"]
+        self.assertEqual(first[:4], [["steam"], False, True, ["再讀一次特價"]])
+        self.assertEqual(second[:4], [None, True, True, ["再讀一次特價"]])
+        for words in (first[4], second[4]):
+            self.assertIn("特價清單暫時讀不到", words)
+            self.assertIn("按「再讀一次特價」再試一次", words)
+            self.assertNotIn("上方", words)
 
     def test_another_call_failing_during_the_retry_still_toasts(self):
         """Quiet belongs to the retry's own calls, not to the page: while two retries overlap and

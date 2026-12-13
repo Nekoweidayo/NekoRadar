@@ -1391,7 +1391,7 @@ const GUIDES = {
       "「特價」頁會列出目前的限時免費和 Steam 特價。點任何一款可以看詳細資料和價格變化。",
       "想收到通知：到「通知方式」確認「Windows 通知」是開著的，按「傳送測試」看看會不會跳出來。也可以加一個 Discord。",
       "想調整哪些特價要通知你：到「提醒規則」，例如把「折扣至少 70%」改成 80%。編輯時會直接顯示目前有幾款符合。",
-      "想自動領 Steam 免費遊戲：到「設定」登入 Steam，再打開「自動領取」。只會領免費的，不會購買。Epic 的免費遊戲要人機驗證，會通知你再自己去領。",
+      "想自動領 Steam 免費遊戲：到「設定」登入 Steam，再打開「自動領取」。只會領免費的，不會購買。Epic 結帳會跳人機驗證，沒辦法自動領，所以 Epic 只會通知你，請自己去領。",
       "關掉視窗後程式會留在右下角系統匣，繼續定時檢查。要完全結束，在系統匣的貓咪圖示按右鍵 → 結束。",
     ],
   },
@@ -1531,7 +1531,7 @@ function steamGroup(group, row, raw, saveSetting) {
     : row("Steam 帳號", "登入後可以自動領取限時免費遊戲，也會標出你已經擁有的遊戲。", h("button", { class: "btn primary", onclick: steamLogin }, "登入 Steam"));
   return group("Steam 帳號與自動領取",
     account,
-    row("自動領取 Steam 限時免費遊戲", "把限時免費的遊戲直接加入收藏庫，完成後通知你。只領免費的，不會購買任何東西。Epic 需要人機驗證，只能手動領。",
+    row("自動領取 Steam 限時免費遊戲", "把限時免費的遊戲直接加入收藏庫，完成後通知你。只領免費的，不會購買任何東西。Epic 結帳會跳人機驗證，沒辦法自動領，所以 Epic 只會通知你，請自己去領。",
       st.logged_in ? switchEl(auto, async (on) => { await saveSetting("auto_claim_steam", on, on ? "已開啟自動領取" : "已關閉自動領取"); rerender(); })
         : h("span", { class: "muted", style: { fontSize: "13px" } }, "需要先登入")));
 }

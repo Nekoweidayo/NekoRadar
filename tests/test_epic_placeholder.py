@@ -426,6 +426,35 @@ class NoOfferTest(unittest.TestCase):
         self.assertEqual(h.claimer.run([d], now + 86400 + 60, interactive=False), [])
         self.assertEqual(len(h.opened_urls), 1)
 
+    def test_a_command_line_run_does_not_use_up_the_corrected_offers_try(self):
+        # desktop tried offer A today -> the offer is corrected to B -> command line -> desktop still tries B today
+        h = Harness(self, driver=Matching(after=drv.CAPTCHA))
+        wrong = skull(resolved=True)
+        wrong.extra["epic_offer_id"] = HOME_OFFER
+        now = now_for(wrong)
+        h.claimer.run([wrong], now)
+        self.assertEqual(h.driver.opened, [(REAL_NS, HOME_OFFER)])
+        right = skull(resolved=True)
+        [r] = h.claimer.run([right], now + 600, interactive=False)
+        self.assertTrue(r.tell)
+        mark = h.store.get(epic_claim.MARK + right.key)
+        self.assertEqual(mark["offer"], f"{REAL_NS}-{REAL_OFFER}")
+        self.assertNotIn("day", mark)                       # that day was offer A's
+        [r] = h.claimer.run([right], now + 1200)
+        self.assertEqual(h.driver.opened, [(REAL_NS, HOME_OFFER), (REAL_NS, REAL_OFFER)])
+        self.assertEqual(h.claimer.run([right], now + 1800), [])   # and that was today's try of B
+
+    def test_a_command_line_run_keeps_the_day_of_the_same_offer(self):
+        h = Harness(self, driver=Matching(after=drv.CAPTCHA))
+        d = skull(resolved=True)
+        now = now_for(d)
+        h.claimer.run([d], now)
+        h.store.put(epic_claim.MARK + d.key, {k: v for k, v in h.store.get(epic_claim.MARK + d.key).items() if k != "told"})
+        h.claimer.run([d], now + 600, interactive=False)    # tells; the try of today stays counted
+        self.assertEqual(h.store.get(epic_claim.MARK + d.key)["day"], epic_claim._day(now))
+        self.assertEqual(h.claimer.run([d], now + 1200), [])
+        self.assertEqual(len(h.driver.opened), 1)
+
     def test_the_same_for_an_ordinary_offer(self):
         from test_epic_claim import NOW, giveaway
         h = Harness(self, driver=FakeDriver(page=drv.PageState(drv.CAPTCHA)))
@@ -538,12 +567,92 @@ class NoAnswerTest(unittest.TestCase):
         [key] = self.store.keys_like(src.OFFER_KEY + "%")
         self.assertEqual(self.store.get(key), {"unknown_since": int(start)})   # the first time, kept
 
-    def test_less_than_a_day_left_does_not_wait(self):
-        source, _ = self.source(ValueError("not json"))
+    def test_less_than_six_hours_left_does_not_wait(self):
+        self.assertEqual((src.NO_ANSWER_AFTER, src.NO_ANSWER_MARGIN), (24 * 3600, 6 * 3600))
         d = skull()
-        self.assertEqual(src.lookup_state(self.state(source, d.ends_at - 86400 - 60)), src.UNKNOWN)
-        source, _ = self.source(ValueError("not json"))
-        self.assertEqual(src.lookup_state(self.state(source, d.ends_at - 86400 + 60)), src.NO_ANSWER)
+        for left, want in ((86400 - 60, src.UNKNOWN),      # under a day left is no reason by itself
+                           (6 * 3600 + 60, src.UNKNOWN), (6 * 3600 - 60, src.NO_ANSWER), (60, src.NO_ANSWER)):
+            source, _ = self.source(ValueError("not json"))
+            self.assertEqual(src.lookup_state(self.state(source, d.ends_at - left)), want, left)
+
+    def one_day_app(self, content):
+        """A scan app whose giveaway lasts 24 hours (the holiday ones); returns (app, start, end)."""
+        import datetime
+        data = feed()
+        [e] = [e for e in data["data"]["Catalog"]["searchStore"]["elements"] if e["title"] == TITLE]
+        start = skull().starts_at
+        end = datetime.datetime.fromtimestamp(start + 86400, datetime.timezone.utc)
+        e["promotions"]["promotionalOffers"][0]["promotionalOffers"][0]["endDate"] = end.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        app = self.scan_app(content)
+        app.http.routes[FEED_URL] = data
+        return app, start, start + 86400
+
+    def test_a_one_day_giveaway_is_not_given_up_on_at_its_first_403(self):
+        driver = Matching()
+        app, start, _ = self.one_day_app(FORBIDDEN)
+        app.epic.driver_factory = lambda: driver
+        self.scan(app, start + 60)                           # 24 h left, one failed lookup
+        self.assertEqual((self.epic_notices(app), app.opened, driver.opened), ([], [], []))
+        self.assertEqual(app.store.keys_like(epic_claim.MARK + "%"), [])
+        app.http.routes[CONTENT_URL] = product()
+        at(self, start + 3600)
+        report = app.scan(now=start + 3600)                  # found: tried automatically, no manual notice ever
+        self.assertEqual(report.claimed, [TITLE])
+        self.assertEqual([s[0] for s in self.epic_notices(app)], ["自動領取"])
+        self.assertEqual(app.opened, [])
+
+    def test_a_one_day_giveaway_never_answered_is_told_once_near_its_end(self):
+        app, start, end = self.one_day_app(FORBIDDEN)
+        when = start + 60
+        while when < end - 6 * 3600:                          # every hour until six hours are left
+            self.scan(app, when)
+            when += 3600
+        self.assertEqual((self.epic_notices(app), app.opened), ([], []))
+        while when < end:
+            self.scan(app, when)
+            when += 3600
+        [(label, [item], _)] = self.epic_notices(app)
+        self.assertEqual((label, item["claim_error"]), ("Epic 需要手動領取", epic_claim.NO_ANSWER_REASON))
+        self.assertEqual(app.opened, [STORE_PAGE])
+
+    def test_a_giveaway_without_an_end_time_keeps_no_record(self):
+        for content, want in ((FORBIDDEN, src.NO_ANSWER), (product(), src.FOUND), (not_found(), src.ABSENT)):
+            data = feed()
+            [e] = [e for e in data["data"]["Catalog"]["searchStore"]["elements"] if e["title"] == TITLE]
+            del e["promotions"]["promotionalOffers"][0]["promotionalOffers"][0]["endDate"]
+            source, _ = self.source(content, data)
+            at(self, now_for(skull()))
+            [d] = [d for d in source.fetch() if d.title == TITLE]
+            self.assertIsNone(d.ends_at)
+            self.assertEqual(src.lookup_state(d), want)       # no record to wait with: not left undecided
+            self.assertEqual(self.store.keys_like(src.OFFER_KEY + "%"), [], want)   # no "...:None" key that never goes
+
+    def test_ended_records_are_dropped_once_a_fetch_and_only_after_lookups(self):
+        data = feed()
+        [soon] = [e for e in data["data"]["Catalog"]["searchStore"]["elements"] if e["title"] != TITLE]
+        [live] = [e for e in data["data"]["Catalog"]["searchStore"]["elements"] if e["title"] == TITLE]
+        soon.update(title="Second Game", productSlug="second-game", promotions=live["promotions"])
+        source, _ = self.source(product(), data)
+        calls = []
+        source._forget_ended = lambda store, now: calls.append(now)
+        now = at(self, now_for(skull()))
+        source.fetch()                                        # two lookups
+        self.assertEqual(calls, [now])
+        source, _ = self.source(product(), fixture("epic_promotions.json"))   # nothing to look up
+        source._forget_ended = lambda store, now: calls.append(now)
+        source.fetch()
+        self.assertEqual(calls, [now])
+
+    def test_ended_records_go_even_while_a_lookup_stays_undecided(self):
+        source, _ = self.source(FORBIDDEN)
+        d = skull()
+        now = now_for(d)
+        self.state(source, now)                               # undecided since now
+        old = f"{src.OFFER_KEY}old-game::{int(now) - 60}"
+        self.store.put(old, [REAL_NS, HOME_OFFER])
+        self.state(source, now + 600)                         # still undecided: nothing new is written
+        self.assertEqual(self.store.keys_like(src.OFFER_KEY + "%"),
+                         [f"{src.OFFER_KEY}skull-and-bones:deluxe-edition:{d.ends_at}"])
 
     def test_found_after_no_answer(self):
         source, http = self.source(FORBIDDEN)

@@ -25,9 +25,11 @@ CONTENT = "https://store-content.ak.epicgames.com/api/{locale}/content/products/
 CONTENT_FALLBACK_LOCALE = "en-US"
 TEST_SELLER = "Epic Dev Test Account"
 # What a lookup of a placeholder's real offer came to (extra["epic_lookup"]).
-# NO_ANSWER: unknown for too long (NO_ANSWER_AFTER), or with too little of the giveaway left to wait.
+# NO_ANSWER: unknown for too long (NO_ANSWER_AFTER), or with too little of the giveaway left to
+# go on waiting (NO_ANSWER_MARGIN; shorter, so a giveaway of one day isn't given up on at its start).
 FOUND, ABSENT, UNKNOWN, NO_ANSWER = "found", "absent", "unknown", "no_answer"
 NO_ANSWER_AFTER = 24 * 3600   # s
+NO_ANSWER_MARGIN = 6 * 3600   # s
 # + product:page:ends_at -> [namespace, offer id] last found (used when a lookup gets no answer),
 # or {"unknown_since": ts} while no lookup has got an answer yet
 OFFER_KEY = "epic:offer:"
@@ -81,6 +83,11 @@ class EpicPromotions(Source):
             if deal.extra.get("epic_placeholder") and deal.free_to_keep and not deal.upcoming and not deal.extra.get("mystery"):
                 http = http or self._lookup_http()
                 self.look_up(deal, http)
+        if http is not None:   # lookups were made and may have written records: tidy up, once a fetch
+            try:
+                self._forget_ended(self.ctx.store, self.clock())
+            except Exception as e:
+                self.log.debug("Epic：清不掉舊的商品查詢紀錄（%s）", type(e).__name__)
         return deals
 
     def _lookup_http(self):
@@ -93,9 +100,10 @@ class EpicPromotions(Source):
         """Find a live placeholder's real offer and put it in extra, with how the lookup went
         (extra["epic_lookup"], read with lookup_state). No answer this time: the offer found
         last time is used; without one the giveaway is left undecided (UNKNOWN) for the next
-        scan, but not forever: after NO_ANSWER_AFTER of that, or with less than that left of
-        the giveaway, it becomes NO_ANSWER and the user is told to go to the store page.
-        Never fails the feed."""
+        scan, but not forever: after NO_ANSWER_AFTER of that, or with less than NO_ANSWER_MARGIN
+        left of the giveaway, it becomes NO_ANSWER and the user is told to go to the store page.
+        A giveaway with no end time keeps no record (its key could never be told to be over):
+        no fallback for it, and no waiting either. Never fails the feed."""
         ex = deal.extra
         product, page = ex.get("epic_product") or "", ex.get("epic_page") or ""
         try:
@@ -107,31 +115,39 @@ class EpicPromotions(Source):
         store = self.ctx.store
         key = f"{OFFER_KEY}{product}:{page}:{deal.ends_at}"
         try:
-            last = store.get(key)
-            if state == FOUND:
-                store.put(key, list(offer))
-            elif state == ABSENT:
-                # On purpose also over an offer found earlier: Epic has just answered that this
-                # page sells nothing, so the older answer is no longer something to check out with.
-                store.put(key, None)
-            elif (isinstance(last, list) and len(last) == 2
-                    and all(isinstance(x, str) and _ID.fullmatch(x) for x in last)):
-                state, offer = FOUND, (last[0], last[1])
-            else:   # undecided: since when?
-                since = last.get("unknown_since") if isinstance(last, dict) else None
-                if not isinstance(since, (int, float)) or isinstance(since, bool) or since > now:
-                    since = now
-                    store.put(key, {"unknown_since": int(since)})
-                if now - since >= NO_ANSWER_AFTER or (deal.ends_at and deal.ends_at - now < NO_ANSWER_AFTER):
-                    state = NO_ANSWER
-            if state != UNKNOWN or last is None:   # something was written: a moment to tidy up
-                self._forget_ended(store, now)
+            if not deal.ends_at:
+                state = NO_ANSWER if state == UNKNOWN else state
+            else:
+                state, offer = self._remember(store, key, state, offer, now, deal.ends_at)
         except Exception as e:   # no store, or it failed: only the fallback is lost
             self.log.debug("Epic：商品查詢的備援紀錄用不了（%s）", type(e).__name__)
         ex["epic_lookup"] = state
         if state == FOUND:
             ex["epic_namespace"], ex["epic_offer_id"] = offer
             ex["epic_resolved"] = True
+
+    @staticmethod
+    def _remember(store, key: str, state: str, offer, now: float, ends_at: float):
+        """Record this lookup under key and return (state, offer) as the record makes them:
+        the offer found last time for a lookup with no answer, NO_ANSWER when that went on too long."""
+        last = store.get(key)
+        if state == FOUND:
+            store.put(key, list(offer))
+        elif state == ABSENT:
+            # On purpose also over an offer found earlier: Epic has just answered that this
+            # page sells nothing, so the older answer is no longer something to check out with.
+            store.put(key, None)
+        elif (isinstance(last, list) and len(last) == 2
+                and all(isinstance(x, str) and _ID.fullmatch(x) for x in last)):
+            state, offer = FOUND, (last[0], last[1])
+        else:   # undecided: since when?
+            since = last.get("unknown_since") if isinstance(last, dict) else None
+            if not isinstance(since, (int, float)) or isinstance(since, bool) or since > now:
+                since = now
+                store.put(key, {"unknown_since": int(since)})
+            if now - since >= NO_ANSWER_AFTER or ends_at - now < NO_ANSWER_MARGIN:
+                state = NO_ANSWER
+        return state, offer
 
     @staticmethod
     def _forget_ended(store, now: float) -> None:

@@ -73,7 +73,7 @@ BROKEN = "自動領取元件發生錯誤"
 UNKNOWN_HINT = "按「登入 Epic」打開視窗看看，已登入的話直接關掉就好"
 UNSURE_REASON = "已按下「下訂單」但沒看到完成畫面，請到 Epic 收藏庫確認"
 NO_OFFER = "Epic 這次的限免資料只是佔位項目，查不到真正能結帳的商品，請到商店頁手動領取"
-NO_ANSWER = "這幾次都查不到 Epic 的商品資料，請到商店頁手動領取"
+NO_ANSWER_REASON = "這幾次都查不到 Epic 的商品資料，請到商店頁手動領取"
 NO_BUTTON = "結帳頁沒有「下訂單」按鈕，這款可能不能直接結帳，請到商店頁手動領取"
 
 
@@ -110,6 +110,13 @@ def unresolved(deal: Deal) -> bool:
     ex = deal.extra or {}
     return (_giveaway(deal) and bool(ex.get("epic_placeholder")) and not offer_key(deal)
             and feed.lookup_state(deal) != feed.UNKNOWN)
+
+
+def _recorded_offer(mark: dict[str, Any], deal: Deal) -> str:
+    """The offer a giveaway's record was made against. Records from before offers were looked up
+    have no "offer": theirs was the feed's own id, which for a looked-up giveaway was the
+    placeholder's, not the one it has now."""
+    return mark.get("offer", "" if (deal.extra or {}).get("epic_resolved") else offer_key(deal))
 
 
 def retries_again(deal: Deal, now: float) -> bool:
@@ -258,9 +265,7 @@ class EpicClaimer:
             if mark.get("done") and mark.get("outcome") != ABORTED:  # dedupe; never press twice
                 continue
             current = offer_key(deal)
-            # Records from before offers were looked up have no "offer": theirs was the feed's own
-            # id, which for a looked-up giveaway was the placeholder's, not the one it has now.
-            tried = mark.get("offer", "" if (deal.extra or {}).get("epic_resolved") else current)
+            tried = _recorded_offer(mark, deal)
             if current and mark.get("day") == today and tried == current:  # one automatic try a day
                 continue
             if current and tried != current and "told" in mark:
@@ -291,10 +296,13 @@ class EpicClaimer:
         if not interactive:
             # No try is made, so no "day"; but the offer told about is recorded, or the next run
             # would take it for a corrected offer and tell again. "cli": see pending.
+            # A "day" recorded for another offer goes: it would pass for a try of this one, and
+            # the desktop app would not try the corrected offer today.
             return [self._finish(self._no_offer(d), {**m, "ends_at": d.ends_at}, now, interactive=False)
                     if unresolved(d) else
                     self._finish(ClaimResult(d, MANUAL, "命令列模式不會自動領取"),
-                                 {**m, "ends_at": d.ends_at, "offer": offer_key(d), "cli": True}, now, interactive=False)
+                                 {**{k: v for k, v in m.items() if k != "day" or _recorded_offer(m, d) == offer_key(d)},
+                                  "ends_at": d.ends_at, "offer": offer_key(d), "cli": True}, now, interactive=False)
                     for d, m in todo]
         if not any(claimable(d) for d, _ in todo):   # nothing to open Edge for: no need for the profile
             return [self._finish(self._no_offer(d), {**m, "ends_at": d.ends_at}, now, interactive=True)
@@ -415,7 +423,7 @@ class EpicClaimer:
 
     @staticmethod
     def _no_offer(deal: Deal) -> ClaimResult:
-        reason = NO_ANSWER if feed.lookup_state(deal) == feed.NO_ANSWER else NO_OFFER
+        reason = NO_ANSWER_REASON if feed.lookup_state(deal) == feed.NO_ANSWER else NO_OFFER
         return ClaimResult(deal, MANUAL, reason, url=deal.url, store_page=True)
 
     @staticmethod

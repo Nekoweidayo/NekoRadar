@@ -20,7 +20,7 @@ from .notifiers import PartialSend
 from .rules import RuleError, sort_values
 from .sources import PROGRESS, Context, Source
 from .steam_account import NeedsBaseGame, SteamAccount, SteamError, SteamLoginLost
-from .store import Store
+from .store import CLAIM_RESULT_TAGS, Store
 
 log = logging.getLogger("nekoradar")
 
@@ -271,7 +271,8 @@ class App:
         how = "手動" if manual else "自動"
         text = f"{how}領取《{deal.title}》（{store}）：{said}{reason if result in ('skipped', 'failed') else ''}"
         self.store.log_event(level, "claim", text, [{"key": deal.key, "title": deal.title, "url": deal.url,
-                                                    "store": deal.store, "result": result, "how": how}])
+                                                    "store": deal.store, "result": result, "how": how}],
+                             tag=CLAIM_RESULT_TAGS[result])
 
     def _auto_claim(self) -> bool:
         return bool(self.config.settings.get("auto_claim_steam")) and self.steam.logged_in
@@ -299,7 +300,7 @@ class App:
             return set()
         except SteamError as e:
             report.errors["steam"] = str(e)
-            self.store.log_event("error", "claim", f"自動領取：{e}")
+            self.store.log_event("error", "claim", f"自動領取：{e}", tag="failed")
             return set()
         got, failed = [], []
         for d in todo:
@@ -585,7 +586,7 @@ class App:
             except Exception as e:  # never let Steam stop the notifications
                 log.exception("auto claim")
                 why = report.fail("steam", e)
-                self.store.log_event("error", "claim", f"自動領取：{why}", _detail(e))
+                self.store.log_event("error", "claim", f"自動領取：{why}", _detail(e), tag="failed")
             try:
                 self.epic_notes(report)
             except Exception as e:
@@ -596,7 +597,7 @@ class App:
                 # Only the kind of error: a browser error's text can quote URLs from the page.
                 log.error("Epic auto claim failed: %s", type(e).__name__)
                 report.errors["epic"] = "Epic 自動領取發生錯誤，詳情見 log"
-                self.store.log_event("error", "claim", "Epic 自動領取發生錯誤")
+                self.store.log_event("error", "claim", "Epic 自動領取發生錯誤", tag="failed")
         claimed: set[str] = set()
         cache = {d.key: self.values(d) for d in fresh}
         for rule in self.config.rules:

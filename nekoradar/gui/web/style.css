@@ -112,7 +112,7 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0;
 .btn svg.ic { width: 16px; height: 16px; }
 #scan-btn .spin + svg, #scan-btn.busy svg.ic { display: none; }
 .btn.small { height: 30px; padding: 0 12px; font-size: 12.5px; }
-.btn:disabled { opacity: .5; pointer-events: none; }
+.btn:disabled, .btn[aria-disabled="true"] { opacity: .5; pointer-events: none; }
 .spin { display: none; width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
 .busy .spin { display: inline-block; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -233,7 +233,7 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
 .more-row { grid-column: 1 / -1; display: flex; justify-content: center; padding: 8px; }
 
 .empty { text-align: center; padding: 72px 20px; color: var(--muted); }
-.empty b { display: block; color: var(--text); font: 700 18px/1.3 var(--display); margin-bottom: 8px; }
+.empty b { display: block; color: var(--text); font: 700 18px/1.3 var(--display); margin-bottom: 8px; overflow-wrap: anywhere; }
 .empty .btn { margin-top: 18px; }
 
 /* ---------- tiles (rules, sources) ---------- */
@@ -449,6 +449,10 @@ h3.sub { margin: 6px 0 0; font: 700 15px/1.3 var(--display); }
 .ev.warn .msg { color: var(--warn); }
 .ev .items { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 4px; font-size: 12.5px; }
 .ev .items .linkish { font-weight: 500; }
+.log-status { font-size: 12.5px; margin: -6px 0 8px; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.log-cut { font-size: 12.5px; text-align: center; padding: 10px 0 0; }
+.log-cut:empty { display: none; }
 
 /* ---------- toasts ---------- */
 #toasts { position: fixed; right: 24px; bottom: 24px; display: flex; flex-direction: column; gap: 10px; z-index: 50; }

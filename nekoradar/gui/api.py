@@ -263,7 +263,8 @@ class Api:
         agree=False: 「撤回」: forgets the consent and switches auto_claim_epic off in config.toml."""
         app = self._c.require_app()
         app.epic.set_consent(bool(agree))
-        app.store.log_event("info", "epic", "已同意 Epic 自動領取的說明" if agree else "已撤回 Epic 自動領取的同意，並關閉自動領取")
+        app.store.log_event("info", "epic", "已同意 Epic 自動領取的說明" if agree else "已撤回 Epic 自動領取的同意，並關閉自動領取",
+                            tag="other")
         if not agree:
             raw = copy.deepcopy(self._c.raw)
             raw.setdefault("settings", {})["auto_claim_epic"] = False
@@ -364,7 +365,19 @@ class Api:
 
     @safe
     def steam_logout(self) -> bool:
-        self._c.steam().logout()
+        steam = self._c.steam()
+        try:  # who was signed in, for the 紀錄 line (asked before logout forgets it)
+            st = steam.status()
+        except Exception:  # damaged saved data must not keep the sign-in from being cleared
+            log.exception("steam_logout: status")
+            st = {}
+        steam.logout()
+        if st.get("logged_in"):
+            name = st.get("account_name") or ""
+            try:
+                self._c.store.log_event("info", "steam", f"已登出 Steam{f'：{name}' if name else ''}")
+            except Exception:  # signed out all the same: only the line is missing
+                log.exception("steam_logout: log_event")
         return True
 
     @safe
@@ -514,8 +527,13 @@ class Api:
         return {"ok": True}
 
     @safe
-    def events(self, limit: int = 200) -> list[dict[str, Any]]:
-        return self._c.require_app().store.events(limit)
+    def events(self, limit: int = 200, show: str = "all", q: str = "") -> list[dict[str, Any]]:
+        return self._c.require_app().store.events(int(limit), str(show or "all"), str(q or "")[:100])
+
+    @safe
+    def event_counts(self, q: str = "") -> dict[str, Any]:
+        # wrapped: a bare {"error": 3} would read as a failed call on the page
+        return {"counts": self._c.require_app().store.event_counts(str(q or "")[:100])}
 
     @safe
     def forget_notified(self, rule: str | None = None) -> dict[str, Any]:

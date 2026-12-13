@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import functools
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -10,6 +11,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .models import Deal
+
+log = logging.getLogger("nekoradar.store")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS deals (
@@ -56,16 +59,31 @@ class Store:
     def _add_event_tags(self) -> None:
         """Which 紀錄 filter each line belongs to lives in its own table (event_tags, keyed by the
         line's rowid and ts), so versions from before filters can still write to events. Lines
-        without a tag (saved before, or written by such a version) get one now; until then
-        tagged() works it out when read."""
-        self.db.create_function("neko_event_tag", 4, lambda lv, kind, msg, data:
-                                event_tag(lv or "", kind or "", msg or "", _json(data)), deterministic=True)
-        with self.db:
-            self.db.execute("DELETE FROM event_tags WHERE NOT EXISTS (SELECT 1 FROM events e "
-                            "WHERE e.rowid = event_tags.id AND e.ts = event_tags.ts)")
-            self.db.execute("INSERT OR REPLACE INTO event_tags SELECT e.rowid, e.ts, "
-                            "neko_event_tag(e.level, e.kind, e.message, e.data) FROM events e "
-                            "WHERE NOT EXISTS (SELECT 1 FROM event_tags t WHERE t.id = e.rowid AND t.ts = e.ts)")
+        without a tag (saved before, or written by such a version) get one now; until then, and
+        whenever this can't write (a read-only file, another program holding the write lock),
+        TAGGED works it out when read. Never stops the database from opening.
+
+        Don't VACUUM this database: it may renumber the rowids event_tags points at. If it ever
+        has to be done, empty event_tags afterwards (DELETE FROM event_tags) so they are sorted again."""
+        self.db.create_function("neko_event_tag", 4, _sql_event_tag, deterministic=True)
+        stale = ("FROM event_tags WHERE NOT EXISTS (SELECT 1 FROM events e "
+                 "WHERE e.rowid = event_tags.id AND e.ts = event_tags.ts)")
+        untagged = ("FROM events e WHERE NOT EXISTS "
+                    "(SELECT 1 FROM event_tags t WHERE t.id = e.rowid AND t.ts = e.ts)")
+        try:
+            if (self.db.execute(f"SELECT 1 {stale} LIMIT 1").fetchone() is None
+                    and self.db.execute(f"SELECT 1 {untagged} LIMIT 1").fetchone() is None):
+                return  # nothing to do: no write, so a read-only or busy database opens as it is
+            self.db.execute("PRAGMA busy_timeout = 300")  # don't hold up the start for a busy database
+            try:
+                with self.db:
+                    self.db.execute(f"DELETE {stale}")
+                    self.db.execute("INSERT OR REPLACE INTO event_tags SELECT e.rowid, e.ts, "
+                                    f"neko_event_tag(e.level, e.kind, e.message, e.data) {untagged}")
+            finally:
+                self.db.execute("PRAGMA busy_timeout = 5000")  # sqlite3.connect's default
+        except sqlite3.Error as e:
+            log.warning("紀錄分類沒有存起來，先在讀取時判斷：%s", e)
 
     @locked
     def close(self) -> None:
@@ -221,8 +239,11 @@ class Store:
 
     @locked
     def log_event(self, level: str, kind: str, message: str, data: Any = None, tag: str | None = None) -> None:
-        """One line on the 紀錄 page. tag: which filter it belongs to (EVENT_TAGS); when not given,
-        event_tag works it out from the rest."""
+        """One line on the 紀錄 page. tag: which filter it belongs to (EVENT_TAGS).
+        Who decides: when kind alone tells (source, notify, steam), leave tag out and event_tag
+        works it out. When it takes the message or the result (claim, epic), the caller passes
+        the tag it means; event_tag has to agree with it (it sorts the same line when read by an
+        older database or a line written without a tag), which tests/test_activity_filter checks."""
         now = int(time.time())
         with self.db:
             cur = self.db.execute("INSERT INTO events(ts, level, kind, message, data) VALUES (?,?,?,?,?)",
@@ -247,10 +268,10 @@ class Store:
         """How many lines each filter shows, for the chips."""
         where, args = _event_where("all", q)
         out = dict.fromkeys(EVENT_FILTERS, 0)
-        for r in self.db.execute(f"SELECT tag, level = 'error' AS bad, COUNT(*) AS n FROM {TAGGED} {where} "
+        for r in self.db.execute(f"SELECT tag, (level = 'error' OR tag = 'failed') AS bad, COUNT(*) AS n FROM {TAGGED} {where} "
                                  "GROUP BY tag, bad", args):
             out["all"] += r["n"]
-            out["error"] += r["n"] if r["bad"] else 0
+            out["error"] += r["n"] if r["bad"] else 0  # same as EVENT_FILTERS["error"]
             if r["tag"] in out and r["tag"] not in ("all", "error"):
                 out[r["tag"]] += r["n"]
         return out
@@ -292,11 +313,11 @@ class Store:
 
 
 # ------------------------------------------------------------ 紀錄 filters
-# Every line has one tag; a filter is a tag, except 「失敗或錯誤」, which is every error line
-# whatever it is about (a failed notification also shows under 通知).
+# Every line has one tag; a filter is a tag, except 「失敗或錯誤」, which is every failed claim and
+# every error line whatever it is about (a failed notification also shows under 通知).
 EVENT_TAGS = ("claimed", "manual", "failed", "notify", "login", "scan", "other")
 EVENT_FILTERS = {"all": ("", ()), "claimed": ("tag=?", ("claimed",)), "manual": ("tag=?", ("manual",)),
-                 "error": ("level=?", ("error",)), "notify": ("tag=?", ("notify",)),
+                 "error": ("(level=? OR tag=?)", ("error", "failed")), "notify": ("tag=?", ("notify",)),
                  "login": ("tag=?", ("login",)), "scan": ("tag=?", ("scan",))}
 # every line with its tag; a line some other version wrote since the database was opened is sorted on the fly
 TAGGED = ("(SELECT e.rowid AS id, e.ts, e.level, e.kind, e.message, e.data, "
@@ -311,8 +332,11 @@ def event_tag(level: str, kind: str, message: str, data: Any = None) -> str:
     now pass their tag; this also sorts the lines saved before tags existed."""
     if kind == "claim":
         results = [d.get("result") for d in data if isinstance(d, dict)] if isinstance(data, list) else []
-        if results and results[0] in CLAIM_RESULT_TAGS:
-            return CLAIM_RESULT_TAGS[results[0]]
+        if results and results[0] is not None:
+            if not isinstance(results[0], str):
+                return "other"  # damaged: don't guess
+            if results[0] in CLAIM_RESULT_TAGS:
+                return CLAIM_RESULT_TAGS[results[0]]
         # 0.1.0's 「已自動領取 N 款」 has no result; 「自動領取：…」 errors have no data
         return {"info": "claimed", "warn": "manual"}.get(level, "failed")
     if kind == "notify":
@@ -326,16 +350,25 @@ def event_tag(level: str, kind: str, message: str, data: Any = None) -> str:
     return "other"
 
 
+def _sql_event_tag(level: Any, kind: Any, message: Any, data: Any) -> str:
+    """event_tag for SQL (neko_event_tag): whatever is in the row, an answer, never an error."""
+    try:
+        return event_tag(str(level or ""), str(kind or ""), str(message or ""), _json(data))
+    except Exception:
+        return "other"
+
+
 def _event_where(show: str, q: str) -> tuple[str, tuple]:
     cond, args = EVENT_FILTERS.get(show, EVENT_FILTERS["all"])
     conds, args = ([cond] if cond else []), list(args)
     for word in (q or "").split()[:5]:
         like = "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        # the message, or a game named under it (only titles: not urls, keys or technical details)
-        # (a damaged line reads as no games: SQLite doesn't promise to test json_valid first)
-        conds.append("(message LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_tree(CASE WHEN json_valid(data) "
-                     "THEN data ELSE '[]' END) WHERE key = 'title' AND type = 'text' AND path GLOB '$[[][0-9]*]' "
-                     "AND atom LIKE ? ESCAPE '\\'))")
+        # the message, or a game listed under it: only the title of each item of the list, not
+        # urls, keys, technical details or anything nested deeper. A damaged line reads as no games.
+        # (CASE, not AND: SQLite doesn't promise to test json_valid / the type first.)
+        conds.append("(message LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(data) "
+                     "THEN CASE WHEN json_type(data) = 'array' THEN data ELSE '[]' END ELSE '[]' END) "
+                     "WHERE (CASE WHEN type = 'object' THEN json_extract(value, '$.title') END) LIKE ? ESCAPE '\\'))")
         args += [like, like]
     return ("WHERE " + " AND ".join(conds) if conds else ""), tuple(args)
 

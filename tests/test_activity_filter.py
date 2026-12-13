@@ -2,10 +2,17 @@
 database opens (none lost), filters and search run in SQLite, and the page's pure helpers
 (app.js logFilter / logEmpty / logChipLabel) say the right thing."""
 import json
+import os
+import re
+import shutil
 import sqlite3
+import stat
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import helpers  # noqa: F401  (puts the repo on sys.path)
 import jsrun
@@ -65,7 +72,9 @@ class Tags(unittest.TestCase):
 
 class OldDatabase(unittest.TestCase):
     def setUp(self):
-        self.path = Path(tempfile.mkdtemp()) / "old.db"
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        self.path = Path(tmp) / "old.db"
         db = sqlite3.connect(self.path)
         db.executescript(OLD_SCHEMA)
         db.executemany("INSERT INTO events VALUES (?,?,?,?,?)", OLD_LINES)
@@ -202,11 +211,212 @@ class Writers(unittest.TestCase):
         self.assertEqual(tags["Epic 結帳頁可能改版"], "other")
 
 
+# ---------------------------------------------------------------- review fixes
+class DamagedAndBusy(unittest.TestCase):
+    """Whatever is in the database, and whoever holds it, it opens."""
+
+    def make(self, lines, tagged=False, deal_sources=True):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        path = Path(tmp) / "nekoradar.db"
+        if tagged:  # a database this version already opened once: every table there
+            Store(path).close()
+        db = sqlite3.connect(path)
+        db.executescript(OLD_SCHEMA if not tagged else "")
+        db.executemany("INSERT INTO events VALUES (?,?,?,?,?)", lines)
+        if deal_sources:
+            db.executescript("CREATE TABLE IF NOT EXISTS deal_sources (key TEXT, source TEXT, PRIMARY KEY (key, source));"
+                             "INSERT INTO deal_sources VALUES ('steam:1', 'x');")
+        db.commit()
+        db.close()
+        return path
+
+    def open(self, path):
+        s = Store(path)
+        self.addCleanup(s.close)
+        return s
+
+    def test_a_result_that_is_not_text(self):
+        bad = [(1, "info", "claim", "自動領取《X》", json.dumps([{"title": "X", "result": []}])),
+               (2, "error", "claim", "自動領取《Y》", json.dumps([{"title": "Y", "result": {"a": 1}}])),
+               (3, "info", "claim", "已自動領取 1 款", json.dumps([{"title": "Z", "result": None}]))]
+        self.assertEqual([event_tag(lv, k, m, json.loads(d)) for _, lv, k, m, d in bad], ["other", "other", "claimed"])
+        s = self.open(self.make(bad))
+        self.assertEqual([e["tag"] for e in reversed(s.events())], ["other", "other", "claimed"])
+
+    def test_the_sql_function_never_fails(self):
+        self.assertEqual(store_mod._sql_event_tag("info", "claim", "x", '[{"result": []}]'), "other")
+        with mock.patch.object(store_mod, "event_tag", side_effect=RuntimeError("boom")):
+            self.assertEqual(store_mod._sql_event_tag("info", "source", "x", None), "other")
+
+    def test_read_only_database_opens_and_sorts_when_read(self):
+        path = self.make(OLD_LINES[:3], tagged=True)
+        os.chmod(path, stat.S_IREAD)
+        self.addCleanup(os.chmod, path, stat.S_IREAD | stat.S_IWRITE)
+        with self.assertLogs("nekoradar.store", "WARNING"):
+            s = self.open(path)
+        self.assertEqual([e["tag"] for e in reversed(s.events())], ["scan", "scan", "claimed"])
+        self.assertEqual(s.db.execute("SELECT COUNT(*) FROM event_tags").fetchone()[0], 0)
+
+    def test_nothing_to_sort_means_no_write(self):
+        path = self.make([], tagged=True)
+        os.chmod(path, stat.S_IREAD)
+        self.addCleanup(os.chmod, path, stat.S_IREAD | stat.S_IWRITE)
+        with self.assertNoLogs("nekoradar.store", "WARNING"):
+            self.open(path)
+
+    def test_another_program_holding_the_write_lock(self):
+        path = self.make(OLD_LINES[:3], tagged=True)
+        other = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(other.close)
+        other.execute("BEGIN IMMEDIATE")
+        self.addCleanup(other.execute, "ROLLBACK")
+        with self.assertLogs("nekoradar.store", "WARNING") as logs:
+            s = self.open(path)
+        self.assertIn("locked", "\n".join(logs.output))
+        self.assertEqual([e["tag"] for e in reversed(s.events())], ["scan", "scan", "claimed"])
+
+
+class Limits(unittest.TestCase):
+    def store(self):
+        s = Store(":memory:")
+        self.addCleanup(s.close)
+        return s
+
+    def test_api_cuts_searches_at_100_characters(self):
+        from nekoradar.gui.api import Api
+        s = self.store()
+        s.log_event("info", "source", "前" + "x" * 100 + "後")
+        api = Api(SimpleNamespace(require_app=lambda: SimpleNamespace(store=s)))
+        self.assertEqual(len(api.events(300, "all", "x" * 100 + "zzz")), 1)  # zzz is past the cut
+        self.assertEqual(api.event_counts("x" * 100 + "zzz")["counts"]["all"], 1)
+        self.assertEqual(api.events(300, "all", "x" * 99 + "zzz"), [])
+
+    def test_only_the_first_five_words_count(self):
+        s = self.store()
+        s.log_event("info", "source", "a b c d e")
+        self.assertEqual(len(s.events(10, "all", "a b c d e nothere")), 1)
+        self.assertEqual(s.events(10, "all", "a b c d nothere e"), [])
+
+    def test_old_tags_go_with_their_lines(self):
+        s = self.store()
+        s.log_event("info", "source", "old")
+        later = store_mod.time.time() + 61 * 86400
+        with mock.patch.object(store_mod.time, "time", return_value=later):
+            s.log_event("info", "source", "new")
+        self.assertEqual([e["message"] for e in s.events()], ["new"])
+        self.assertEqual(s.db.execute("SELECT COUNT(*) FROM event_tags").fetchone()[0], 1)
+
+    def test_nested_titles_are_not_searched(self):
+        s = self.store()
+        s.log_event("info", "notify", "x", [{"title": "Top", "more": {"title": "Deep"}, "list": [{"title": "Deeper"}]}])
+        s.log_event("info", "notify", "y", {"title": "NotAList"})
+        self.assertEqual(len(s.events(10, "all", "top")), 1)
+        self.assertEqual(s.events(10, "all", "deep"), [])
+        self.assertEqual(s.events(10, "all", "notalist"), [])
+
+    def test_failed_claims_count_as_failures(self):
+        s = self.store()
+        s.log_event("warn", "claim", "odd", tag="failed")       # a failure that isn't an error line
+        s.log_event("error", "source", "down")
+        s.log_event("info", "source", "fine")
+        self.assertEqual([e["message"] for e in s.events(10, "error")], ["down", "odd"])
+        self.assertEqual(s.event_counts()["error"], 2)
+
+
+class SteamLogout(unittest.TestCase):
+    def test_signing_out_is_a_login_line(self):
+        from nekoradar.gui.api import Api
+        s = Store(":memory:")
+        self.addCleanup(s.close)
+        for logged_in in (True, False):
+            steam = SimpleNamespace(status=lambda li=logged_in: {"logged_in": li, "account_name": "neko"},
+                                    logout=lambda: None)
+            Api(SimpleNamespace(steam=lambda st=steam: st, store=s)).steam_logout()
+        self.assertEqual([(e["message"], e["tag"]) for e in s.events()], [("已登出 Steam：neko", "login")])
+
+
+class TagsAgree(unittest.TestCase):
+    """Callers that pass a tag (claim and epic lines) pass what event_tag would say about the line,
+    so a line reads the same whether it was tagged when written or sorted later."""
+
+    def setUp(self):
+        self.seen = []
+        real = Store.log_event
+        def spy(store, level, kind, message, data=None, tag=None):
+            self.seen.append((level, kind, message, data, tag))
+            return real(store, level, kind, message, data, tag)
+        patcher = mock.patch.object(Store, "log_event", spy)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_every_tag_a_caller_passes(self):
+        s = Store(":memory:")
+        self.addCleanup(s.close)
+        app = App.__new__(App)
+        app.store = s
+        d = Deal(store="steam", id="1", title="Free", url="https://store.steampowered.com/app/1/")
+        for result in ("claimed", "owned", "skipped", "failed"):
+            app.log_claim(d, result, "原因")
+            app.log_claim(d, result, "原因", manual=True)
+        for after in (drv.DONE, drv.CAPTCHA, drv.NOT_FREE, drv.NO_CONFIRMATION, drv.LOGIN, drv.NOT_PRESSED):
+            Harness(self, driver=FakeDriver(after=after)).claimer.run([giveaway()], NOW)
+        h = Harness(self)
+        h.claimer.automatic = lambda: True
+        from nekoradar.epic_claim import playwright_driver
+        for ok in (True, False, None):
+            with mock.patch.object(playwright_driver, "login_window", return_value=ok):
+                h.claimer.login(NOW)
+        for gone in (True, False):
+            with mock.patch.object(epic_claim.profile, "delete", return_value=gone):
+                h.claimer.logout()
+        from nekoradar.gui.api import Api
+        ctl = SimpleNamespace(raw={}, save_raw=lambda raw: None)
+        ctl.require_app = lambda: SimpleNamespace(store=h.store, epic=h.claimer)
+        for agree in (True, False):
+            Api(ctl).epic_consent(agree)
+        tagged = [x for x in self.seen if x[4] is not None]
+        self.assertGreaterEqual(len(tagged), 20)
+        for level, kind, message, data, tag in tagged:
+            self.assertEqual(event_tag(level, kind, message, json.loads(json.dumps(data, default=str))), tag, message)
+        self.assertEqual({x[1] for x in self.seen if x[4] is None}, set())   # every claim/epic line here had one
+
+    def test_claim_and_epic_lines_always_pass_a_tag(self):
+        root = Path(store_mod.__file__).parent
+        calls = 0
+        for path in root.rglob("*.py"):
+            src = path.read_text(encoding="utf-8")
+            for m in re.finditer(r"log_event\(", src):
+                if src[m.start() - 4:m.start()] == "def ":
+                    continue
+                depth, j = 0, m.end() - 1
+                for j in range(m.end() - 1, len(src)):
+                    depth += {"(": 1, ")": -1}.get(src[j], 0)
+                    if depth == 0:
+                        break
+                text = src[m.start():j + 1]
+                kind = re.match(r'log_event\(\s*[^,]+,\s*"(\w+)"', text)
+                if kind and kind.group(1) in ("claim", "epic"):
+                    calls += 1
+                    self.assertIn("tag=", text, f"{path.name}: {text[:80]}")
+        self.assertGreaterEqual(calls, 7)
+
+
 # ---------------------------------------------------------------- app.js
 def js_pieces():
     src = jsrun.source()
     return [src[src.index("const LOG_FILTERS"):src.index("function logFilter(")],
-            jsrun.function("logFilter", src), jsrun.function("logEmpty", src), jsrun.function("logChipLabel", src)]
+            jsrun.function("logFilter", src), jsrun.const("LOG_LIMIT", src), jsrun.const("logName", src),
+            jsrun.function("logWords", src), jsrun.function("logEmpty", src), jsrun.function("logChipLabel", src),
+            jsrun.function("logStatus", src), jsrun.function("fetchLog", src), jsrun.function("pickLog", src),
+            jsrun.function("refreshViewAfterScan", src)]
+
+
+def run_js(script: str):
+    """Run app.js's 紀錄 pieces plus script in Node; script prints JSON through out(value)."""
+    code = "\n".join([*js_pieces(), "const out = (v) => process.stdout.write(JSON.stringify(v));", script])
+    res = subprocess.run([jsrun.NODE, "-e", code], capture_output=True, check=True)
+    return json.loads(res.stdout.decode("utf-8"))
 
 
 @unittest.skipUnless(jsrun.NODE, "Node.js is not installed")
@@ -220,19 +430,82 @@ class Page(unittest.TestCase):
         self.assertEqual(got, ["claimed", "all", "all", "all"])
 
     def test_empty_states(self):
-        got = jsrun.call(js_pieces(), "logEmpty", [["all", ""], ["claimed", ""], ["error", " "],
-                                                   ["all", "hades"], ["manual", " hades "], ["bogus", ""]])
+        got = jsrun.call(js_pieces(), "logEmpty", [
+            ["all", "", 0], ["claimed", "", 5], ["error", " ", 2], ["all", "hades", 0], ["manual", " hades ", 4],
+            ["bogus", "", 0], ["manual", "hades", 0], ["claimed", "", 0], ["all", "y" * 40, 0]])
         self.assertEqual(got[0], ["還沒有紀錄", "按右上角的「立即檢查」試試看。", False])
         self.assertEqual(got[1][0], "沒有「已領取」的紀錄")
         self.assertTrue(got[1][2])
         self.assertEqual(got[2], ["沒有「失敗或錯誤」的紀錄", "最近 60 天沒有失敗或錯誤。", True])
         self.assertEqual(got[3], ["找不到符合「hades」的紀錄", "試試別的關鍵字，例如遊戲名稱的一部分。", False])
-        self.assertEqual(got[4], ["找不到符合「hades」的紀錄", "目前只看「需要手動」，可以改看全部紀錄再找一次。", True])
+        self.assertEqual(got[4], ["找不到符合「hades」的紀錄", "目前只看「需要手動」，全部紀錄裡有 4 筆符合。", True])
         self.assertEqual(got[5], got[0])                              # an unknown filter is 「全部」
+        self.assertEqual(got[6], got[3])                              # 全部 has none either: no button
+        self.assertFalse(got[7][2])
+        self.assertEqual(got[8][0], f"找不到符合「{'y' * 30}…」的紀錄")  # long words cut short
 
     def test_chip_labels(self):
         got = jsrun.call(js_pieces(), "logChipLabel", [["已領取", None], ["已領取", 0], ["全部", 1234]])
         self.assertEqual(got, ["已領取", "已領取 0", "全部 999+"])
+
+    def test_status_line_and_cut_note(self):
+        got = jsrun.call(js_pieces(), "logStatus", [["claimed", {"claimed": 3}, 3], ["all", {"all": 1234}, 300],
+                                                    ["all", {}, 0]])
+        self.assertEqual(got, [["已領取：3 筆", ""], ["全部：1234 筆", "只顯示最近 300 筆，可以用搜尋或篩選縮小範圍"],
+                               ["", ""]])
+
+    def test_load_asks_with_the_filter_and_search(self):
+        got = run_js("""
+            const asked = [];
+            const ask = async (...a) => { asked.push(a); return a[0] === "events" ? [{ts: 1}] : {counts: {all: 1}}; };
+            fetchLog(ask, {show: "claimed", q: "hades"}, {n: 0}).then((r) => out({asked, r}));""")
+        self.assertEqual(got["asked"], [["events", 300, "claimed", "hades"], ["event_counts", "hades"]])
+        self.assertEqual(got["r"], {"evs": [{"ts": 1}], "counts": {"all": 1}})
+
+    def test_an_older_answer_never_replaces_a_newer_one(self):
+        got = run_js("""
+            const ticket = {n: 0}, f = {show: "all", q: ""};
+            const slowFirst = (delay) => async (name, ...a) => { await new Promise((r) => setTimeout(r, delay));
+              return name === "events" ? [{q: a[2]}] : {counts: {}}; };
+            const first = fetchLog(slowFirst(80), {...f, q: "old"}, ticket);
+            const second = fetchLog(slowFirst(5), {...f, q: "new"}, ticket);
+            Promise.all([first, second]).then(([a, b]) => out([a, b]));""")
+        self.assertIsNone(got[0])
+        self.assertEqual(got[1]["evs"], [{"q": "new"}])
+
+    def test_a_failed_ask(self):
+        got = run_js("""
+            const ticket = {n: 0};
+            const fail = async () => { throw new Error("x"); };
+            Promise.all([fetchLog(fail, {show: "all", q: ""}, ticket)]).then(async ([a]) => {
+              const stale = fetchLog(fail, {show: "all", q: ""}, ticket); ticket.n++;
+              out([a, await stale]); });""")
+        self.assertEqual(got, [{"failed": True}, None])
+
+    def test_picking_a_filter_is_remembered(self):
+        got = run_js("""
+            const saved = [], f = {show: "all", q: ""};
+            const save = async (p) => { saved.push(p); };
+            out([pickLog(f, "claimed", save), pickLog(f, "claimed", save), f.show, saved]);""")
+        self.assertEqual(got, [True, False, "claimed", [{"log_filter": "claimed"}]])
+
+    def test_a_finished_scan_reloads_the_open_log(self):
+        got = run_js("""
+            const calls = []; let S = {view: "activity"};
+            let reloadLog = () => calls.push("reload"); const rerender = () => calls.push("rerender");
+            refreshViewAfterScan(); S.view = "sources"; refreshViewAfterScan(); S.view = "deals"; refreshViewAfterScan();
+            reloadLog = null; S.view = "activity"; refreshViewAfterScan();
+            out(calls);""")
+        self.assertEqual(got, ["reload", "rerender"])
+
+    def test_the_page_uses_these_pieces(self):
+        # the view must go through the tested helpers, not around them
+        view = jsrun.source()
+        view = view[view.index("VIEWS.activity = () => {"):view.index("// ------------------------------------------------------------------ settings")]
+        for piece in ("fetchLog(call, f, ticket)", "pickLog(f, k, saveUi)", "logEmpty(f.show, f.q, counts.all)",
+                      "logStatus(f.show, counts, got.evs.length)", "reloadLog = load"):
+            self.assertIn(piece, view)
+        self.assertIn("refreshViewAfterScan();", jsrun.source()[jsrun.source().index('kind === "scan_done"'):])
 
 
 if __name__ == "__main__":

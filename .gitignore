@@ -9,3 +9,5 @@ dist/
 *.spec
 
 *.bak
+ui.json.bad
+*.tmp

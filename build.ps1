@@ -14,11 +14,16 @@ Set-Location $PSScriptRoot
 # Needs Python 3.13 (py -3.13). Packages are pinned in requirements-build.txt.
 if (-not (Test-Path ".venv\Scripts\python.exe")) {
     py -3.13 -m venv .venv
-    .\.venv\Scripts\python -m pip install -r requirements-build.txt
+    if ($LASTEXITCODE -ne 0) { throw "creating .venv failed (is Python 3.13 installed? py -3.13)" }
 }
 $py = ".\.venv\Scripts\python.exe"
+# Every build, also with an existing .venv: bring its packages to the pinned versions, so a changed
+# requirements file never builds (and tests) with old packages. Pins only, no --upgrade: pip
+# installs exactly the listed versions and leaves them alone when they already match.
+& $py -m pip install --disable-pip-version-check -r requirements-build.txt
+if ($LASTEXITCODE -ne 0) { throw "installing requirements-build.txt failed" }
 if ($WithEpicAutoClaim) {
-    & $py -m pip install -r requirements-epic.txt
+    & $py -m pip install --disable-pip-version-check -r requirements-epic.txt
     if ($LASTEXITCODE -ne 0) { throw "installing requirements-epic.txt failed" }
     $epicArgs = @("--collect-all", "playwright")
 } else {

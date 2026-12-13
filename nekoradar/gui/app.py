@@ -34,9 +34,10 @@ class Controller:
         self.config_path = paths.ensure_config()
         self.home = self.config_path.parent
         self.ui_path = self.home / "ui.json"
-        self.ui = {**UI_DEFAULTS, **self._read_json(self.ui_path)}
+        self.ui = {**UI_DEFAULTS, **self._read_ui(self.ui_path)}
         self.start_hidden = start_hidden or self.ui.get("start_minimized", False)
         self.raw: dict[str, Any] = {}
+        self.raw_loaded = False  # self.raw is config.toml as read (False while it cannot be parsed)
         self.app: App | None = None
         self.store: Store | None = None
         self.config_error: str | None = None
@@ -56,11 +57,24 @@ class Controller:
 
     # ------------------------------------------------------------ config
     @staticmethod
-    def _read_json(p: Path) -> dict[str, Any]:
+    def _read_ui(p: Path) -> dict[str, Any]:
+        """The saved window preferences; {} (the defaults) when there are none. A damaged file is
+        kept as ui.json.bad for a look later, and the app starts with the defaults."""
         try:
-            return json.loads(p.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
+            ui = json.loads(p.read_text(encoding="utf-8-sig"))
+        except OSError:
             return {}
+        except ValueError as e:
+            ui = e
+        if isinstance(ui, dict):
+            return ui
+        log.warning("%s is damaged (%s); kept as %s.bad, using the default preferences", p.name,
+                    ui if isinstance(ui, Exception) else type(ui).__name__, p.name)
+        try:
+            os.replace(p, p.with_name(p.name + ".bad"))
+        except OSError:
+            log.exception("keeping the damaged %s", p.name)
+        return {}
 
     def reload(self) -> None:
         try:
@@ -71,6 +85,7 @@ class Controller:
 
     def _reload(self) -> None:
         with self._lock:
+            self.raw_loaded = False
             try:
                 text = self.config_path.read_text(encoding="utf-8-sig")
             except UnicodeDecodeError:
@@ -79,6 +94,7 @@ class Controller:
                 return
             try:
                 self.raw = tomllib.loads(text)
+                self.raw_loaded = True
             except tomllib.TOMLDecodeError as e:
                 self.raw, self.config_error, self.app = {}, f"TOML 語法錯誤：{e}", None
                 return
@@ -109,16 +125,22 @@ class Controller:
     def save_text(self, text: str) -> dict[str, Any]:
         validate_text(text)
         backup(self.config_path)
-        self.config_path.write_text(text, encoding="utf-8")
+        paths.write_atomic(self.config_path, text)
         self.reload()
         return {"ok": True, "config": self.raw}
 
     def save_raw(self, raw: dict[str, Any]) -> dict[str, Any]:
+        """Save settings edited from what was read. Refused while config.toml could not be read
+        (self.raw is then {}), or for nothing at all: that would replace the real settings.
+        The raw text editor (save_text) is how a broken file gets fixed."""
+        if not self.raw_loaded or not isinstance(raw, dict) or not raw:
+            raise ValueError("設定檔現在讀不進來，為了不蓋掉原本的設定，這次沒有儲存。"
+                             "請先用「編輯設定檔」修正，或按「重新載入」再試一次。")
         return self.save_text(dump(raw))
 
     def save_ui(self, ui: dict[str, Any]) -> None:
         self.ui = {**UI_DEFAULTS, **self.ui, **ui}
-        self.ui_path.write_text(json.dumps(self.ui, ensure_ascii=False, indent=1), encoding="utf-8")
+        paths.write_atomic(self.ui_path, json.dumps(self.ui, ensure_ascii=False, indent=1))
         self.apply_titlebar()
 
     # ------------------------------------------------------------ scanning

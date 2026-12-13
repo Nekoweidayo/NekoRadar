@@ -463,18 +463,18 @@ class FailedBatchTest(CollectorCase):
         self.assertIn("1 of 2 store item batches failed and were skipped", text)
 
     def test_lookup_batches_failing_in_a_row_save_the_search_and_fail_the_run(self):
-        """The search is whole (1 page of 1000 games, 10 batches). 350 games left the sale list: 7
+        """The search is whole (1 page of 500 games, 10 batches). 350 games left the sale list: 7
         lookup batches, the 1st answers (back at full price), the next five fail, and the 7th is
         never asked for. The run counts as failed (6 of 18 requests: not by the share), everything
         is saved, and the games of the six batches without an answer stay in the index."""
         gone = list(range(5001, 5351))
-        steam = FakeSteam(1, size=1000, bad_batches=set(range(11, 17)), full_price=set(gone))
+        steam = FakeSteam(1, size=500, bad_batches=set(range(11, 16)), full_price=set(gone))   # batches 0-9: the search
         with self.assertLogs("collector", "ERROR") as logs:
             code, files, index = self.run_collector(steam, index=gone)
         self.assertEqual(steam.batches, 10 + 1 + SteamSearch.MAX_FAILED_IN_A_ROW)   # the 7th lookup batch: not asked
         self.assertEqual(code, 1)
         self.assertEqual(self.saved, "saved=true\n")
-        found = list(range(1, 1001))
+        found = list(range(1, 501))
         self.assertEqual(files, [*found, *gone[:50]])               # the answered lookup batch is recorded
         self.assertEqual(index["on_sale"], [*found, *gone[50:]])    # ...and off the index; the rest stay
         text = "\n".join(logs.output)

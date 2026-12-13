@@ -904,8 +904,8 @@ function intro(text, guide, ...actions) {
 
 function stopClick(el) { el.addEventListener("click", (e) => e.stopPropagation()); return el; }
 
-const TINT = { gift: "#ffc94d", heart: "#ff6b9a", down: "#3ddc84", coin: "#f5b840", search: "#5aa9ff", star: "var(--accent)", plus: "var(--accent)" };
-function tileIcon(name) { return h("span", { class: "ico", style: { "--tint": TINT[name] || "var(--accent)" } }, icon(name)); }
+// One colour for every tile's icon (rules, sources, templates): the shape tells them apart.
+function tileIcon(name) { return h("span", { class: "ico" }, icon(name)); }
 
 VIEWS.rules = () => {
   const raw = S.config || {};
@@ -1207,7 +1207,6 @@ VIEWS.sources = () => {
     }
     await reloadDeals(); rerender();
   };
-  const SRC_TINT = { epic_promotions: "#ffc94d", steam_search: "#5aa9ff", steam_wishlist: "#ff6b9a", steam_terms: "#3ddc84" };
   const count = st.steam_specials_count || 1000;
   const countOpts = [200, 500, 1000, 2000].map((n) => [n, `抓 ${n.toLocaleString()} 款`]);
   if (!countOpts.some(([n]) => n === count)) countOpts.push([count, `抓 ${count.toLocaleString()} 款`]);
@@ -1232,7 +1231,7 @@ VIEWS.sources = () => {
       : "還沒檢查過";
     return h("div", { class: `tile ${on ? "" : "off"}` },
       h("div", { class: "top" },
-        h("span", { class: "ico", style: { "--tint": SRC_TINT[s.type] || "var(--accent)" } }, icon(SRC_ICON[s.type] || "globe")),
+        tileIcon(SRC_ICON[s.type] || "globe"),
         h("div", { class: "name" }, s.name, s.builtin ? null : h("span", { class: "tagline", style: { marginLeft: "8px" } }, "設定檔")),
         switchEl(on, (v) => toggle(s, v), `開啟／關閉「${s.name}」`)),
       h("div", { class: "desc" }, s.about || typeLabel("sources", s.type),

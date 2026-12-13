@@ -532,7 +532,7 @@ def js_pieces():
     return [src[src.index("const LOG_FILTERS"):src.index("function logFilter(")],
             jsrun.function("logFilter", src), jsrun.const("LOG_LIMIT", src), jsrun.const("logName", src),
             jsrun.function("logWords", src), jsrun.function("logEmpty", src), jsrun.function("logChipLabel", src),
-            jsrun.function("logPaint", src), jsrun.function("fetchLog", src), jsrun.function("loadLog", src), jsrun.function("logAsk", src), jsrun.function("retryLog", src),
+            jsrun.function("logPaint", src), jsrun.function("fetchLog", src), jsrun.function("loadLog", src), jsrun.function("logAsk", src), jsrun.function("retryLog", src), jsrun.function("logRefocus", src),
             jsrun.function("pickLog", src),
             jsrun.function("refreshViewAfterScan", src)]
 
@@ -624,14 +624,67 @@ class Page(unittest.TestCase):
             })();""")
         self.assertEqual(got, {"drawn": ["讀不到紀錄", ["", [300, "scan", "ok"]]], "toasts": [], "thrown": "bridge"})
 
+    FAKE_BUTTON = """
+            const button = (text) => { const at = {}; return {textContent: text, disabled: false,
+              getAttribute: (k) => at[k] ?? null, setAttribute: (k, v) => { at[k] = String(v); }}; };"""
+
     def test_reload_after_a_failed_read(self):
-        got = run_js("""
-            const btn = {disabled: false, textContent: "重新載入"}, status = {textContent: "讀不到紀錄"}, ticket = {n: 4};
+        got = run_js(self.FAKE_BUTTON + """
+            const btn = button("重新載入"), status = {textContent: "讀不到紀錄"}, ticket = {n: 4};
             const seen = [];
-            const load = () => { seen.push([btn.disabled, btn.textContent, status.textContent]); ticket.n++; };
-            out([retryLog(btn, status, load, ticket), seen]);""")
-        # the button waits and the status changes before the ask goes out; the answer is the press's own ask
-        self.assertEqual(got, [5, [[True, "讀取中…", "讀取中…"]]])
+            const load = () => { seen.push([btn.getAttribute("aria-disabled"), btn.disabled, btn.textContent, status.textContent]); ticket.n++; };
+            retryLog(btn, status, load, ticket);
+            retryLog(btn, status, load, ticket);     // pressed again while it waits: nothing
+            out([ticket, seen]);""")
+        # the button waits (aria-disabled, so it keeps the focus) and the status changes before the ask
+        # goes out, once; ticket.retried is the press's own ask
+        self.assertEqual(got, [{"n": 5, "retried": 5}, [["true", False, "讀取中…", "讀取中…"]]])
+
+    def test_only_the_answer_to_reload_may_move_the_focus(self):
+        got = run_js(self.FAKE_BUTTON + """
+            const ticket = {n: 0}, f = {show: "all", q: ""}, drawn = [], status = {};
+            const fail = async () => { throw new Error("x"); };
+            const ok = async (name) => name === "events" ? [{ts: 1}] : {counts: {all: 1}};
+            let ask = fail;
+            const draw = (p, mine) => drawn.push([p.status, mine]);
+            const load = () => loadLog(ask, f, ticket, draw);
+            (async () => {
+              await load();                                   // the page opens and the read fails: nobody pressed
+              await load();                                   // the search box asks again
+              retryLog(button("重新載入"), status, load, ticket); await new Promise((r) => setTimeout(r, 20));
+              ask = ok;
+              retryLog(button("重新載入"), status, load, ticket); await new Promise((r) => setTimeout(r, 20));
+              await load();                                   // typing after that
+              const slow = async (name) => { await new Promise((r) => setTimeout(r, 30)); return ok(name); };
+              ask = slow; retryLog(button("重新載入"), status, load, ticket);
+              ask = ok; await load();                         // typed while 重新載入 was out: its answer is dropped
+              await new Promise((r) => setTimeout(r, 60));
+              out(drawn);
+            })();""")
+        self.assertEqual(got, [["讀不到紀錄", False], ["讀不到紀錄", False], ["讀不到紀錄", True],
+                               ["全部：1 筆", True], ["全部：1 筆", False], ["全部：1 筆", False]])
+
+    def test_where_the_focus_goes_after_reload(self):
+        got = run_js("""
+            const run = (mine, where, target = "new") => {
+              const log = [], body = {isConnected: true}, old = {isConnected: true}, search = {isConnected: true};
+              const chip = {isConnected: true};   // a filter chip with the focus: put() redraws the chips
+              const next = {focus: () => log.push("focus")};
+              const doc = {body, activeElement: {body, old, search, chip, gone: {isConnected: false}, none: null}[where]};
+              const put = () => { log.push("put"); old.isConnected = false; chip.isConnected = false; };
+              logRefocus(mine, doc, old, put, () => target === "new" ? next : null);
+              return log.join(">");
+            };
+            out([run(false, "old"), run(false, "body"), run(true, "search"), run(true, "old"), run(true, "body"),
+                 run(true, "gone"), run(true, "none"), run(true, "chip"), run(true, "old", "nothing")]);""")
+        self.assertEqual(got, ["put",          # nobody pressed 重新載入 (the first read failed): the focus stays
+                               "put",
+                               "put",          # the user went to the search box meanwhile: not taken away
+                               "put>focus",    # still on the pressed button: onto the new one, once it is on the page
+                               "put>focus",    # fell to the body
+                               "put>focus", "put>focus",   # on nothing that is on the page
+                               "put>focus",    # on something this redraw removed
+                               "put"])         # nothing to put it on
 
     def test_a_failed_load_draws_the_failure(self):
         got = run_js("""
@@ -689,14 +742,20 @@ class Page(unittest.TestCase):
         # the view must go through the tested helpers, not around them
         view = jsrun.source()
         view = view[view.index("VIEWS.activity = () => {"):view.index("// ------------------------------------------------------------------ settings")]
-        for piece in ("loadLog(logAsk, f, ticket, draw)", "retried = retryLog(again, status, load, ticket);",
-                      "if (retried === ticket.n) again.focus();", "pickLog(f, k, saveUi, load)", "logEmpty(f.show, f.q, counts.all)",
+        for piece in ("loadLog(logAsk, f, ticket, draw)", "onclick: () => retryLog(btn, status, load, ticket) }",
+                      "const ticket = { n: 0 };", "const draw = (p, mine) => {", "const old = again;",
+                      "logRefocus(mine, document, old, () => box.replaceChildren(el), () => btn);", "again = btn;",
+                      "logRefocus(mine, document, old, () => { drawChips(); box.replaceChildren(",
+                      """() => chips.querySelector('[aria-pressed="true"]'));""", "pickLog(f, k, saveUi, load)", "logEmpty(f.show, f.q, counts.all)",
                       "status.textContent = p.status;", 'status.classList.toggle("sr-only", p.quiet);',
-                      "cut.textContent = p.cut;", "box.replaceChildren(el);", "reloadLog = load"):
+                      "cut.textContent = p.cut;", "reloadLog = load"):
             self.assertIn(piece, view)
         self.assertNotIn("fetchLog(", view)   # only through loadLog, which drops late answers
         self.assertNotIn('class: "muted" }', view)   # 讀取中 and 讀不到紀錄 sit in .empty, not against the edge
         css = (jsrun.APP_JS.parent / "style.css").read_text(encoding="utf-8")
+        self.assertIn('.btn[aria-disabled="true"] { opacity: .5; pointer-events: none; }', css)
+        self.assertNotIn(".focus()", view)    # only logRefocus moves the focus
+        self.assertNotIn("disabled = true", jsrun.function("retryLog"))   # a disabled button drops the focus
         self.assertRegex(css, r"\.sr-only \{[^}]*position: absolute;[^}]*clip-path: inset\(50%\)")
         self.assertIn("refreshViewAfterScan();", jsrun.source()[jsrun.source().index('kind === "scan_done"'):])
 

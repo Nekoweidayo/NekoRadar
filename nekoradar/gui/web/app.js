@@ -1294,18 +1294,31 @@ async function fetchLog(ask, f, ticket) {
     return mine === ticket.n ? { evs, counts: n?.counts || {} } : null;
   } catch { return mine === ticket.n ? { failed: true } : null; }
 }
-// Ask, then draw(what logPaint says); an answer that came too late draws nothing.
+// Ask, then draw(what logPaint says, whether this answers a press of 「重新載入」: see retryLog);
+// an answer that came too late draws nothing.
 async function loadLog(ask, f, ticket, draw) {
   const paint = logPaint(await fetchLog(ask, f, ticket), f.show);
-  if (paint) draw(paint);
+  if (paint) draw(paint, ticket.retried === ticket.n);
 }
 // 「重新載入」 after a failed read: the button waits and status says 讀取中…, so whatever comes back
-// changes the text and is read out, even 讀不到紀錄 again. Returns which ask this press made (ticket.n).
+// changes the text and is read out, even 讀不到紀錄 again. aria-disabled, not disabled: the keyboard
+// focus stays on the button while it waits, and pressing it again does nothing.
+// ticket.retried: which ask this press made, so its answer (and only its) may move the focus.
 function retryLog(btn, status, load, ticket) {
-  btn.disabled = true;
+  if (btn.getAttribute("aria-disabled") === "true") return;
+  btn.setAttribute("aria-disabled", "true");
   btn.textContent = status.textContent = "讀取中…";
   load();
-  return ticket.n;
+  ticket.retried = ticket.n;
+}
+// put() what was read on the page, then give the keyboard focus to find() when 「重新載入」 took it
+// away: mine (this answers that press), and the focus is still on the pressed button (old), fell to
+// the body, or is on something put() took off the page. Wherever else the user went (the search
+// box), it stays there.
+function logRefocus(mine, doc, old, put, find) {
+  const at = doc.activeElement;  // before put(): afterwards a removed element no longer has the focus
+  put();
+  if (mine && (!at || at === old || at === doc.body || !at.isConnected)) find()?.focus();
 }
 // Switch the 紀錄 filter: remembered in ui.json, and the page loads again. false when it already was this one.
 function pickLog(f, k, save, load) {
@@ -1342,22 +1355,24 @@ VIEWS.activity = () => {
     return h("div", { class: "empty" }, h("b", {}, title), hint,
       all ? h("div", {}, h("button", { class: "btn", onclick: () => pick("all") }, "顯示全部紀錄")) : null);
   };
-  let retried = 0;  // the ask 「重新載入」 made last
+  let again = null;  // the 「重新載入」 button on the page
   const failed = () => {
-    const again = h("button", { class: "btn", onclick: () => { retried = retryLog(again, status, load, ticket); } }, "重新載入");
-    return [h("div", { class: "empty" }, h("b", {}, "讀不到紀錄"), "這次沒有讀到，等一下再試一次。", h("div", {}, again)), again];
+    const btn = h("button", { class: "btn", onclick: () => retryLog(btn, status, load, ticket) }, "重新載入");
+    return [h("div", { class: "empty" }, h("b", {}, "讀不到紀錄"), "這次沒有讀到，等一下再試一次。", h("div", {}, btn)), btn];
   };
-  const draw = (p) => {
+  const draw = (p, mine) => {
     status.textContent = p.status; status.classList.toggle("sr-only", p.quiet); cut.textContent = p.cut;
-    if (p.failed) {
-      const [el, again] = failed();
-      box.replaceChildren(el);
-      if (retried === ticket.n) again.focus();  // 重新載入 failed too: the pressed button is gone, so back onto the new one
+    const old = again;
+    if (p.failed) {  // 重新載入 failed too: onto the new button
+      const [el, btn] = failed();
+      logRefocus(mine, document, old, () => box.replaceChildren(el), () => btn);
+      again = btn;
       return;
     }
     counts = p.counts;
-    drawChips();
-    box.replaceChildren(...(p.evs.length ? p.evs.map(line) : [empty()]));
+    again = null;  // 重新載入 worked: onto the filter that is showing
+    logRefocus(mine, document, old, () => { drawChips(); box.replaceChildren(...(p.evs.length ? p.evs.map(line) : [empty()])); },
+      () => chips.querySelector('[aria-pressed="true"]'));
   };
   const load = () => { drawChips(); return loadLog(logAsk, f, ticket, draw); };  // chips first: the picked one lights up at once
   const search = h("input", { type: "search", placeholder: "搜尋紀錄或遊戲名稱", maxlength: 100, value: f.q, "aria-label": "搜尋紀錄" });

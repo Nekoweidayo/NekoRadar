@@ -1703,29 +1703,30 @@ VIEWS.settings = () => {
       row("主色", null, accentCtl),
       row("特價卡片", null, select(ui.card_size || "normal", [["compact", "小（不顯示圖片）"], ["normal", "中"], ["large", "大"]], (v) => saveUi({ card_size: v }).catch(() => rerender())))),
     group("程式",
-      S.info.autostart_supported ? row("開機時自動執行", "登入 Windows 後在右下角系統匣執行，不會跳出視窗", switchEl(S.info.autostart, async (on) => {
+      S.info.autostart_supported ? row("開機時自動執行", "登入 Windows 後在系統匣執行，不跳出視窗", switchEl(S.info.autostart, async (on) => {
         try { const r = await call("set_autostart", on); S.info.autostart = r.autostart; toast(r.autostart ? "已設定開機自動執行" : "已取消開機自動執行"); } catch { rerender(); }
       })) : null,
-      row("關閉視窗時留在系統匣", "繼續在背景檢查和通知，而且幾乎不佔記憶體。要完全結束請在系統匣圖示按右鍵 → 結束。", switchEl(ui.close_to_tray, (on) => saveUi({ close_to_tray: on }))),
+      row("關閉視窗時留在系統匣", "繼續在背景檢查和通知；要結束請在系統匣圖示按右鍵 → 結束", switchEl(ui.close_to_tray, (on) => saveUi({ close_to_tray: on }))),
       row("打開程式時不顯示視窗", "直接放在系統匣", switchEl(ui.start_minimized, (on) => saveUi({ start_minimized: on }))),
-      row("檢查更新", S.update?.newer ? `有新版本 ${S.update.latest}（你現在用的是 ${S.info.version}）` : `目前版本 ${S.info.version}`,
-        h("button", { class: S.update?.newer ? "btn primary" : "btn", onclick: (e) => S.update?.newer ? showUpdate() : checkUpdate(true, e.currentTarget) },
-          S.update?.newer ? "下載新版本" : "立即檢查")),
-      row("自動檢查新版本", "每天到 GitHub 看一次有沒有新版本，有的話在左下角提醒你。不會自動下載或安裝。",
-        switchEl(ui.check_updates !== false, (on) => saveUi({ check_updates: on })))),
+      row("自動檢查新版本", S.update?.newer ? `有新版本 ${S.update.latest}（你現在用的是 ${S.info.version}）`
+        : `目前版本 ${S.info.version}・每天看一次，不會自動下載或安裝`,
+        h("div", { class: "inline" },
+          h("button", { class: S.update?.newer ? "btn primary" : "btn", onclick: (e) => S.update?.newer ? showUpdate() : checkUpdate(true, e.currentTarget) },
+            S.update?.newer ? "下載新版本" : "立即檢查"),
+          switchEl(ui.check_updates !== false, (on) => saveUi({ check_updates: on }), "自動檢查新版本")))),
     group("不想看到的",
       row("名稱有這些字就不顯示", "用頓號或逗號隔開，不分大小寫", words),
       h("div", { class: "setting", style: { alignItems: "flex-start" } }, h("div", { class: "txt" }, h("b", {}, "不再顯示的遊戲"), h("small", {}, "在特價詳細資料按「不再顯示這款」加入")), ignoreBox)),
     h("details", { class: "settings-more" }, h("summary", {}, "進階設定（一般不需要調整）"),
       group("",
-        row("重新通知全部", "忘記已經通知過的特價，下次檢查時目前符合規則的會再通知一次", h("button", { class: "btn", onclick: async () => {
+        row("重新通知全部", "下次檢查時，目前符合規則的特價會再通知一次", h("button", { class: "btn", onclick: async () => {
           if (!(await confirmBox("忘記已經通知過哪些特價？", "下次檢查時，目前符合規則的特價會重新通知一次。", "確定"))) return;
           const r = await call("forget_notified"); toast(`已清除 ${r.removed} 筆通知記錄`);
         } }, "重新通知…")),
-        row("下載共享價格紀錄", "從 NekoRadar 專案下載每天自動記錄的 Steam 價格，看得到更早的特價。只下載，不會上傳任何東西。",
+        row("下載共享價格紀錄", "下載專案每天記錄的 Steam 價格，看得到更早的特價；只下載，不上傳",
           switchEl(st.shared_history !== false, (on) => saveSetting("shared_history", on, on ? "已開啟" : "已關閉"))),
         itadRow(row),
-        row("對同一個網站的請求間隔", "秒。太短可能被商店暫時封鎖", h("input", { type: "number", min: 0.5, step: 0.5, value: st.request_interval_seconds ?? 1.5, style: { width: "90px" },
+        row("對同一個網站的請求間隔", "秒；太短可能被商店暫時封鎖", h("input", { type: "number", min: 0.5, step: 0.5, value: st.request_interval_seconds ?? 1.5, style: { width: "90px" },
           onchange: (e) => saveSetting("request_interval_seconds", +e.target.value).catch(() => rerender()) })),
         row("設定檔", "所有選項都在這個檔案裡，包含畫面上沒有的", h("button", { class: "btn", onclick: editRawConfig }, "編輯設定檔")))),
     h("div", { class: "about" }, `NekoRadar ${S.info.version}`,
@@ -1835,7 +1836,7 @@ function itadRow(row) {
   } }, "儲存");
   call("itad_status").then((r) => { status.textContent = r.has_key ? "已設定" : "未設定"; }).catch(() => {});
   return row(h("span", {}, "IsThereAnyDeal 金鑰（選填）　", guideLink("itad", "怎麼申請？")),
-    "填了就能看到以前好幾年的完整價格紀錄，免費申請。金鑰只存在這台電腦並加密；留空按儲存就是移除。",
+    "看得到好幾年的價格紀錄；金鑰加密存在這台電腦，留空按儲存就是移除",
     h("div", { style: { display: "flex", gap: "8px", alignItems: "center" } }, status, input, save));
 }
 
@@ -1900,11 +1901,13 @@ function baseGameBox(d) {
   return box;
 }
 
+// The Steam and Epic groups are built the same way: the account (its state in one line, sign in /
+// out on the right), then the switch for claiming automatically. Every explanation is one line.
 function steamGroup(group, row, raw, saveSetting) {
   const st = S.steam || {};
   const auto = !!raw.settings?.auto_claim_steam;
   const account = st.logged_in
-    ? row(`已登入：${st.account_name || st.steamid}`, `收藏庫 ${st.owned_apps} 款${st.owned_checked ? `，${fmtTime(st.owned_checked)} 更新` : ""}`,
+    ? row("Steam 帳號", `已登入：${st.account_name || st.steamid}・收藏庫 ${st.owned_apps} 款${st.owned_checked ? `，${fmtTime(st.owned_checked)} 更新` : ""}`,
       h("div", { class: "btns" },
         h("button", { class: "btn", title: "重新讀取你擁有的遊戲", onclick: async () => {
           try { await call("steam_refresh_owned"); await refreshSteam(); await reloadDeals(); rerender(); toast("已更新收藏庫"); } catch {}
@@ -1913,17 +1916,16 @@ function steamGroup(group, row, raw, saveSetting) {
           if (!(await confirmBox("登出 Steam？", "登出後不會再自動領取，也不會標出已擁有的遊戲。", "登出"))) return;
           await call("steam_logout"); await refreshSteam(); await reloadDeals(); rerender(); toast("已登出");
         } }, "登出")))
-    : st.lost ? row(`Steam 登入已失效${st.lost.account_name ? `：${st.lost.account_name}` : ""}`,
-      `${st.lost.reason}。用手機 Steam App 重新掃 QR Code 登入；在那之前不會自動領取，也不會標出已擁有的遊戲。`,
+    : st.lost ? row("Steam 帳號", `登入已失效${st.lost.account_name ? `（${st.lost.account_name}）` : ""}：${st.lost.reason}。重新登入前不會自動領取`,
       h("div", { class: "btns" },
         h("button", { class: "btn primary", onclick: steamLogin }, "重新登入"),
         h("button", { class: "btn plain", title: "不再顯示這個提醒（不會登入）", onclick: async () => {
           try { await call("steam_dismiss_lost"); await refreshSteam(); rerender(); } catch {}
         } }, "知道了")))
-    : row("Steam 帳號", "登入後可以自動領取限時免費遊戲，也會標出你已經擁有的遊戲。", h("button", { class: "btn primary", onclick: steamLogin }, "登入 Steam"));
-  return group("Steam 帳號與自動領取",
+    : row("Steam 帳號", "還沒登入。登入後可以自動領取，也會標出已經擁有的遊戲", h("button", { class: "btn primary", onclick: steamLogin }, "登入 Steam"));
+  return group("Steam 自動領取",
     account,
-    row("自動領取 Steam 限時免費遊戲", "把限時免費的遊戲直接加入收藏庫，完成後通知你。只領免費的，不會購買任何東西。Epic 結帳會跳人機驗證，沒辦法自動領，所以 Epic 只會通知你，請自己去領。",
+    row("自動領取 Steam 限時免費遊戲", "只領免費的，不會購買任何東西；領到後通知你。Epic 結帳會跳人機驗證，沒辦法自動領，所以 Epic 只會通知你，請自己去領",
       st.logged_in ? switchEl(auto, async (on) => { await saveSetting("auto_claim_steam", on, on ? "已開啟自動領取" : "已關閉自動領取"); rerender(); })
         : h("span", { class: "muted", style: { fontSize: "13px" } }, "需要先登入")));
 }

@@ -16,19 +16,21 @@ const S = { f: { sort: "-discount_pct" }, deals: [], state: null, view: "deals" 
 const toasts = [];
 const toast = (msg) => toasts.push(msg);
 const el = (tag = "div", attrs = {}, kids = []) => ({ tag, attrs, kids, hidden: true, disabled: false, tabIndex: 0, dataset: {},
-  scrollTop: 0, classList: { set: new Set(), toggle() {}, add(c) { this.set.add(c); } },
-  setAttribute(k, v) { this.attrs[k] = v; }, replaceChildren(...k) { this.kids = k; }, textContent: "" });
+  scrollTop: 0, classList: { set: new Set(), toggle() {}, add(c) { this.set.add(c); } }, on: {},
+  setAttribute(k, v) { this.attrs[k] = v; }, replaceChildren(...k) { this.kids = k; }, textContent: "",
+  prepend() {}, append() {}, addEventListener(k, f) { this.on[k] = f; } });
 const els = {};
 const $ = (sel) => (sel.startsWith(".search") ? null : (els[sel] = els[sel] || el()));
 const navs = [el("a"), el("a")];
 const $$ = (sel) => (sel === ".nav" ? navs : []);
-const document = { body: el("body"), hidden: false };
+const document = { body: el("body"), hidden: false, on: {}, addEventListener(k, f) { this.on[k] = f; } };
 const h = (tag, attrs, ...kids) => el(tag, attrs || {}, kids.flat(Infinity));
 const text = (x) => (x == null || x === false ? "" : typeof x === "object" ? (x.kids || []).map(text).join("") : String(x));
 const TITLES = { deals: "特價", rules: "提醒規則" };
 const VIEWS = { rules: () => h("div", {}, "rules page") };
 const showProgress = () => {}, hideProgress = () => {}, statusText = () => "", editRawConfig = () => {};
-const updateBadge = () => {};
+let badges = 0;
+const updateBadge = () => { badges++; };
 const location = { reload() {} };
 """
 # Stubbed unless a test asks for the real one from app.js (page(real=...)).
@@ -339,35 +341,98 @@ done({ seen });
         self.assertEqual(second[1:], [False, ["state"]])
         self.assertEqual(third, [True, None])
 
-    def test_the_30_second_refresh_tries_the_missing_parts_again(self):
-        """Still failing: asked again, quietly, and the notice stays. Then they answer: the parts
-        load, the notice goes, and errors toast again afterwards."""
-        r = page("""
-const loaded = await bootLoad();
-S.config = loaded.config.config; S.info = loaded.info;
-showBootTrouble(bootTrouble(loaded.failed, null));
+    # boot() itself, so the tests below go through what it really wires up: the 30-second timer and
+    # the visibilitychange listener. Timers are recorded, not started.
+    BOOTED = """
+const icon = () => el("i"), applyTheme = () => {}, startScan = () => {}, checkUpdate = () => {};
+const openFirstWindow = () => {}, whatsNewAction = () => ({});
+let drawn = 0;
+VIEWS.rules = () => h("div", {}, `rules page ${++drawn}`);
+VIEWS.settings = () => h("div", {}, `settings page ${++drawn}`);
+const intervals = [], realTimeout = globalThis.setTimeout;
+globalThis.setInterval = (f, ms) => { intervals.push([f, ms]); return 0; };
+globalThis.setTimeout = () => 0;                        // boot's own (the update check, 4 seconds later)
 together = false;
+answers.deals = { deals: [] };                          // an empty list: the deals page is its empty state
+await boot();
+globalThis.setTimeout = realTimeout;
+const settle = () => new Promise((r) => realTimeout(r, 5));
 const asked = () => started.splice(0).sort();
+const view = () => text($("#view"));
 asked();
+"""
+
+    def booted(self, script, failures):
+        return page(jsrun.function("boot") + self.BOOTED + script, failures, together=False, real=SOFT)
+
+    def test_the_30_second_refresh_tries_the_missing_parts_again(self):
+        """boot() starts one 30-second timer and listens for visibilitychange; both end in
+        refreshTick. While the list still cannot be read each asks again, quietly, and the page
+        stays; a hidden window asks for nothing; when the list answers, the deals page is drawn
+        again (no longer 特價清單暫時讀不到), the badge is updated and the notice goes."""
+        r = self.booted("""
+const out = { timers: intervals.map(([, ms]) => ms), listens: Object.keys(document.on), first: view(),
+  notice: [$("#boot-notice").hidden] };
 failures = { deals: "error", steam_status: "throw" };
-await retryBootParts();
-const still = [asked(), $("#boot-notice").hidden, toasts.length];
+document.on.visibilitychange(); await settle();        // back to the window, still failing
+out.back = [asked(), view().includes("特價清單暫時讀不到"), toasts.length];
+document.hidden = true;
+document.on.visibilitychange(); intervals[0][0](); await settle();
+out.hidden = asked();                                  // a hidden window asks for nothing
+document.hidden = false;
+intervals[0][0](); await settle();                     // the timer, still failing
+out.timer = [asked(), view().includes("特價清單暫時讀不到"), toasts.length];
 failures = {};
-await retryBootParts();
-const back = [asked(), $("#boot-notice").hidden, S.deals.length, S.steam, S.dealsFailed, S.bootTrouble];
-await retryBootParts();                                // nothing is missing any more
-const idle = asked();
-document.hidden = true; refreshTick();                 // a hidden window asks for nothing
-const hidden = asked();
-document.hidden = false; refreshTick(); await new Promise((r) => setTimeout(r, 20));
-done({ still, back, idle, hidden, tick: asked(), toasts });
+const before = badges;
+intervals[0][0](); await settle();                     // the timer again: everything answers
+out.loaded = [asked(), view(), badges - before, S.dealsFailed, S.steam];
+out.notice.push($("#boot-notice").hidden, S.bootTrouble);
+intervals[0][0](); await settle();
+out.after = asked();                                   // nothing missing: only the check state
+done({ ...out, toasts });
 """, {"deals": "throw", "steam_status": "throw"})
-        self.assertEqual(r["still"], [["deals", "steam_status"], False, 0])
-        self.assertEqual(r["back"], [["deals", "steam_status"], True, 1, ANSWERS["steam_status"], False, None])
-        self.assertEqual(r["idle"], [])
+        self.assertEqual(r["timers"], [30000])
+        self.assertEqual(r["listens"], ["visibilitychange"])
+        self.assertIn("特價清單暫時讀不到", r["first"])
+        self.assertEqual(r["back"], [["deals", "state", "steam_status"], True, 0])
         self.assertEqual(r["hidden"], [])
-        self.assertEqual(r["tick"], ["state"])
+        self.assertEqual(r["timer"], [["deals", "state", "steam_status"], True, 0])
+        asked, view, badges, failed, steam = r["loaded"]
+        self.assertEqual(asked, ["deals", "state", "steam_status"])
+        self.assertNotIn("特價清單暫時讀不到", view)
+        self.assertIn("還沒有特價資料", view)                         # the deals page, drawn again
+        self.assertEqual((badges, failed, steam), (1, False, ANSWERS["steam_status"]))
+        self.assertEqual(r["notice"], [False, True, None])
+        self.assertEqual(r["after"], ["state"])
         self.assertEqual(r["toasts"], [])
+
+    def test_a_part_that_comes_back_draws_the_rules_and_settings_pages_again(self):
+        """The settings page shows the Steam and Epic state, the rules page counts deals: each is
+        drawn again when a part it shows has loaded, and left alone otherwise."""
+        cases = [("settings", {"steam_status": "throw"}, 1, 0),   # view, missing at start, redraws, badge updates
+                 ("settings", {"epic_status": "throw"}, 1, 0),
+                 ("settings", {"deals": "throw"}, 1, 1),
+                 ("rules", {"deals": "throw"}, 1, 1),
+                 ("rules", {"steam_status": "throw"}, 0, 0)]      # the rules page does not show Steam's state
+        for name, missing, redraws, badge in cases:
+            with self.subTest(view=name, missing=missing):
+                r = self.booted(f"""
+setView("{name}");
+const shown = view();
+intervals[0][0](); await settle();                     // still failing: nothing is drawn again
+const still = [drawn, view() === shown];
+failures = {{}};
+const before = [drawn, badges];
+intervals[0][0](); await settle();
+done({{ shown, still, redraws: drawn - before[0], badge: badges - before[1], view: view(),
+  notice: $("#boot-notice").hidden, toasts }});
+""", missing)
+                self.assertEqual(r["shown"], f"{name} page 1")
+                self.assertEqual(r["still"], [1, True])
+                self.assertEqual((r["redraws"], r["badge"]), (redraws, badge))
+                self.assertEqual(r["view"], f"{name} page {1 + redraws}")
+                self.assertTrue(r["notice"])                         # the part loaded: the notice is gone
+                self.assertEqual(r["toasts"], [])
 
     def test_another_call_failing_during_the_retry_still_toasts(self):
         """Quiet belongs to the retry's own calls, not to the page: while two retries overlap and

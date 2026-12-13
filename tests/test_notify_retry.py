@@ -295,6 +295,9 @@ class NoticeWordsTest(unittest.TestCase):
         cases = [(HttpError(DISCORD, 502, "Bad Gateway", maybe_sent=True), "Discord 伺服器暫時出錯"),
                  (HttpError(DISCORD, 503, "Unavailable", maybe_sent=True), "Discord 伺服器暫時出錯"),
                  (HttpError(DISCORD, None, "t", kind="timeout", after=25, maybe_sent=True), "超過 25 秒沒有回應"),
+                 # an answer came, but not the JSON asked for (a POST that parses its answer)
+                 (HttpError(DISCORD, None, "回應的內容看不懂（0 bytes）", kind="bad_body", maybe_sent=True),
+                  "Discord 回傳的內容不完整或看不懂"),
                  *[(e, "連線在送出後中斷了") for e in dropped]]
         for e, reason in cases:
             with self.subTest(e=str(e)):

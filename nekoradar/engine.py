@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable
 
-from . import paths, registry, steam_dlc
+from . import epic_owned, paths, protocol, registry, steam_dlc
 from .config import Config, parse_quiet_hours
 from .history import History
 from .models import Deal
@@ -147,6 +147,7 @@ class App:
         self.notifiers = {name: registry.NOTIFIERS[c["type"]](name, c, self.http, config.base)
                           for name, c in config.notifiers.items() if c.get("enabled", True)}
         self.steam = SteamAccount(self.store)
+        self.epic_owned = epic_owned.EpicOwned(self.store)
         self.history = History(self.http, self.store, s)
         self._owned: tuple[float, set[int] | None] = (0.0, None)
         self._batch: dict[str, list] | None = None
@@ -205,7 +206,22 @@ class App:
         parent = deal.extra.get("steam_parent_appid")
         # A DLC whose base game the signed-in account lacks: the app offers "add the base game first".
         v["needs_base"] = int(parent) if parent and owned is not None and int(parent) not in owned else None
+        if deal.store == "epic":
+            self._epic_owned(deal, v)
         return v
+
+    def _epic_owned(self, deal: Deal, v: dict[str, Any]) -> None:
+        """Epic has no library to ask, so "owned" comes from this PC's own list (epic_owned.py):
+        the same field Steam fills, so the same rules leave owned games out. The same product in
+        another offer is only owned_maybe: shown, never a reason to stay silent."""
+        v["epic_markable"] = epic_owned.ids(deal) is not None
+        if not v["epic_markable"]:
+            return   # e.g. the placeholder of an unannounced game: "owned" stays unknown (None)
+        found = self.epic_owned.lookup(deal)
+        v["owned"], v["owned_maybe"], v["owned_source"] = found.owned, found.maybe, found.source
+        if deal.free_to_keep and not found.owned and protocol.registered():
+            v["mark_owned_url"] = protocol.mark_url(*epic_owned.ids(deal))   # the notification's 「我已經有了」
+
 
     def owned_apps(self) -> set[int] | None:
         """Steam apps in the signed-in library (cached; None when not signed in)."""

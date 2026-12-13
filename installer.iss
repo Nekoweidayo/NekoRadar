@@ -154,6 +154,8 @@ begin
     { "start with Windows" is written by the app itself }
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'NekoRadar');
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'NekoDeals');
+    { the nekoradar: link type behind a notification's 「我已經有了」 button, also written by the app }
+    RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Classes\nekoradar');
   end;
   if CurUninstallStep = usPostUninstall then
   begin

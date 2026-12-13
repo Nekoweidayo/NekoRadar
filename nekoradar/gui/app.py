@@ -423,6 +423,17 @@ def _setup_logging(home: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    from .. import protocol
+    link = next((a for a in argv if protocol.is_link(a)), None)
+    if link is not None:
+        # A notification's 「我已經有了」 button: mark it and leave. No window, and no second
+        # copy of the app (the one that is running reads the same database).
+        _setup_logging(paths.home())
+        try:
+            return protocol.handle(link)
+        except Exception:
+            log.exception("nekoradar: link")
+            return 1
     if not _single_instance():
         return 0
     if sys.platform == "win32":
@@ -448,6 +459,10 @@ def main(argv: list[str] | None = None) -> int:
         autostart.migrate()
     except Exception:
         log.exception("autostart migrate")
+    try:  # lets a notification's 「我已經有了」 button reach NekoRadar (HKCU, this user only)
+        protocol.register()
+    except Exception:
+        log.exception("protocol register")
     try:
         ctl = Controller(start_hidden="--minimized" in argv)
     except Exception as e:  # e.g. the database file is damaged: say so instead of vanishing

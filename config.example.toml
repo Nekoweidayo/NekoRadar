@@ -62,7 +62,7 @@ name = "限時免費"
 priority = 100
 stop = true
 conditions = [{ field = "free_to_keep", op = "==", value = true },
-              { field = "owned", op = "!=", value = true }]   # 已經擁有的不通知（需登入 Steam）
+              { field = "owned", op = "!=", value = true }]   # 已經擁有的不通知（Steam 要登入；Epic 用「我已經有了」標記）
 renotify = "better"                 # 「即將免費」開始時會再提醒一次
 
 [[rules]]

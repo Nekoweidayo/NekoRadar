@@ -258,9 +258,9 @@ class Store:
     def log_event(self, level: str, kind: str, message: str, data: Any = None, tag: str | None = None) -> None:
         """One line on the 紀錄 page. tag: which filter it belongs to (EVENT_TAGS).
         Who decides: when kind alone tells (source, notify, steam), leave tag out and event_tag
-        works it out. When it takes the message or the result (claim, epic), the caller passes
-        the tag it means; event_tag has to agree with it (it sorts the same line when read by an
-        older database or a line written without a tag), which tests/test_activity_filter checks."""
+        works it out. When it takes the message or the result (claim), the caller passes the tag
+        it means; event_tag has to agree with it (it sorts the same line when read by an older
+        database or a line written without a tag), which tests/test_activity_filter checks."""
         now = int(time.time())
         with self.db:
             cur = self.db.execute("INSERT INTO events(ts, level, kind, message, data) VALUES (?,?,?,?,?)",
@@ -340,6 +340,8 @@ EVENT_FILTERS = {"all": ("", ()), "claimed": ("tag=?", ("claimed",)), "manual": 
 TAGGED = ("(SELECT e.rowid AS id, e.ts, e.level, e.kind, e.message, e.data, "
           "COALESCE(t.tag, neko_event_tag(e.level, e.kind, e.message, e.data)) AS tag "
           "FROM events e LEFT JOIN event_tags t ON t.id = e.rowid AND t.ts = e.ts)")
+# manual / unsure / aborted, and the kind "epic" in event_tag: what Epic auto-claim and its sign-in
+# wrote until they were removed. Nothing writes them now, but the lines stay for 60 days.
 CLAIM_RESULT_TAGS = {"claimed": "claimed", "owned": "claimed", "skipped": "manual", "manual": "manual",
                      "unsure": "manual", "failed": "failed", "aborted": "failed"}
 

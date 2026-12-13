@@ -1245,10 +1245,10 @@ const LOG_FILTERS = [["all", "全部"], ["claimed", "已領取"], ["manual", "�
   ["notify", "通知"], ["login", "登入相關"], ["scan", "檢查"]];
 const LOG_HINTS = {
   claimed: "自動或手動領到的限時免費遊戲（包括本來就擁有的）會記在這裡。",
-  manual: "需要你自己動手領取的遊戲會記在這裡，例如要先擁有主程式的 DLC、Epic 要求人機驗證。",
+  manual: "需要你自己動手領取的遊戲會記在這裡，例如要先擁有主程式的 DLC。",
   error: "最近 60 天沒有失敗或錯誤。",
   notify: "依提醒規則送出通知後會記在這裡。",
-  login: "登入、登出 Steam 或 Epic，以及登入失效時會記在這裡。",
+  login: "登入、登出 Steam，以及登入失效時會記在這裡。",
   scan: "每次檢查各個資料來源的結果會記在這裡。",
 };
 function logFilter(saved) { return LOG_FILTERS.some(([k]) => k === saved) ? saved : "all"; }

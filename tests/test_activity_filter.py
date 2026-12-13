@@ -18,13 +18,10 @@ from unittest import mock
 import helpers  # noqa: F401  (puts the repo on sys.path)
 import jsrun
 
-from nekoradar import epic_claim, store as store_mod
+from nekoradar import store as store_mod
 from nekoradar.engine import App
-from nekoradar.epic_claim import driver as drv
 from nekoradar.models import Deal
 from nekoradar.store import EVENT_FILTERS, Store, event_tag
-
-from test_epic_claim import FakeDriver, Harness, giveaway, NOW
 
 OLD_SCHEMA = "CREATE TABLE events (ts INTEGER, level TEXT, kind TEXT, message TEXT, data TEXT);"
 # what 0.1.0 / 0.1.1 wrote, before tags
@@ -54,6 +51,34 @@ OLD_LINES = [
      json.dumps([{"key": "epic:8", "title": "D", "url": "u", "result": "aborted"}])),
     (118, "info", "source", "壞掉的資料", "{not json"),
 ]
+
+
+def _epic(result):
+    return [{"key": "epic:ns:offer", "title": "Old Free Game", "url": "https://store.epicgames.com/p/old",
+             "store": "epic", "result": result, "how": "自動"}]
+
+
+# Every kind of line Epic auto-claim and its sign-in wrote until they were removed, with the tag
+# that version gave it: (level, kind, message, data, tag). Nothing writes these any more, but they
+# are still in people's databases, tagged or (from before tags) not.
+OLD_EPIC = [
+    ("info", "claim", "自動領取《Old Free Game》（Epic）：成功，已加入 Epic 收藏庫", _epic("claimed"), "claimed"),
+    ("info", "claim", "自動領取《Old Free Game》（Epic）：已經擁有", _epic("owned"), "claimed"),
+    ("warn", "claim", "自動領取《Old Free Game》（Epic）：改成手動領取。需要人機驗證", _epic("manual"), "manual"),
+    ("warn", "claim", "自動領取《Old Free Game》（Epic）：結果不確定。已按下「下訂單」但沒看到完成畫面，請到 Epic 收藏庫確認",
+     _epic("unsure"), "manual"),
+    ("error", "claim", "自動領取《Old Free Game》（Epic）：已中止。總價不是 0", _epic("aborted"), "failed"),
+    ("error", "claim", "Epic 自動領取發生錯誤", None, "failed"),
+    ("info", "epic", "已登入 Epic（自動領取用的專用視窗）", None, "login"),
+    ("info", "epic", "Epic 登入視窗已關閉，但還沒有登入", None, "login"),
+    ("info", "epic", "Epic 登入視窗已關閉，無法確認是否已登入。按「登入 Epic」打開視窗看看，已登入的話直接關掉就好", None, "login"),
+    ("info", "epic", "已登出 Epic，並刪除自動領取用的登入資料", None, "login"),
+    ("error", "epic", "Epic 登入資料沒有完全刪除，請關掉所有 Edge 視窗後再試一次", None, "login"),
+    ("error", "epic", "Epic 結帳頁可能改版：找不到下訂單按鈕，改成手動領取", None, "other"),
+    ("info", "epic", "已同意 Epic 自動領取的說明", None, "other"),
+    ("info", "epic", "已撤回 Epic 自動領取的同意，並關閉自動領取", None, "other"),
+]
+
 EXPECTED = ["scan", "scan", "claimed", "claimed", "manual", "failed", "failed", "notify", "notify", "login",
             "login", "login", "login", "other", "other", "other", "manual", "failed", "scan"]
 
@@ -198,18 +223,59 @@ class Writers(unittest.TestCase):
             app.log_claim(d, result, "原因")
         self.assertEqual([e["tag"] for e in reversed(s.events())], ["claimed", "claimed", "manual", "failed"])
 
-    def test_epic_claim_lines(self):
-        for after, tag in ((drv.DONE, "claimed"), (drv.CAPTCHA, "manual"), (drv.NOT_FREE, "failed"),
-                           (drv.NO_CONFIRMATION, "manual")):
-            h = Harness(self, driver=FakeDriver(after=after))
-            h.claimer.run([giveaway()], NOW)
-            self.assertEqual([e["tag"] for e in h.store.events() if e["kind"] == "claim"], [tag], after)
 
-    def test_epic_redesign_is_not_a_login_line(self):
-        h = Harness(self, driver=FakeDriver(after=drv.NOT_PRESSED))
-        h.claimer.run([giveaway()], NOW)
-        tags = {e["message"].split("：")[0]: e["tag"] for e in h.store.events()}
-        self.assertEqual(tags["Epic 結帳頁可能改版"], "other")
+
+class OldEpicLines(unittest.TestCase):
+    """Epic auto-claim is gone, its lines are not: they keep their filters, whether the version
+    that wrote them tagged them or not."""
+    COUNTS = {"all": 14, "claimed": 2, "manual": 2, "error": 4, "notify": 0, "login": 5, "scan": 0}
+
+    def check(self, s):
+        got = list(reversed(s.events(300)))
+        self.assertEqual([(e["message"], e["tag"]) for e in got], [(x[2], x[4]) for x in OLD_EPIC])
+        self.assertEqual(s.event_counts(), self.COUNTS)
+        for show, n in self.COUNTS.items():
+            self.assertEqual(len(s.events(300, show)), n, show)
+        self.assertEqual([e["tag"] for e in s.events(300, "all", "old free game")], ["failed", "manual", "manual", "claimed", "claimed"])
+        tags = {e["message"].split("：")[0]: e["tag"] for e in got}
+        self.assertEqual(tags["Epic 結帳頁可能改版"], "other")     # not a login line, though it is about Epic
+        self.assertEqual(got[2]["data"], _epic("manual"))           # the data the page draws is as it was saved
+
+    def test_untagged_in_a_database_from_before_filters(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        path = Path(tmp) / "old.db"
+        db = sqlite3.connect(path)
+        db.executescript(OLD_SCHEMA)
+        db.executemany("INSERT INTO events VALUES (?,?,?,?,?)",
+                       [(200 + i, lv, kind, msg, json.dumps(data, ensure_ascii=False) if data else None)
+                        for i, (lv, kind, msg, data, _) in enumerate(OLD_EPIC)])
+        db.commit()
+        db.close()
+        s = Store(path)
+        self.addCleanup(s.close)
+        self.check(s)
+
+    def test_tagged_by_the_version_that_wrote_them(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        path = Path(tmp) / "nekoradar.db"
+        Store(path).close()                       # this version's tables
+        db = sqlite3.connect(path)
+        for i, (lv, kind, msg, data, tag) in enumerate(OLD_EPIC):
+            cur = db.execute("INSERT INTO events VALUES (?,?,?,?,?)",
+                             (200 + i, lv, kind, msg, json.dumps(data, ensure_ascii=False) if data else None))
+            db.execute("INSERT INTO event_tags VALUES (?,?,?)", (cur.lastrowid, 200 + i, tag))
+        db.commit()
+        db.close()
+        with mock.patch.object(store_mod, "event_tag", side_effect=AssertionError("already tagged")):
+            s = Store(path)
+            self.addCleanup(s.close)
+            self.check(s)
+
+    def test_the_tags_they_were_given_are_the_ones_worked_out(self):
+        for level, kind, message, data, tag in OLD_EPIC:
+            self.assertEqual(event_tag(level, kind, message, data), tag, message)
 
 
 # ---------------------------------------------------------------- review fixes
@@ -461,7 +527,7 @@ class SteamLogout(unittest.TestCase):
 
 
 class TagsAgree(unittest.TestCase):
-    """Callers that pass a tag (claim and epic lines) pass what event_tag would say about the line,
+    """Callers that pass a tag (claim lines) pass what event_tag would say about the line,
     so a line reads the same whether it was tagged when written or sorted later."""
 
     def setUp(self):
@@ -483,29 +549,13 @@ class TagsAgree(unittest.TestCase):
         for result in ("claimed", "owned", "skipped", "failed"):
             app.log_claim(d, result, "原因")
             app.log_claim(d, result, "原因", manual=True)
-        for after in (drv.DONE, drv.CAPTCHA, drv.NOT_FREE, drv.NO_CONFIRMATION, drv.LOGIN, drv.NOT_PRESSED):
-            Harness(self, driver=FakeDriver(after=after)).claimer.run([giveaway()], NOW)
-        h = Harness(self)
-        h.claimer.automatic = lambda: True
-        from nekoradar.epic_claim import playwright_driver
-        for ok in (True, False, None):
-            with mock.patch.object(playwright_driver, "login_window", return_value=ok):
-                h.claimer.login(NOW)
-        for gone in (True, False):
-            with mock.patch.object(epic_claim.profile, "delete", return_value=gone):
-                h.claimer.logout()
-        from nekoradar.gui.api import Api
-        ctl = SimpleNamespace(raw={}, save_raw=lambda raw: None)
-        ctl.require_app = lambda: SimpleNamespace(store=h.store, epic=h.claimer)
-        for agree in (True, False):
-            Api(ctl).epic_consent(agree)
         tagged = [x for x in self.seen if x[4] is not None]
-        self.assertGreaterEqual(len(tagged), 20)
+        self.assertEqual(len(tagged), 8)
         for level, kind, message, data, tag in tagged:
             self.assertEqual(event_tag(level, kind, message, json.loads(json.dumps(data, default=str))), tag, message)
-        self.assertEqual({x[1] for x in self.seen if x[4] is None}, set())   # every claim/epic line here had one
+        self.assertEqual({x[1] for x in self.seen if x[4] is None}, set())   # every claim line here had one
 
-    def test_claim_and_epic_lines_always_pass_a_tag(self):
+    def test_claim_lines_always_pass_a_tag(self):
         root = Path(store_mod.__file__).parent
         calls = 0
         for path in root.rglob("*.py"):
@@ -523,7 +573,7 @@ class TagsAgree(unittest.TestCase):
                 if kind and kind.group(1) in ("claim", "epic"):
                     calls += 1
                     self.assertIn("tag=", text, f"{path.name}: {text[:80]}")
-        self.assertGreaterEqual(calls, 7)
+        self.assertGreaterEqual(calls, 3)
 
 
 # ---------------------------------------------------------------- app.js

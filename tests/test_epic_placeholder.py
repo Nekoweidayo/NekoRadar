@@ -248,6 +248,39 @@ class LookupTest(unittest.TestCase):
         self.assertIsNone(d.extra["epic_namespace"])
         self.assertFalse(epic_claim.claimable(d) or epic_claim.unresolved(d))
 
+    def test_fetch_does_not_look_up_a_live_mystery_placeholder(self):
+        # Live but not revealed (productSlug "[]"): there is no store page to ask about.
+        data = feed()
+        elements = data["data"]["Catalog"]["searchStore"]["elements"]
+        [mystery] = [e for e in elements if e["title"] != TITLE]
+        [live] = [e for e in elements if e["title"] == TITLE]
+        mystery["promotions"] = live["promotions"]
+        data["data"]["Catalog"]["searchStore"]["elements"] = [mystery]
+        http = FakeHttp({FEED_URL: data, CONTENT_URL: product()})
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        source = src.EpicPromotions("epic", {}, Context(http, store, {}))
+        made = []
+        source._lookup_http = lambda: made.append(1) or http
+        [d] = source.fetch()
+        self.assertTrue(d.extra["mystery"] and d.extra["epic_placeholder"] and d.free_to_keep and not d.upcoming)
+        self.assertEqual([u for u, _ in http.gets if u.startswith(CONTENT_URL)], [])
+        self.assertEqual(made, [])                                   # not even a client for it
+        self.assertNotIn("epic_lookup", d.extra)                     # nothing was looked up or recorded
+        self.assertEqual(store.keys_like(src.OFFER_KEY + "%"), [])
+
+    def test_the_lookups_go_through_their_own_client_not_the_shared_one(self):
+        shared = FakeHttp({FEED_URL: feed()})          # the scan's client: the feed only
+        own = FakeHttp({CONTENT_URL: product()})       # stands in for the short one of _lookup_http
+        store = Store(":memory:")
+        self.addCleanup(store.close)
+        source = src.EpicPromotions("epic", {}, Context(shared, store, {}))
+        source._lookup_http = lambda: own
+        [d] = [d for d in source.fetch() if d.title == TITLE]
+        self.assertEqual([u for u, _ in own.gets], [CONTENT_URL + "zh-Hant/content/products/skull-and-bones"])
+        self.assertEqual([u for u, _ in shared.gets], [FEED_URL])   # no product content asked of the shared client
+        self.assertEqual((src.lookup_state(d), epic_claim.offer_key(d)), (src.FOUND, f"{REAL_NS}-{REAL_OFFER}"))
+
     def test_fetch_without_an_answer_leaves_no_offer(self):
         source, _ = self.source(not_found())
         with self.assertLogs("nekoradar.source.epic", logging.WARNING):

@@ -61,7 +61,7 @@ a { color: inherit; text-decoration: none; }
 .nav.active { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text); font-weight: 600; }
 .nav.active i { color: var(--accent); }
 .nav i { width: 20px; height: 20px; display: grid; place-items: center; }
-.nav .count { margin-left: auto; font-size: 11px; font-weight: 700; color: var(--on-accent); background: var(--accent);
+.nav .count { margin-left: auto; font-size: 11px; font-weight: 700; color: var(--text); background: var(--panel-3);
   min-width: 20px; text-align: center; padding: 0 6px; border-radius: 10px; line-height: 20px; }
 svg.ic { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 
@@ -75,8 +75,8 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0;
   box-sizing: border-box; font-size: 12.5px; color: var(--muted); }
 #scan-progress[hidden] { display: none; }
 #scan-progress .bar { height: 4px; border-radius: 2px; overflow: hidden;
-  background: color-mix(in srgb, var(--accent) 16%, transparent); }
-#scan-progress .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .4s ease; }
+  background: var(--panel-3); }
+#scan-progress .bar i { display: block; height: 100%; width: 0; background: var(--muted); transition: width .4s ease; }
 #scan-progress .line { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 6px; min-width: 0; }
 #scan-progress .what { min-width: 0; overflow-wrap: anywhere; }  /* "why it waits" wraps at every width, never cut off */
 #scan-progress .what.waiting { color: var(--warn); }
@@ -136,7 +136,7 @@ select { cursor: pointer; padding-right: 8px; }
 input:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; }
 .card:focus-visible, .hero-card:focus-visible, .tile:focus-visible, .scard:focus-visible, .nav:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
-input[type=checkbox] { accent-color: var(--accent); width: 18px; height: 18px; margin: 0; cursor: pointer; flex: none; }
+input[type=checkbox] { accent-color: var(--text); width: 18px; height: 18px; margin: 0; cursor: pointer; flex: none; }
 label.check { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; }
 .consent p { margin: 0 0 10px; line-height: 1.6; }
 .consent ul { margin: 0 0 14px; padding-left: 20px; line-height: 1.6; color: var(--muted); }
@@ -153,8 +153,8 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
 .switch span { position: absolute; inset: 0; border-radius: 12px; background: var(--panel-3); border: 1px solid var(--line-strong); cursor: pointer; transition: background .15s; }
 .switch span::after { content: ""; position: absolute; width: 16px; height: 16px; left: 2px; top: 2px; border-radius: 50%; background: #fff;
   box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: left .15s; }
-.switch input:checked + span { background: var(--accent); border-color: var(--accent); }
-.switch input:checked + span::after { left: 20px; }
+.switch input:checked + span { background: var(--text); border-color: var(--text); }
+.switch input:checked + span::after { left: 20px; background: var(--bg); }
 .switch:hover span { border-color: var(--faint); }
 
 .seg { display: inline-flex; align-self: flex-start; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 3px; gap: 2px; }
@@ -231,7 +231,6 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
 .thumb .mark span { background: rgba(10,12,18,.75); color: #fff; font: 600 11px/1 var(--font); padding: 5px 7px; border-radius: 6px; }
 .card .body { padding: 10px 2px 0; display: flex; flex-direction: column; gap: 4px; flex: 1; }
 .card .title { font: 600 14px/1.35 var(--font); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.card:hover .title { color: var(--accent); }
 .info { font-size: 12.5px; color: var(--muted); }
 .price-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
 .price { font: 700 16px/1.2 var(--display); font-variant-numeric: tabular-nums; }
@@ -263,9 +262,8 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
 .tile .foot .grow { flex: 1; }
 .chipline { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
   background: var(--panel-3); color: var(--muted); }
-.chipline.accent { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.chipline.on { color: var(--text); }
 .tagline { display: inline-block; font-size: 11px; line-height: 20px; padding: 0 8px; border-radius: 10px; background: var(--panel-3); color: var(--muted); font-weight: 600; }
-.tagline.accent { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); display: inline-block; }
 .dot.off { background: var(--faint); }
 .dot.bad { background: var(--bad); }
@@ -317,7 +315,7 @@ details.settings-more[open] > summary::before { transform: rotate(90deg); }
 .tpl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 12px; }
 .tpl { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 14px; border-radius: var(--r-m);
   border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font: inherit; cursor: pointer; transition: all .12s; }
-.tpl:hover { border-color: var(--accent); background: var(--panel-3); }
+.tpl:hover { border-color: var(--faint); background: var(--panel-3); }
 .tpl b { font: 600 14px/1.3 var(--font); }
 .tpl small { color: var(--muted); font-size: 12.5px; line-height: 1.45; }
 .tpl .ico { width: 32px; height: 32px; margin-bottom: 6px; }
@@ -332,7 +330,7 @@ details.settings-more[open] > summary::before { transform: rotate(90deg); }
 .cond-add { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .cond-add .help { margin-right: 4px; }
 .chip.add { height: 28px; font-size: 12.5px; color: var(--muted); border-style: dashed; }
-.chip.add:hover { color: var(--accent); border-color: var(--accent); }
+.chip.add:hover { color: var(--text); border-color: var(--faint); }
 .sc-row:first-child { border-top: 0; }
 
 .sc-row .sc-label { min-width: 110px; font-weight: 500; }
@@ -364,8 +362,8 @@ details.settings-more[open] > summary::before { transform: rotate(90deg); }
 .chip { display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line-strong);
   background: transparent; color: var(--text); cursor: pointer; font: 500 13px/1 var(--font); transition: all .12s; }
 .chip:hover { border-color: var(--faint); }
-.chip.on { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
-.preview { padding: 14px 16px; border-radius: var(--r-m); background: color-mix(in srgb, var(--accent) 7%, var(--panel-2)); border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line)); font-size: 13px; }
+.chip.on { border-color: var(--text); background: var(--text); color: var(--bg); }
+.preview { padding: 14px 16px; border-radius: var(--r-m); background: var(--panel-2); border: 1px solid var(--line-strong); font-size: 13px; }
 .preview ul { margin: 8px 0 0; padding-left: 18px; color: var(--muted); }
 .preview .err { color: var(--bad); }
 .form-err { color: var(--bad); font-size: 13px; font-weight: 600; }
@@ -408,13 +406,13 @@ details.more > div { display: flex; flex-direction: column; gap: 14px; }
 .tags span { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: var(--panel-3); color: var(--muted); }
 .chart-box { display: flex; flex-direction: column; gap: 6px; padding: 16px; background: var(--panel-2); border-radius: var(--r-m); }
 .chart { width: 100%; height: 180px; display: block; cursor: crosshair; }
-.chart .wave { fill: none; stroke: var(--accent); stroke-width: 2.2; vector-effect: non-scaling-stroke; }
-.chart .area { fill: var(--accent); fill-opacity: .14; }
+.chart .wave { fill: none; stroke: var(--muted); stroke-width: 2.2; vector-effect: non-scaling-stroke; }
+.chart .area { fill: var(--muted); fill-opacity: .14; }
 .chart .orig { stroke: var(--muted); stroke-dasharray: 4 4; stroke-opacity: .6; vector-effect: non-scaling-stroke; }
 .chart .axis { stroke: var(--line); vector-effect: non-scaling-stroke; }
 .chart .cursor { stroke: var(--muted); stroke-opacity: .5; vector-effect: non-scaling-stroke; }
-.chart .dot { fill: var(--accent); stroke: var(--panel); stroke-width: 2; }
-.chart .pct-label { fill: var(--accent); font-weight: 700; font-size: 11px; }
+.chart .dot { fill: var(--text); stroke: var(--panel); stroke-width: 2; }
+.chart .pct-label { fill: var(--text); font-weight: 700; font-size: 11px; }
 .chart text { fill: var(--muted); font-size: 10.5px; font-family: var(--font); }
 .chart-readout { font-size: 13.5px; font-weight: 700; min-height: 20px; }
 .sale-list { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; font-size: 13px; }
@@ -446,7 +444,7 @@ h3.sub { margin: 6px 0 0; font: 700 15px/1.3 var(--display); }
 .linkish:hover { text-decoration: underline; text-underline-offset: 3px; }
 .help-btn { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line-strong); background: var(--panel); color: var(--muted);
   font: 700 13px/1 var(--font); cursor: pointer; display: inline-grid; place-items: center; flex: none; padding: 0; transition: all .12s; }
-.help-btn:hover { color: var(--accent); border-color: var(--accent); }
+.help-btn:hover { color: var(--text); border-color: var(--faint); }
 
 /* ---------- activity: what needs the user, then a timeline (one check = one card) ---------- */
 .attn { display: flex; flex-direction: column; gap: 8px; margin: 0 0 22px; }
@@ -509,7 +507,7 @@ button.game:hover { color: var(--text); text-decoration: underline; text-underli
 .toast.out { opacity: 0; transform: translateX(12px); }
 .toast.error { border-left-color: var(--bad); }
 /* Worth saying, not a success or an error. `.info` is also the card's small grey line: undo that here. */
-.toast.info { display: block; font-size: 13px; color: var(--text); border-left-color: var(--accent); }
+.toast.info { display: block; font-size: 13px; color: var(--text); border-left-color: var(--faint); }
 
 /* Narrower windows (or Windows display scaling at 125-150%): step down gradually. */
 @media (max-width: 1180px) {
@@ -547,16 +545,17 @@ button.game:hover { color: var(--text); text-decoration: underline; text-underli
   .title-tools .search input { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
-/* light theme: accent-coloured text needs more contrast than accent fills */
-[data-theme="light"] .chipline.accent, [data-theme="light"] .tagline.accent,
-[data-theme="light"] .linkish:not(.muted) { color: color-mix(in srgb, var(--accent) 68%, #000); }
+/* The accent is for three things only: the main button, where you are in the menu, and links.
+   Everything else (switches, chosen chips, counts, charts, game names) is drawn in the text colours.
+   light theme: accent-coloured text needs more contrast than accent fills */
+[data-theme="light"] .linkish:not(.muted), [data-theme="light"] .update-pill { color: color-mix(in srgb, var(--accent) 68%, #000); }
 .tile .desc .terms { color: var(--text); margin-top: 2px; }
 .tile .who { color: var(--text); font-size: 12.5px; line-height: 1.5; margin-top: -4px; overflow-wrap: anywhere; }
 .tile .foot select { height: 28px; font-size: 12.5px; padding: 0 6px; }
 .update-pill { display: flex; align-items: center; gap: 8px; margin: 0 10px 6px; padding: 8px 12px; border-radius: var(--r-m);
-  background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  background: var(--panel-2); color: var(--accent); border: 1px solid var(--line-strong);
   font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; text-align: left; }
-.update-pill:hover { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+.update-pill:hover { background: var(--panel-3); }
 .update-pill svg { width: 16px; height: 16px; flex: none; }
 /* The update windows (有新版、更新內容): wide and tall with the app window, the notes scroll inside. */
 #modal.notes { width: min(780px, 92vw); max-height: min(88vh, 900px); }
@@ -574,12 +573,12 @@ button.game:hover { color: var(--text); text-decoration: underline; text-underli
 .release-notes ul { margin: 0; padding-left: 22px; }
 .release-notes li { margin: 0 0 10px; padding-left: 2px; }
 .release-notes li:last-child { margin-bottom: 0; }
-.release-notes li::marker { color: var(--accent); }
+.release-notes li::marker { color: var(--faint); }
 .release-notes p { margin: 10px 0; white-space: pre-wrap; }
 /* 下載並安裝: a bar and one line under the notes */
 .update-progress { display: flex; flex-direction: column; gap: 8px; font-size: 13px; color: var(--muted); }
-.update-progress .bar { height: 6px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, var(--accent) 16%, transparent); }
-.update-progress .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s ease; }
+.update-progress .bar { height: 6px; border-radius: 3px; overflow: hidden; background: var(--panel-3); }
+.update-progress .bar i { display: block; height: 100%; width: 0; background: var(--muted); transition: width .3s ease; }
 .update-progress .what { overflow-wrap: anywhere; line-height: 1.6; }
 .update-progress .what.bad { color: var(--bad); }
 .release-notes:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

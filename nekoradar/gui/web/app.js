@@ -925,7 +925,7 @@ VIEWS.rules = () => {
           stopClick(switchEl(on, async (v) => { const c = clone(raw); c.rules[i].enabled = v; await saveConfig(c, v ? `已開啟「${r.name}」` : `已關閉「${r.name}」`); await reloadDeals(); }, `開啟／關閉「${r.name}」`))),
         h("div", { class: "desc" }, ruleSummary(r)),
         h("div", { class: "foot" },
-          on ? h("span", { class: `chipline ${n ? "accent" : ""}` }, `${n} 款符合`) : h("span", { class: "chipline" }, "已關閉"),
+          on ? h("span", { class: `chipline ${n ? "on" : ""}` }, `${n} 款符合`) : h("span", { class: "chipline" }, "已關閉"),
           h("span", { class: "grow" }),
           h("span", {}, via.length ? `→ ${via.join("、")}` : "沒有通知方式")));
     })),
@@ -1282,7 +1282,7 @@ VIEWS.notifiers = () => {
         onclick: () => entityEditor("notifiers", name) },
         h("span", { class: "ico" }, icon(NOTI_ICON[cfg.type] || "bell")),
         h("div", { class: "main" },
-          h("div", { class: "name" }, name, defaults.includes(name) ? h("span", { class: "tagline accent" }, "預設") : null),
+          h("div", { class: "name" }, name, defaults.includes(name) ? h("span", { class: "tagline" }, "預設") : null),
           typeLabel("notifiers", cfg.type) !== name || cfg.path
             ? h("div", { class: "desc" }, typeLabel("notifiers", cfg.type) + (cfg.path ? `：${cfg.path}` : "")) : null),
         h("div", { class: "side" },

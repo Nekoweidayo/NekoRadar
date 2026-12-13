@@ -364,11 +364,18 @@ class Api:
     @safe
     def steam_logout(self) -> bool:
         steam = self._c.steam()
-        st = steam.status()
+        try:  # who was signed in, for the 紀錄 line (asked before logout forgets it)
+            st = steam.status()
+        except Exception:  # damaged saved data must not keep the sign-in from being cleared
+            log.exception("steam_logout: status")
+            st = {}
         steam.logout()
         if st.get("logged_in"):
             name = st.get("account_name") or ""
-            self._c.store.log_event("info", "steam", f"已登出 Steam{f'：{name}' if name else ''}")
+            try:
+                self._c.store.log_event("info", "steam", f"已登出 Steam{f'：{name}' if name else ''}")
+            except Exception:  # signed out all the same: only the line is missing
+                log.exception("steam_logout: log_event")
         return True
 
     @safe

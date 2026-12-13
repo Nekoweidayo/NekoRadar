@@ -1,6 +1,6 @@
 """The 紀錄 page's filters: every line gets a tag, lines from older versions are sorted when the
 database opens (none lost), filters and search run in SQLite, and the page's pure helpers
-(app.js logFilter / logEmpty / logChipLabel) say the right thing."""
+(app.js logFilter / logEmpty / logOptionLabel) say the right thing."""
 import json
 import os
 import re
@@ -581,7 +581,7 @@ def js_pieces():
     src = jsrun.source()
     return [src[src.index("const LOG_FILTERS"):src.index("function logFilter(")],
             jsrun.function("logFilter", src), jsrun.const("LOG_LIMIT", src), jsrun.const("logName", src),
-            jsrun.function("logWords", src), jsrun.function("logEmpty", src), jsrun.function("logChipLabel", src),
+            jsrun.function("logWords", src), jsrun.function("logEmpty", src), jsrun.function("logOptionLabel", src),
             jsrun.function("logPaint", src), jsrun.function("fetchLog", src), jsrun.function("loadLog", src), jsrun.function("logAsk", src), jsrun.function("retryLog", src), jsrun.function("logRefocus", src),
             jsrun.function("pickLog", src),
             jsrun.function("refreshViewAfterScan", src)]
@@ -619,9 +619,16 @@ class Page(unittest.TestCase):
         self.assertFalse(got[7][2])
         self.assertEqual(got[8][0], f"找不到符合「{'y' * 30}…」的紀錄")  # long words cut short
 
-    def test_chip_labels(self):
-        got = jsrun.call(js_pieces(), "logChipLabel", [["已領取", None], ["已領取", 0], ["全部", 1234]])
-        self.assertEqual(got, ["已領取", "已領取 0", "全部 999+"])
+    def test_dropdown_labels(self):
+        # one dropdown instead of seven chips; each choice still says how many lines it has
+        got = jsrun.call(js_pieces(), "logOptionLabel", [["claimed", "已領取", None], ["claimed", "已領取", 0],
+                                                        ["scan", "檢查", 1234], ["all", "全部", 40], ["all", "全部", None]])
+        self.assertEqual(got, ["已領取", "已領取（0）", "檢查（999+）", "全部類型", "全部類型"])
+
+    def test_the_dropdown_lists_every_filter(self):
+        # what the user picks from: 全部類型、已領取、需要手動、失敗或錯誤、通知、登入相關、檢查
+        got = jsrun.call(js_pieces(), "((x) => LOG_FILTERS.map(([k, l]) => logOptionLabel(k, l)))", [[0]])[0]
+        self.assertEqual(got, ["全部類型", "已領取", "需要手動", "失敗或錯誤", "通知", "登入相關", "檢查"])
 
     def test_status_line_and_cut_note(self):
         evs = lambda n: [{"ts": i} for i in range(n)]
@@ -629,7 +636,7 @@ class Page(unittest.TestCase):
             [{"evs": evs(3), "counts": {"claimed": 3}}, "claimed"], [{"evs": evs(300), "counts": {"all": 2524}}, "all"],
             [{"evs": [], "counts": {"scan": 0}}, "scan"], [{"evs": [], "counts": {}}, "all"],
             [{"failed": True}, "all"], [None, "all"]])
-        # the chip already shows the number: on screen only when the list is cut short
+        # the dropdown already shows the number: on screen only when the list is cut short
         self.assertEqual([got[0]["status"], got[0]["quiet"], got[0]["cut"]], ["已領取：3 筆", True, ""])
         self.assertEqual([got[1]["status"], got[1]["quiet"], got[1]["cut"]],
                          ["全部：2524 筆（列出最近 300 筆）", False, "只顯示最近 300 筆，可以用搜尋或篩選縮小範圍。"])
@@ -718,7 +725,7 @@ class Page(unittest.TestCase):
         got = run_js("""
             const run = (mine, where, target = "new") => {
               const log = [], body = {isConnected: true}, old = {isConnected: true}, search = {isConnected: true};
-              const chip = {isConnected: true};   // a filter chip with the focus: put() redraws the chips
+              const chip = {isConnected: true};   // something with the focus that put() takes off the page
               const next = {focus: () => log.push("focus")};
               const doc = {body, activeElement: {body, old, search, chip, gone: {isConnected: false}, none: null}[where]};
               const put = () => { log.push("put"); old.isConnected = false; chip.isConnected = false; };
@@ -795,12 +802,18 @@ class Page(unittest.TestCase):
         for piece in ("loadLog(logAsk, f, ticket, draw)", "onclick: () => retryLog(btn, status, load, ticket) }",
                       "const ticket = { n: 0 };", "const draw = (p, mine) => {", "const old = again;",
                       "logRefocus(mine, document, old, () => box.replaceChildren(el), () => btn);", "again = btn;",
-                      "logRefocus(mine, document, old, () => { drawChips(); box.replaceChildren(",
-                      """() => chips.querySelector('[aria-pressed="true"]'));""", "pickLog(f, k, saveUi, load)", "logEmpty(f.show, f.q, counts.all)",
+                      "logRefocus(mine, document, old, () => { drawFilter(); box.replaceChildren(",
+                      "timelineView(p.evs, now(), f.open, narrowed) : [empty()])); }, () => filter);",
+                      "onchange: (e) => pick(e.target.value) }", "pickLog(f, k, saveUi, load)", "logEmpty(f.show, f.q, counts.all)",
                       "status.textContent = p.status;", 'status.classList.toggle("sr-only", p.quiet);',
-                      "cut.textContent = p.cut;", "reloadLog = load"):
+                      "cut.textContent = p.cut;", "reloadLog = () => { attn.load(); return load(); };"):
             self.assertIn(piece, view)
         self.assertNotIn("fetchLog(", view)   # only through loadLog, which drops late answers
+        self.assertNotIn('class: "pill', view)   # the seven chips are one dropdown now
+        self.assertIn('"aria-label": "篩選紀錄類型"', view)
+        # the dropdown is relabelled in place (never replaced), so it keeps the keyboard focus
+        self.assertIn("filter.options[i].textContent = logOptionLabel(k, label, counts[k]);", view)
+        self.assertEqual(view.count('h("select"'), 1)
         self.assertNotIn('class: "muted" }', view)   # 讀取中 and 讀不到紀錄 sit in .empty, not against the edge
         css = (jsrun.APP_JS.parent / "style.css").read_text(encoding="utf-8")
         self.assertIn('.btn[aria-disabled="true"] { opacity: .5; pointer-events: none; }', css)

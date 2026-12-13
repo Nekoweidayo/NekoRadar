@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS events (ts INTEGER, level TEXT, kind TEXT, message TE
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
 CREATE TABLE IF NOT EXISTS event_tags (id INTEGER PRIMARY KEY, ts INTEGER, tag TEXT);
 """
+EVENT_RUNS = "event_runs (id INTEGER PRIMARY KEY, ts INTEGER, run INTEGER)"
 
 
 def locked(fn):
@@ -49,11 +50,14 @@ class Store:
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self._local = threading.local()   # .run: the check this thread is in the middle of (check_run)
+        self._last_run = 0
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
         self._add_deal_sources()
         self._add_event_tags()
+        self._add_event_runs()
 
     def _add_deal_sources(self) -> None:
         """Databases from before deal_sources existed: every active deal gets the source it was
@@ -102,6 +106,21 @@ class Store:
                                 f"neko_event_tag(e.level, e.kind, e.message, e.data) {untagged}")
         except sqlite3.Error as e:
             log.warning("紀錄分類沒有存起來，先在讀取時判斷：%s", e)
+
+    def _add_event_runs(self) -> None:
+        """The table that says which check a line was written in (check_run). A database from
+        before it existed gets it now; nothing in events or event_tags is touched. When it cannot
+        be made (a read-only file, another program holding the write lock) the lines are still
+        read, grouped by time: a table of the same name that lives only in this connection stands
+        in. Never stops the database from opening."""
+        try:
+            if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_runs'").fetchone():
+                return  # already there: no write, so a read-only or busy database opens as it is
+            with self._brief_wait(), self.db:
+                self.db.execute(f"CREATE TABLE IF NOT EXISTS {EVENT_RUNS}")
+        except sqlite3.Error as e:
+            log.warning("這次不會記下紀錄屬於哪一次檢查，先照時間分組：%s", e)
+            self.db.execute(f"CREATE TEMP TABLE IF NOT EXISTS {EVENT_RUNS}")
 
     @locked
     def close(self) -> None:
@@ -254,6 +273,22 @@ class Store:
         with self.db:
             self.db.execute("UPDATE OR REPLACE notified SET rule=? WHERE rule=?", (new, old))
 
+    @contextlib.contextmanager
+    def check_run(self):
+        """One check (engine.scan): every line this thread writes inside belongs to it, so the 紀錄
+        page can show the check as one card. Which check a line belongs to lives in its own table
+        (event_runs, keyed like event_tags by the line's rowid and ts), so older versions can still
+        write to events; their lines, and everything saved before checks were recorded, have no
+        entry and are grouped by time when read (_group_events). Nothing is rewritten or removed."""
+        outer = getattr(self._local, "run", None)
+        if outer is None:
+            with self.lock:   # a number no other check has: the time in ms, or one more than the last
+                self._last_run = self._local.run = max(int(time.time() * 1000), self._last_run + 1)
+        try:
+            yield
+        finally:
+            self._local.run = outer
+
     @locked
     def log_event(self, level: str, kind: str, message: str, data: Any = None, tag: str | None = None) -> None:
         """One line on the 紀錄 page. tag: which filter it belongs to (EVENT_TAGS).
@@ -268,17 +303,24 @@ class Store:
                                    json.dumps(data, ensure_ascii=False, default=str) if data is not None else None))
             self.db.execute("INSERT OR REPLACE INTO event_tags VALUES (?,?,?)",
                             (cur.lastrowid, now, tag if tag in EVENT_TAGS else event_tag(level, kind, message, data)))
+            run = getattr(self._local, "run", None)
+            if run is not None:
+                self.db.execute("INSERT OR REPLACE INTO event_runs VALUES (?,?,?)", (cur.lastrowid, now, run))
+            else:  # the rowid may be one an older version's line had: its check is not this line's
+                self.db.execute("DELETE FROM event_runs WHERE id=?", (cur.lastrowid,))
             self.db.execute("DELETE FROM events WHERE ts < ?", (now - 60 * 86400,))
             self.db.execute("DELETE FROM event_tags WHERE ts < ?", (now - 60 * 86400,))
+            self.db.execute("DELETE FROM event_runs WHERE ts < ?", (now - 60 * 86400,))
 
     @locked
     def events(self, limit: int = 200, show: str = "all", q: str = "") -> list[dict[str, Any]]:
         """The newest lines first. show: one of EVENT_FILTERS; q: words the message or a game
-        name in it must contain (any case)."""
+        name in it must contain (any case). Each line says which check it was part of: group is
+        the same text for every line of one check, None for a line on its own (see _group_events)."""
         where, args = _event_where(show, q)
-        rows = self.db.execute(f"SELECT ts, level, kind, message, data, tag FROM {TAGGED} {where} "
+        rows = self.db.execute(f"SELECT ts, level, kind, message, data, tag, run FROM {TAGGED} {where} "
                                "ORDER BY ts DESC, id DESC LIMIT ?", (*args, limit)).fetchall()
-        return [{**dict(r), "data": _json(r["data"])} for r in rows]
+        return _group_events([{**dict(r), "data": _json(r["data"])} for r in rows])
 
     @locked
     def event_counts(self, q: str = "") -> dict[str, int]:
@@ -337,9 +379,11 @@ EVENT_FILTERS = {"all": ("", ()), "claimed": ("tag=?", ("claimed",)), "manual": 
                  "error": ("(level=? OR tag=?)", ("error", "failed")), "notify": ("tag=?", ("notify",)),
                  "login": ("tag=?", ("login",)), "scan": ("tag=?", ("scan",))}
 # every line with its tag; a line some other version wrote since the database was opened is sorted on the fly
+# ... and the check it was written in (run), when one was recorded for it
 TAGGED = ("(SELECT e.rowid AS id, e.ts, e.level, e.kind, e.message, e.data, "
-          "COALESCE(t.tag, neko_event_tag(e.level, e.kind, e.message, e.data)) AS tag "
-          "FROM events e LEFT JOIN event_tags t ON t.id = e.rowid AND t.ts = e.ts)")
+          "COALESCE(t.tag, neko_event_tag(e.level, e.kind, e.message, e.data)) AS tag, r.run AS run "
+          "FROM events e LEFT JOIN event_tags t ON t.id = e.rowid AND t.ts = e.ts "
+          "LEFT JOIN event_runs r ON r.id = e.rowid AND r.ts = e.ts)")
 # manual / unsure / aborted, and the kind "epic" in event_tag: what Epic auto-claim and its sign-in
 # wrote until they were removed. Nothing writes them now, but the lines stay for 60 days.
 CLAIM_RESULT_TAGS = {"claimed": "claimed", "owned": "claimed", "skipped": "manual", "manual": "manual",
@@ -367,6 +411,39 @@ def event_tag(level: str, kind: str, message: str, data: Any = None) -> str:
     if kind == "epic" and ("登入" in message or "登出" in message) and "結帳頁" not in message:
         return "login"
     return "other"
+
+
+# ------------------------------------------------------------ 紀錄 timeline: one check, one card
+GUESS_GAP = 120   # seconds: lines without a recorded check that follow each other this closely are one check
+
+
+def _of_a_check(e: dict[str, Any]) -> bool:
+    """A line without a recorded check: is it something a check writes (a source's result, a
+    notification, an automatic claim, a rule's error) or something done by hand (signing in,
+    a claim from the window, agreeing to Epic's notes)?"""
+    kind, message = e.get("kind"), str(e.get("message") or "")
+    return (kind in ("source", "notify", "rule") or (kind == "claim" and not message.startswith("手動領取"))
+            or (kind == "epic" and e.get("tag") == "other" and ("結帳頁" in message or "下訂單" in message)))
+
+
+def _group_events(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Give every line (newest first) its group: "r<id>" for the check it was recorded in; for
+    lines saved before checks were recorded (or written by an older version), "t<ts>" shared by
+    lines of a check that are at most GUESS_GAP seconds apart, where ts is the newest of them;
+    None for a line that stands on its own. Only adds the key: no line is dropped or reordered."""
+    last_ts, group = None, None
+    for e in rows:
+        if e.get("run") is not None:
+            e["group"] = f"r{e['run']}"
+            continue
+        if not _of_a_check(e):
+            e["group"] = None
+            continue
+        if last_ts is None or last_ts - e["ts"] > GUESS_GAP:
+            group = f"t{e['ts']}"
+        last_ts = e["ts"]
+        e["group"] = group
+    return rows
 
 
 def _sql_event_tag(level: Any, kind: Any, message: Any, data: Any) -> str:

@@ -1267,11 +1267,16 @@ function logEmpty(show, q, all) {
   return [`沒有「${logName(show)}」的紀錄`, LOG_HINTS[show] || "", more];
 }
 function logChipLabel(label, n) { return n == null ? label : `${label} ${n > 999 ? "999+" : n}`; }
-// The line read out when the list changes: 「已領取：3 筆」, and when the list is cut short.
-function logStatus(show, counts, shown) {
-  const n = counts?.[logFilter(show)];
-  return [n == null ? "" : `${logName(show)}：${n} 筆`,
-    n > shown ? `只顯示最近 ${shown} 筆，可以用搜尋或篩選縮小範圍` : ""];
+// What an answer from fetchLog puts on the page; null: nothing, a newer ask is on its way.
+// status: the line read out when the list changes (「已領取：3 筆」). The chip already shows the
+// number, so it is only on screen (quiet: false) when the list is cut short; cut: the note under it.
+function logPaint(got, show) {
+  if (!got) return null;
+  if (got.failed) return { failed: true, status: "讀不到紀錄", quiet: true, cut: "" };
+  const n = got.counts[logFilter(show)], shown = got.evs.length, more = n > shown;
+  return { evs: got.evs, counts: got.counts, quiet: !more,
+    status: n == null ? "" : `${logName(show)}：${n} 筆${more ? `（列出最近 ${shown} 筆）` : ""}`,
+    cut: more ? `只顯示最近 ${shown} 筆，可以用搜尋或篩選縮小範圍。` : "" };
 }
 // Ask for one 紀錄 page's lines and chip counts with the filter and search as they are now.
 // ticket.n counts the asks: an answer to an older one (the user picked again meanwhile) is null.
@@ -1282,11 +1287,17 @@ async function fetchLog(ask, f, ticket) {
     return mine === ticket.n ? { evs, counts: n?.counts || {} } : null;
   } catch { return mine === ticket.n ? { failed: true } : null; }
 }
-// Switch the 紀錄 filter: remembered in ui.json. false when it already was this one.
-function pickLog(f, k, save) {
+// Ask, then draw(what logPaint says); an answer that came too late draws nothing.
+async function loadLog(ask, f, ticket, draw) {
+  const paint = logPaint(await fetchLog(ask, f, ticket), f.show);
+  if (paint) draw(paint);
+}
+// Switch the 紀錄 filter: remembered in ui.json, and the page loads again. false when it already was this one.
+function pickLog(f, k, save, load) {
   if (f.show === k) return false;
   f.show = k;
   save({ log_filter: k }).catch(() => {});
+  load();
   return true;
 }
 // After a scan: the 紀錄 page reloads its lines in place (keeps what is typed in its search box).
@@ -1297,8 +1308,8 @@ function refreshViewAfterScan() {
 let reloadLog = null;  // the open 紀錄 page's refresh, so a finished scan keeps its search box
 VIEWS.activity = () => {
   const f = S.log || (S.log = { show: logFilter(S.ui?.log_filter), q: "" });
-  const box = h("div", { class: "log" }, h("div", { class: "muted" }, "讀取中…"));
-  const status = h("div", { class: "log-status muted", role: "status", "aria-live": "polite" });
+  const box = h("div", { class: "log" }, h("div", { class: "empty" }, "讀取中…"));
+  const status = h("div", { class: "log-status muted sr-only", role: "status", "aria-live": "polite" });
   const cut = h("div", { class: "log-cut muted" });
   const chips = h("div", { class: "pills", role: "group", "aria-label": "篩選紀錄" });
   let counts = {};
@@ -1306,7 +1317,7 @@ VIEWS.activity = () => {
   const drawChips = () => chips.replaceChildren(...LOG_FILTERS.map(([k, label]) => h("button", {
     type: "button", class: `pill ${f.show === k ? "on" : ""}`, "aria-pressed": String(f.show === k),
     onclick: () => pick(k) }, logChipLabel(label, counts[k]))));
-  const pick = (k) => { if (pickLog(f, k, saveUi)) { drawChips(); load(); } };
+  const pick = (k) => pickLog(f, k, saveUi, load);
   const line = (e) => h("div", { class: `ev ${["error", "warn"].includes(e.level) ? e.level : ""}` },
     h("div", { class: "when", title: new Date(e.ts * 1000).toLocaleString() }, fmtTime(e.ts)),
     h("div", {}, h("div", { class: "msg", title: e.data?.detail ? `技術資訊：${e.data.detail}` : null }, e.message),
@@ -1316,15 +1327,16 @@ VIEWS.activity = () => {
     return h("div", { class: "empty" }, h("b", {}, title), hint,
       all ? h("div", {}, h("button", { class: "btn", onclick: () => pick("all") }, "顯示全部紀錄")) : null);
   };
-  async function load() {
-    const got = await fetchLog(call, f, ticket);
-    if (!got) return;  // a newer filter or search already asked
-    if (got.failed) { box.replaceChildren(h("div", { class: "muted" }, "讀不到紀錄")); status.textContent = cut.textContent = ""; return; }
-    counts = got.counts;
+  const failed = () => h("div", { class: "empty" }, h("b", {}, "讀不到紀錄"), "這次沒有讀到，等一下再試一次。",
+    h("div", {}, h("button", { class: "btn", onclick: () => load() }, "重新載入")));
+  const draw = (p) => {
+    status.textContent = p.status; status.classList.toggle("sr-only", p.quiet); cut.textContent = p.cut;
+    if (p.failed) { box.replaceChildren(failed()); return; }
+    counts = p.counts;
     drawChips();
-    [status.textContent, cut.textContent] = logStatus(f.show, counts, got.evs.length);
-    box.replaceChildren(...(got.evs.length ? got.evs.map(line) : [empty()]));
-  }
+    box.replaceChildren(...(p.evs.length ? p.evs.map(line) : [empty()]));
+  };
+  const load = () => { drawChips(); return loadLog(call, f, ticket, draw); };  // chips first: the picked one lights up at once
   const search = h("input", { type: "search", placeholder: "搜尋紀錄或遊戲名稱", maxlength: 100, value: f.q, "aria-label": "搜尋紀錄" });
   search.addEventListener("input", debounce(() => { f.q = search.value; load(); }, 250));
   drawChips();

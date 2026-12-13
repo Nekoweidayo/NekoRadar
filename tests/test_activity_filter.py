@@ -277,6 +277,66 @@ class DamagedAndBusy(unittest.TestCase):
         self.assertEqual([e["tag"] for e in reversed(s.events())], ["scan", "scan", "claimed"])
 
 
+    DEAL = ("steam:1", "steam", "x", "{}", 1, 1, 1)
+
+    def without_deal_sources(self, deals=()):
+        path = self.make(OLD_LINES[:3], tagged=True, deal_sources=False)
+        db = sqlite3.connect(path)
+        db.executemany("INSERT INTO deals VALUES (?,?,?,?,?,?,?)", deals)
+        db.commit()
+        db.close()
+        return path
+
+    def test_a_new_install_opens_read_only(self):
+        path = self.without_deal_sources()
+        Store(path).close()                                   # sorts the lines: now nothing is left to write
+        os.chmod(path, stat.S_IREAD)
+        self.addCleanup(os.chmod, path, stat.S_IREAD | stat.S_IWRITE)
+        with self.assertNoLogs("nekoradar.store", "WARNING"):
+            s = self.open(path)
+        self.assertEqual(len(s.events()), 3)
+
+    def test_a_new_install_opens_while_the_write_lock_is_held(self):
+        path = self.without_deal_sources()
+        Store(path).close()
+        other = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(other.close)
+        other.execute("BEGIN IMMEDIATE")
+        self.addCleanup(other.execute, "ROLLBACK")
+        with self.assertNoLogs("nekoradar.store", "WARNING"):  # no deals: nothing asks for the lock
+            s = self.open(path)
+        self.assertEqual(len(s.events()), 3)
+
+    def test_sources_that_cannot_be_added_wait_for_next_time(self):
+        for hold in ("read-only", "locked"):
+            with self.subTest(hold):
+                path = self.without_deal_sources([self.DEAL])
+                if hold == "read-only":
+                    os.chmod(path, stat.S_IREAD)
+                    self.addCleanup(os.chmod, path, stat.S_IREAD | stat.S_IWRITE)
+                else:
+                    other = sqlite3.connect(path, isolation_level=None)
+                    self.addCleanup(other.close)
+                    other.execute("BEGIN IMMEDIATE")
+                with self.assertLogs("nekoradar.store", "WARNING") as logs:
+                    s = self.open(path)
+                self.assertIn("特價的來源", "\n".join(logs.output))
+                self.assertEqual(s.db.execute("SELECT COUNT(*) FROM deal_sources").fetchone()[0], 0)
+                if hold == "locked":
+                    other.execute("ROLLBACK")
+                    s.close()
+                    s = self.open(path)                       # free again: filled in this time
+                    self.assertEqual([tuple(r) for r in s.db.execute("SELECT * FROM deal_sources")], [("steam:1", "x")])
+
+    def test_text_too_deep_to_read_is_no_data(self):
+        deep = "[" * 200000 + "]" * 200000
+        self.assertIsNone(store_mod._json(deep))
+        self.assertIsNone(store_mod._json("{not json"))
+        self.assertEqual(store_mod._sql_event_tag("info", "claim", "x", deep), "claimed")
+        s = self.open(self.make([(1, "info", "source", "deep", deep)]))
+        self.assertEqual([(e["message"], e["data"]) for e in s.events()], [("deep", None)])
+
+
 class Limits(unittest.TestCase):
     def store(self):
         s = Store(":memory:")
@@ -311,9 +371,18 @@ class Limits(unittest.TestCase):
         s = self.store()
         s.log_event("info", "notify", "x", [{"title": "Top", "more": {"title": "Deep"}, "list": [{"title": "Deeper"}]}])
         s.log_event("info", "notify", "y", {"title": "NotAList"})
-        self.assertEqual(len(s.events(10, "all", "top")), 1)
+        s.log_event("info", "notify", "z", ["plain", 1, None])          # items that are not objects
+        s.log_event("info", "notify", "w", {"x": {"title": "Deep2"}})   # not a list at all
+        s.log_event("info", "notify", "n", [{"title": 12345}, {"title": ["Listed"]}, {"title": None}])
+        self.assertEqual([e["message"] for e in s.events(10, "all", "top")], ["x"])
         self.assertEqual(s.events(10, "all", "deep"), [])
+        self.assertEqual(s.events(10, "all", "deep2"), [])
         self.assertEqual(s.events(10, "all", "notalist"), [])
+        self.assertEqual(s.events(10, "all", "plain"), [])
+        self.assertEqual(s.events(10, "all", "234"), [])                # a title that is a number
+        self.assertEqual(s.events(10, "all", "listed"), [])
+        self.assertEqual(s.event_counts("234")["all"], 0)
+        self.assertEqual(len(s.events(10, "all", "")), 5)
 
     def test_failed_claims_count_as_failures(self):
         s = self.store()
@@ -325,15 +394,45 @@ class Limits(unittest.TestCase):
 
 
 class SteamLogout(unittest.TestCase):
-    def test_signing_out_is_a_login_line(self):
+    def setUp(self):
         from nekoradar.gui.api import Api
-        s = Store(":memory:")
-        self.addCleanup(s.close)
-        for logged_in in (True, False):
-            steam = SimpleNamespace(status=lambda li=logged_in: {"logged_in": li, "account_name": "neko"},
-                                    logout=lambda: None)
-            Api(SimpleNamespace(steam=lambda st=steam: st, store=s)).steam_logout()
-        self.assertEqual([(e["message"], e["tag"]) for e in s.events()], [("已登出 Steam：neko", "login")])
+        from nekoradar.steam_account import KV_KEY, OWNED_KEY, SteamAccount
+        self.KV_KEY, self.OWNED_KEY = KV_KEY, OWNED_KEY
+        self.store = Store(":memory:")
+        self.addCleanup(self.store.close)
+        self.steam = SteamAccount(self.store, transport=lambda *a, **kw: self.fail("no network here"))
+        self.api = Api(SimpleNamespace(steam=lambda: self.steam, store=self.store))
+
+    def sign_in(self):
+        self.store.put(self.KV_KEY, {"refresh": "secret", "account_name": "neko", "steamid": "1"})
+        self.store.put(self.OWNED_KEY, {"apps": [1, 2], "ts": 1})
+
+    def lines(self):
+        return [(e["message"], e["tag"]) for e in self.store.events()]
+
+    def test_signing_out_is_a_login_line(self):
+        self.sign_in()
+        self.assertIs(self.api.steam_logout(), True)       # the name is read before logout forgets it
+        self.assertFalse(self.steam.status()["logged_in"])
+        self.assertEqual(self.lines(), [("已登出 Steam：neko", "login")])
+        self.assertIs(self.api.steam_logout(), True)       # not signed in: nothing to write down
+        self.assertEqual(len(self.lines()), 1)
+
+    def test_damaged_saved_data_still_signs_out(self):
+        self.sign_in()
+        with mock.patch.object(self.steam, "status", side_effect=TypeError("damaged")), \
+                self.assertLogs("nekoradar.gui", "ERROR"):
+            self.assertIs(self.api.steam_logout(), True)
+        self.assertEqual(self.store.get(self.KV_KEY), {})   # the sign-in is gone
+        self.assertEqual(self.store.get(self.OWNED_KEY), {})
+        self.assertEqual(self.lines(), [])
+
+    def test_a_line_that_cannot_be_written_is_not_a_failed_sign_out(self):
+        self.sign_in()
+        with mock.patch.object(self.store, "log_event", side_effect=sqlite3.OperationalError("disk full")), \
+                self.assertLogs("nekoradar.gui", "ERROR"):
+            self.assertIs(self.api.steam_logout(), True)
+        self.assertFalse(self.steam.status()["logged_in"])
 
 
 class TagsAgree(unittest.TestCase):
@@ -408,7 +507,8 @@ def js_pieces():
     return [src[src.index("const LOG_FILTERS"):src.index("function logFilter(")],
             jsrun.function("logFilter", src), jsrun.const("LOG_LIMIT", src), jsrun.const("logName", src),
             jsrun.function("logWords", src), jsrun.function("logEmpty", src), jsrun.function("logChipLabel", src),
-            jsrun.function("logStatus", src), jsrun.function("fetchLog", src), jsrun.function("pickLog", src),
+            jsrun.function("logPaint", src), jsrun.function("fetchLog", src), jsrun.function("loadLog", src),
+            jsrun.function("pickLog", src),
             jsrun.function("refreshViewAfterScan", src)]
 
 
@@ -449,10 +549,38 @@ class Page(unittest.TestCase):
         self.assertEqual(got, ["已領取", "已領取 0", "全部 999+"])
 
     def test_status_line_and_cut_note(self):
-        got = jsrun.call(js_pieces(), "logStatus", [["claimed", {"claimed": 3}, 3], ["all", {"all": 1234}, 300],
-                                                    ["all", {}, 0]])
-        self.assertEqual(got, [["已領取：3 筆", ""], ["全部：1234 筆", "只顯示最近 300 筆，可以用搜尋或篩選縮小範圍"],
-                               ["", ""]])
+        evs = lambda n: [{"ts": i} for i in range(n)]
+        got = jsrun.call(js_pieces(), "logPaint", [
+            [{"evs": evs(3), "counts": {"claimed": 3}}, "claimed"], [{"evs": evs(300), "counts": {"all": 2524}}, "all"],
+            [{"evs": [], "counts": {"scan": 0}}, "scan"], [{"evs": [], "counts": {}}, "all"],
+            [{"failed": True}, "all"], [None, "all"]])
+        # the chip already shows the number: on screen only when the list is cut short
+        self.assertEqual([got[0]["status"], got[0]["quiet"], got[0]["cut"]], ["已領取：3 筆", True, ""])
+        self.assertEqual([got[1]["status"], got[1]["quiet"], got[1]["cut"]],
+                         ["全部：2524 筆（列出最近 300 筆）", False, "只顯示最近 300 筆，可以用搜尋或篩選縮小範圍。"])
+        self.assertEqual([got[2]["status"], got[2]["quiet"], got[2]["cut"]], ["檢查：0 筆", True, ""])
+        self.assertEqual([got[3]["status"], got[3]["quiet"], got[3]["cut"]], ["", True, ""])
+        self.assertEqual(got[4], {"failed": True, "status": "讀不到紀錄", "quiet": True, "cut": ""})  # read out, old note gone
+        self.assertIsNone(got[5])
+        self.assertEqual(len(got[1]["evs"]), 300)
+        self.assertEqual(got[1]["counts"], {"all": 2524})
+
+    def test_only_the_newest_answer_is_drawn(self):
+        got = run_js("""
+            const ticket = {n: 0}, f = {show: "all", q: ""}, drawn = [];
+            const ask = (delay) => async (name, ...a) => { await new Promise((r) => setTimeout(r, delay));
+              return name === "events" ? [{q: a[2]}] : {counts: {all: 1}}; };
+            const draw = (p) => drawn.push([p.evs[0].q, p.status]);
+            Promise.all([loadLog(ask(80), {...f, q: "old"}, ticket, draw), loadLog(ask(5), {...f, q: "new"}, ticket, draw)])
+              .then(() => out(drawn));""")
+        self.assertEqual(got, [["new", "全部：1 筆"]])
+
+    def test_a_failed_load_draws_the_failure(self):
+        got = run_js("""
+            const drawn = [];
+            loadLog(async () => { throw new Error("x"); }, {show: "all", q: ""}, {n: 0}, (p) => drawn.push(p))
+              .then(() => out(drawn));""")
+        self.assertEqual(got, [{"failed": True, "status": "讀不到紀錄", "quiet": True, "cut": ""}])
 
     def test_load_asks_with_the_filter_and_search(self):
         got = run_js("""
@@ -484,10 +612,11 @@ class Page(unittest.TestCase):
 
     def test_picking_a_filter_is_remembered(self):
         got = run_js("""
-            const saved = [], f = {show: "all", q: ""};
+            const saved = [], loads = [], f = {show: "all", q: ""};
             const save = async (p) => { saved.push(p); };
-            out([pickLog(f, "claimed", save), pickLog(f, "claimed", save), f.show, saved]);""")
-        self.assertEqual(got, [True, False, "claimed", [{"log_filter": "claimed"}]])
+            const load = () => loads.push(f.show);   // the page loads again, with the new filter
+            out([pickLog(f, "claimed", save, load), pickLog(f, "claimed", save, load), f.show, saved, loads]);""")
+        self.assertEqual(got, [True, False, "claimed", [{"log_filter": "claimed"}], ["claimed"]])
 
     def test_a_finished_scan_reloads_the_open_log(self):
         got = run_js("""
@@ -502,9 +631,15 @@ class Page(unittest.TestCase):
         # the view must go through the tested helpers, not around them
         view = jsrun.source()
         view = view[view.index("VIEWS.activity = () => {"):view.index("// ------------------------------------------------------------------ settings")]
-        for piece in ("fetchLog(call, f, ticket)", "pickLog(f, k, saveUi)", "logEmpty(f.show, f.q, counts.all)",
-                      "logStatus(f.show, counts, got.evs.length)", "reloadLog = load"):
+        for piece in ("loadLog(call, f, ticket, draw)", "pickLog(f, k, saveUi, load)", "logEmpty(f.show, f.q, counts.all)",
+                      "status.textContent = p.status;", 'status.classList.toggle("sr-only", p.quiet);',
+                      "cut.textContent = p.cut;", "if (p.failed) { box.replaceChildren(failed()); return; }",
+                      "onclick: () => load() }, \"重新載入\"", "reloadLog = load"):
             self.assertIn(piece, view)
+        self.assertNotIn("fetchLog(", view)   # only through loadLog, which drops late answers
+        self.assertNotIn('class: "muted" }', view)   # 讀取中 and 讀不到紀錄 sit in .empty, not against the edge
+        css = (jsrun.APP_JS.parent / "style.css").read_text(encoding="utf-8")
+        self.assertRegex(css, r"\.sr-only \{[^}]*position: absolute;[^}]*clip-path: inset\(50%\)")
         self.assertIn("refreshViewAfterScan();", jsrun.source()[jsrun.source().index('kind === "scan_done"'):])
 
 

@@ -1,6 +1,7 @@
 """SQLite storage: current deals, price history, notification log, small cache."""
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import logging
@@ -51,10 +52,31 @@ class Store:
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
-        with self.db:  # databases from before deal_sources existed
-            if self.db.execute("SELECT 1 FROM deal_sources LIMIT 1").fetchone() is None:
-                self.db.execute("INSERT OR IGNORE INTO deal_sources SELECT key, source FROM deals WHERE active=1")
+        self._add_deal_sources()
         self._add_event_tags()
+
+    def _add_deal_sources(self) -> None:
+        """Databases from before deal_sources existed: every active deal gets the source it was
+        saved with. Only writes when there is something to add (a new install has no deals), and
+        never stops the database from opening: a read-only or busy file is filled in next time."""
+        try:
+            if (self.db.execute("SELECT 1 FROM deal_sources LIMIT 1").fetchone() is not None
+                    or self.db.execute("SELECT 1 FROM deals d WHERE active=1 AND NOT EXISTS "
+                                       "(SELECT 1 FROM deal_sources s WHERE s.key = d.key) LIMIT 1").fetchone() is None):
+                return
+            with self._brief_wait(), self.db:
+                self.db.execute("INSERT OR IGNORE INTO deal_sources SELECT key, source FROM deals WHERE active=1")
+        except sqlite3.Error as e:
+            log.warning("特價的來源沒有補上，下次開啟再補：%s", e)
+
+    @contextlib.contextmanager
+    def _brief_wait(self):
+        """While opening, don't hold up the start for a database someone else is writing to."""
+        self.db.execute("PRAGMA busy_timeout = 300")
+        try:
+            yield
+        finally:
+            self.db.execute("PRAGMA busy_timeout = 5000")  # sqlite3.connect's default
 
     def _add_event_tags(self) -> None:
         """Which 紀錄 filter each line belongs to lives in its own table (event_tags, keyed by the
@@ -74,14 +96,10 @@ class Store:
             if (self.db.execute(f"SELECT 1 {stale} LIMIT 1").fetchone() is None
                     and self.db.execute(f"SELECT 1 {untagged} LIMIT 1").fetchone() is None):
                 return  # nothing to do: no write, so a read-only or busy database opens as it is
-            self.db.execute("PRAGMA busy_timeout = 300")  # don't hold up the start for a busy database
-            try:
-                with self.db:
-                    self.db.execute(f"DELETE {stale}")
-                    self.db.execute("INSERT OR REPLACE INTO event_tags SELECT e.rowid, e.ts, "
-                                    f"neko_event_tag(e.level, e.kind, e.message, e.data) {untagged}")
-            finally:
-                self.db.execute("PRAGMA busy_timeout = 5000")  # sqlite3.connect's default
+            with self._brief_wait(), self.db:
+                self.db.execute(f"DELETE {stale}")
+                self.db.execute("INSERT OR REPLACE INTO event_tags SELECT e.rowid, e.ts, "
+                                f"neko_event_tag(e.level, e.kind, e.message, e.data) {untagged}")
         except sqlite3.Error as e:
             log.warning("紀錄分類沒有存起來，先在讀取時判斷：%s", e)
 
@@ -362,12 +380,14 @@ def _event_where(show: str, q: str) -> tuple[str, tuple]:
     conds, args = ([cond] if cond else []), list(args)
     for word in (q or "").split()[:5]:
         like = "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        # the message, or a game listed under it: only the title of each item of the list, not
-        # urls, keys, technical details or anything nested deeper. A damaged line reads as no games.
-        # (CASE, not AND: SQLite doesn't promise to test json_valid / the type first.)
+        # the message, or a game listed under it: only the title of each item of the list, and only
+        # when it is text; not urls, keys, technical details or anything nested deeper. A damaged
+        # line reads as no games. (CASE, not AND: SQLite doesn't promise to test json_valid / the
+        # type first, and json_type / json_extract fail on an item that is not an object.)
         conds.append("(message LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(data) "
                      "THEN CASE WHEN json_type(data) = 'array' THEN data ELSE '[]' END ELSE '[]' END) "
-                     "WHERE (CASE WHEN type = 'object' THEN json_extract(value, '$.title') END) LIKE ? ESCAPE '\\'))")
+                     "WHERE (CASE WHEN type = 'object' THEN CASE WHEN json_type(value, '$.title') = 'text' "
+                     "THEN json_extract(value, '$.title') END END) LIKE ? ESCAPE '\\'))")
         args += [like, like]
     return ("WHERE " + " AND ".join(conds) if conds else ""), tuple(args)
 
@@ -375,7 +395,7 @@ def _event_where(show: str, q: str) -> tuple[str, tuple]:
 def _json(text: str | None) -> Any:
     try:
         return json.loads(text) if text else None
-    except ValueError:
+    except (ValueError, RecursionError):  # damaged, or nested too deep to read
         return None
 
 

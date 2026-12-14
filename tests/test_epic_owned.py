@@ -455,7 +455,8 @@ class OpenStoreTest(unittest.TestCase):
     def test_opens_the_database_the_settings_point_to_and_waits_for_a_busy_app(self):
         from nekoradar.config import db_path
         path = db_path(load(self.cfg))
-        self.assertEqual(path, self.dir / "mydata" / "nekoradar.db")
+        # the same file however Windows spells the folder (the temp folder may come as RUNNER~1)
+        self.assertEqual(path.resolve(), (self.dir / "mydata" / "nekoradar.db").resolve())
         Store(path).close()
         with mock.patch("nekoradar.store.Store") as opened:
             protocol.open_store()

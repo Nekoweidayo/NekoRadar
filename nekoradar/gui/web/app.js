@@ -612,8 +612,8 @@ document.addEventListener("keydown", (e) => {
   }
   // Enter / Space on a clickable card behaves like a click
   if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[data-click]")) { e.preventDefault(); e.target.click(); return; }
-  // Ctrl+F or / jumps to the search box on the deals page
-  if (S.view === "deals" && !dialog && ((e.ctrlKey && e.key.toLowerCase() === "f") || (e.key === "/" && !e.target.matches("input, textarea")))) {
+  // Ctrl+F or / jumps to the search box on the deals and 紀錄 pages
+  if (["deals", "activity"].includes(S.view) && !dialog && ((e.ctrlKey && e.key.toLowerCase() === "f") || (e.key === "/" && !e.target.matches("input, textarea")))) {
     const q = $(".search input"); if (q) { e.preventDefault(); q.focus(); q.select(); }
   }
 });
@@ -1268,20 +1268,150 @@ function eventItems(e) {
   });
 }
 
+// 紀錄 filters, the same names as store.EVENT_FILTERS. The last one picked is kept in ui.json.
+const LOG_FILTERS = [["all", "全部"], ["claimed", "已領取"], ["manual", "需要手動"], ["error", "失敗或錯誤"],
+  ["notify", "通知"], ["login", "登入相關"], ["scan", "檢查"]];
+const LOG_HINTS = {
+  claimed: "自動或手動領到的限時免費遊戲（包括本來就擁有的）會記在這裡。",
+  manual: "需要你自己動手領取的遊戲會記在這裡，例如要先擁有主程式的 DLC。",
+  error: "最近 60 天沒有失敗或錯誤。",
+  notify: "依提醒規則送出通知後會記在這裡。",
+  login: "登入、登出 Steam，以及登入失效時會記在這裡。",
+  scan: "每次檢查各個資料來源的結果會記在這裡。",
+};
+function logFilter(saved) { return LOG_FILTERS.some(([k]) => k === saved) ? saved : "all"; }
+const LOG_LIMIT = 300;  // lines asked for at a time
+const logName = (show) => LOG_FILTERS.find(([k]) => k === logFilter(show))[1];
+// A search word in a title: long ones cut short.
+function logWords(q) { const w = String(q || "").trim(); return w.length > 30 ? `${w.slice(0, 30)}…` : w; }
+// The empty 紀錄 page: [title, hint, offer 「顯示全部紀錄」]. all: how many lines 「全部」 has
+// (for this search); the button only shows when switching to 全部 would find something.
+function logEmpty(show, q, all) {
+  show = logFilter(show);
+  const words = logWords(q), more = show !== "all" && all > 0;
+  if (words) return [`找不到符合「${words}」的紀錄`, more ? `目前只看「${logName(show)}」，全部紀錄裡有 ${all} 筆符合。`
+    : "試試別的關鍵字，例如遊戲名稱的一部分。", more];
+  if (show === "all") return ["還沒有紀錄", "按右上角的「立即檢查」試試看。", false];
+  return [`沒有「${logName(show)}」的紀錄`, LOG_HINTS[show] || "", more];
+}
+function logChipLabel(label, n) { return n == null ? label : `${label} ${n > 999 ? "999+" : n}`; }
+// What an answer from fetchLog puts on the page; null: nothing, a newer ask is on its way.
+// status: the line read out when the list changes (「已領取：3 筆」). The chip already shows the
+// number, so it is only on screen (quiet: false) when the list is cut short; cut: the note under it.
+function logPaint(got, show) {
+  if (!got) return null;
+  if (got.failed) return { failed: true, status: "讀不到紀錄", quiet: true, cut: "" };
+  const n = got.counts[logFilter(show)], shown = got.evs.length, more = n > shown;
+  return { evs: got.evs, counts: got.counts, quiet: !more,
+    status: n == null ? "" : `${logName(show)}：${n} 筆${more ? `（列出最近 ${shown} 筆）` : ""}`,
+    cut: more ? `只顯示最近 ${shown} 筆，可以用搜尋或篩選縮小範圍。` : "" };
+}
+// call() for the 紀錄 page, without the toast: when a read fails the page itself says 讀不到紀錄
+// (two asks go out at once, so call() would put up the same toast twice).
+async function logAsk(name, ...args) {
+  const res = await window.pywebview.api[name](...args);
+  if (res && typeof res === "object" && !Array.isArray(res) && res.error) throw new Error(res.error);
+  return res;
+}
+// Ask for one 紀錄 page's lines and chip counts with the filter and search as they are now.
+// ticket.n counts the asks: an answer to an older one (the user picked again meanwhile) is null.
+async function fetchLog(ask, f, ticket) {
+  const mine = ++ticket.n;
+  try {
+    const [evs, n] = await Promise.all([ask("events", LOG_LIMIT, f.show, f.q), ask("event_counts", f.q)]);
+    return mine === ticket.n ? { evs, counts: n?.counts || {} } : null;
+  } catch { return mine === ticket.n ? { failed: true } : null; }
+}
+// Ask, then draw(what logPaint says, whether this answers a press of 「重新載入」: see retryLog);
+// an answer that came too late draws nothing.
+async function loadLog(ask, f, ticket, draw) {
+  const paint = logPaint(await fetchLog(ask, f, ticket), f.show);
+  if (paint) draw(paint, ticket.retried === ticket.n);
+}
+// 「重新載入」 after a failed read: the button waits and status says 讀取中…, so whatever comes back
+// changes the text and is read out, even 讀不到紀錄 again. aria-disabled, not disabled: the keyboard
+// focus stays on the button while it waits, and pressing it again does nothing.
+// ticket.retried: which ask this press made, so its answer (and only its) may move the focus.
+function retryLog(btn, status, load, ticket) {
+  if (btn.getAttribute("aria-disabled") === "true") return;
+  btn.setAttribute("aria-disabled", "true");
+  btn.textContent = status.textContent = "讀取中…";
+  load();
+  ticket.retried = ticket.n;
+}
+// put() what was read on the page, then give the keyboard focus to find() when 「重新載入」 took it
+// away: mine (this answers that press), and the focus is still on the pressed button (old), fell to
+// the body, or is on something put() took off the page. Wherever else the user went (the search
+// box), it stays there.
+function logRefocus(mine, doc, old, put, find) {
+  const at = doc.activeElement;  // before put(): afterwards a removed element no longer has the focus
+  put();
+  if (mine && (!at || at === old || at === doc.body || !at.isConnected)) find()?.focus();
+}
+// Switch the 紀錄 filter: remembered in ui.json, and the page loads again. false when it already was this one.
+function pickLog(f, k, save, load) {
+  if (f.show === k) return false;
+  f.show = k;
+  save({ log_filter: k }).catch(() => {});
+  load();
+  return true;
+}
+// After a scan: the 紀錄 page reloads its lines in place (keeps what is typed in its search box).
+function refreshViewAfterScan() {
+  if (S.view === "activity" && reloadLog) reloadLog(); else if (S.view === "sources") rerender();
+}
+
+let reloadLog = null;  // the open 紀錄 page's refresh, so a finished scan keeps its search box
 VIEWS.activity = () => {
-  const box = h("div", { class: "log" }, h("div", { class: "muted" }, "讀取中…"));
-  (async () => {
-    let evs;
-    try { evs = await call("events", 300); } catch { box.replaceChildren(h("div", { class: "muted" }, "讀不到紀錄")); return; }
-    box.replaceChildren(...(evs.length ? evs.map((e) => h("div", { class: `ev ${["error", "warn"].includes(e.level) ? e.level : ""}` },
-      h("div", { class: "when", title: new Date(e.ts * 1000).toLocaleString() }, fmtTime(e.ts)),
-      h("div", {}, h("div", { class: "msg", title: e.data?.detail ? `技術資訊：${e.data.detail}` : null }, e.message),
-        Array.isArray(e.data) && e.data.length ? h("div", { class: "items" }, eventItems(e)) : null)))
-      : [h("div", { class: "empty" }, h("b", {}, "還沒有紀錄"), "按右上角的「立即檢查」試試看。")]));
-  })();
+  const f = S.log || (S.log = { show: logFilter(S.ui?.log_filter), q: "" });
+  const box = h("div", { class: "log" }, h("div", { class: "empty" }, "讀取中…"));
+  const status = h("div", { class: "log-status muted sr-only", role: "status", "aria-live": "polite" });
+  const cut = h("div", { class: "log-cut muted" });
+  const chips = h("div", { class: "pills", role: "group", "aria-label": "篩選紀錄" });
+  let counts = {};
+  const ticket = { n: 0 };
+  const drawChips = () => chips.replaceChildren(...LOG_FILTERS.map(([k, label]) => h("button", {
+    type: "button", class: `pill ${f.show === k ? "on" : ""}`, "aria-pressed": String(f.show === k),
+    onclick: () => pick(k) }, logChipLabel(label, counts[k]))));
+  const pick = (k) => pickLog(f, k, saveUi, load);
+  const line = (e) => h("div", { class: `ev ${["error", "warn"].includes(e.level) ? e.level : ""}` },
+    h("div", { class: "when", title: new Date(e.ts * 1000).toLocaleString() }, fmtTime(e.ts)),
+    h("div", {}, h("div", { class: "msg", title: e.data?.detail ? `技術資訊：${e.data.detail}` : null }, e.message),
+      Array.isArray(e.data) && e.data.length ? h("div", { class: "items" }, eventItems(e)) : null));
+  const empty = () => {
+    const [title, hint, all] = logEmpty(f.show, f.q, counts.all);
+    return h("div", { class: "empty" }, h("b", {}, title), hint,
+      all ? h("div", {}, h("button", { class: "btn", onclick: () => pick("all") }, "顯示全部紀錄")) : null);
+  };
+  let again = null;  // the 「重新載入」 button on the page
+  const failed = () => {
+    const btn = h("button", { class: "btn", onclick: () => retryLog(btn, status, load, ticket) }, "重新載入");
+    return [h("div", { class: "empty" }, h("b", {}, "讀不到紀錄"), "這次沒有讀到，等一下再試一次。", h("div", {}, btn)), btn];
+  };
+  const draw = (p, mine) => {
+    status.textContent = p.status; status.classList.toggle("sr-only", p.quiet); cut.textContent = p.cut;
+    const old = again;
+    if (p.failed) {  // 重新載入 failed too: onto the new button
+      const [el, btn] = failed();
+      logRefocus(mine, document, old, () => box.replaceChildren(el), () => btn);
+      again = btn;
+      return;
+    }
+    counts = p.counts;
+    again = null;  // 重新載入 worked: onto the filter that is showing
+    logRefocus(mine, document, old, () => { drawChips(); box.replaceChildren(...(p.evs.length ? p.evs.map(line) : [empty()])); },
+      () => chips.querySelector('[aria-pressed="true"]'));
+  };
+  const load = () => { drawChips(); return loadLog(logAsk, f, ticket, draw); };  // chips first: the picked one lights up at once
+  const search = h("input", { type: "search", placeholder: "搜尋紀錄或遊戲名稱", maxlength: 100, value: f.q, "aria-label": "搜尋紀錄" });
+  search.addEventListener("input", debounce(() => { f.q = search.value; load(); }, 250));
+  drawChips();
+  reloadLog = load;
+  load();
   return h("div", {},
     intro("每次檢查、送出的通知、自動和手動領取的結果，以及錯誤都記在這裡，保留 60 天。點遊戲名稱或「打開商店頁面」可以到 Steam、Epic 的商店頁面。", null),
-    box);
+    h("div", { class: "filters" }, h("div", { class: "search" }, icon("search"), search), chips),
+    status, box, cut);
 };
 
 // ------------------------------------------------------------------ settings
@@ -1823,7 +1953,7 @@ window.nd = {
       else if (summary) toast(summary);
       (async () => {
         await refreshState(); await reloadDeals();
-        if (S.view === "activity" || S.view === "sources") rerender();
+        refreshViewAfterScan();
       })();
     }
   },

@@ -229,6 +229,12 @@ class EpicAccount:
         lost = self.store.get(LOST_KEY)
         return lost if isinstance(lost, dict) and lost else None
 
+    def mark_told(self, now: float | None = None) -> None:
+        """The user has been told the sign-in was lost (once is enough)."""
+        lost = self.lost()
+        if lost is not None:
+            self.store.put(LOST_KEY, {**lost, "told": int(time.time() if now is None else now)})
+
     def dismiss_lost(self) -> None:
         self.store.put(LOST_KEY, None)
 
@@ -253,12 +259,15 @@ class EpicAccount:
         asked now, _Refused for every other failure. Neither ever quotes what was sent or received."""
         if url.split("?", 1)[0] not in ENDPOINTS:
             raise _Refused("程式內部錯誤：不在允許清單裡的位址")
+        kind = ""
         try:
             r = self.send(method, url, form, headers)
         except EpicError:
             raise
         except Exception as e:  # whatever a transport throws: only its kind, never its text
-            raise EpicUnreachable(f"連不上 Epic（{type(e).__name__}），稍後會再試") from None
+            kind = type(e).__name__
+        if kind:   # raised out here, so the error doesn't even keep the original as its context
+            raise EpicUnreachable(f"連不上 Epic（{kind}），稍後會再試")
         if r.status >= 500 or r.status == 429:
             raise EpicUnreachable(f"Epic 伺服器暫時沒辦法回應（HTTP {r.status}），稍後會再試")
         try:

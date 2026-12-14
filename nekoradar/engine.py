@@ -429,7 +429,7 @@ class App:
 
     # ------------------------------------------------------------ Epic library (optional sign-in)
     EPIC_NOTICE = ("Epic 登入已失效，NekoRadar 不再讀你的 Epic 收藏庫，已經回到手動標記「我已經有了」。"
-                   "要再用的話，到 NekoRadar →「設定」→「Epic 收藏庫」重新登入。（{reason}）")
+                   "要再用的話，到 NekoRadar →「設定」→「Epic 已擁有紀錄」重新登入。（{reason}）")
 
     def sync_epic_library(self, report: ScanReport | None = None, held: bool = False,
                           now: float | None = None) -> str:
@@ -453,7 +453,7 @@ class App:
         if not lost or lost.get("told"):
             return ""
         reason = str(lost.get("reason") or "Epic 沒有說明原因")
-        self.store.put("epic_library:lost", {**lost, "told": int(now)})
+        self.epic_account.mark_told(now)
         self.store.log_event("error", "epic", f"Epic 登入已失效：{reason}。已回到手動標記，不會自動重試")
         item = {"key": "epic:login", "rule": "Epic 登入失效", "store": "epic", "title": "Epic 登入已失效",
                 "url": "https://store.epicgames.com/", "reason": reason,

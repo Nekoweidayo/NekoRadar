@@ -45,7 +45,10 @@ def main(dest: Path) -> None:
         if not copied:
             lines.append("  (the package ships no license file; see its project page)")
 
-    lines += ["- Microsoft Edge WebView2 SDK (Microsoft.Web.WebView2.Core.dll, Microsoft.Web.WebView2.WinForms.dll,",
+    lines += ["- Legendary (https://github.com/derrod/legendary), GPL-3.0-or-later: not bundled. The optional",
+              "  Epic sign-in (nekoradar/epic_account.py) follows its sign-in and library code (legendary/api/egs.py):",
+              "  the launcher client id, the token and library addresses and the shape of those requests.",
+              "- Microsoft Edge WebView2 SDK (Microsoft.Web.WebView2.Core.dll, Microsoft.Web.WebView2.WinForms.dll,",
               "  shipped with pywebview): Microsoft WebView2 SDK license, https://www.nuget.org/packages/Microsoft.Web.WebView2/License",
               "", "Source code: available on the project page this program was downloaded from (see README.md)."]
     (dest / "THIRD-PARTY-NOTICES.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")

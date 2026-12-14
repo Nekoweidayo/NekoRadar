@@ -271,6 +271,7 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
 .ctag:hover { color: var(--text); border-color: var(--line-strong); }
 .ctag.on { background: var(--accent); color: var(--on-accent); }
 [data-theme="light"] .ctag:not(.on) { background: #e4e1ee; color: #3f4654; }   /* 8:1, the grey panel-3 was too faint */
+[data-theme="light"] .ctag:not(.on):hover { background: #d9d5e6; color: var(--text); border-color: var(--line-strong); }   /* the rule above outweighs .ctag:hover */
 .tchip.zero { opacity: .45; cursor: default; }
 .tchip.zero:hover { background: transparent; }
 

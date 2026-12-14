@@ -28,6 +28,19 @@ from test_engine import CONFIG, FakeAccount
 
 NOW = 1797000000
 
+# what 0.1.1 (the release, v0.1.1) made: no table added since
+V0_1_1_SCHEMA = """
+CREATE TABLE deals (key TEXT PRIMARY KEY, store TEXT, source TEXT, data TEXT,
+    first_seen INTEGER, last_seen INTEGER, active INTEGER DEFAULT 1);
+CREATE TABLE prices (key TEXT, ts INTEGER, price_final REAL, price_original REAL, discount_pct INTEGER, currency TEXT);
+CREATE INDEX prices_key ON prices(key, ts);
+CREATE TABLE notified (rule TEXT, key TEXT, ts INTEGER, price_final REAL, ends_at INTEGER, upcoming INTEGER,
+    PRIMARY KEY (rule, key));
+CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT, ts INTEGER);
+CREATE TABLE deal_sources (key TEXT, source TEXT, PRIMARY KEY (key, source));
+CREATE TABLE events (ts INTEGER, level TEXT, kind TEXT, message TEXT, data TEXT);
+CREATE INDEX events_ts ON events(ts);
+"""
 # what PR #6's builds made: the filters' table, no table of checks yet
 TAGS_SCHEMA = OLD_SCHEMA + "CREATE TABLE event_tags (id INTEGER PRIMARY KEY, ts INTEGER, tag TEXT);"
 
@@ -304,7 +317,7 @@ class OldDatabases(unittest.TestCase):
 
     def test_a_read_only_0_1_1_database_opens(self):
         # 0.1.1 (the release before these tables): only events; the file can't be written to
-        path = self.make(OLD_LINES, store_mod.SCHEMA)   # 0.1.1's SCHEMA is this one without the side tables
+        path = self.make(OLD_LINES, V0_1_1_SCHEMA)
         os.chmod(path, stat.S_IREAD)
         self.addCleanup(os.chmod, path, stat.S_IREAD | stat.S_IWRITE)
         with self.assertLogs("nekoradar.store", "WARNING"):
@@ -312,12 +325,16 @@ class OldDatabases(unittest.TestCase):
         self.assertEqual([e["tag"] for e in reversed(s.events(500))], EXPECTED)    # sorted when read
         self.assertEqual(s.event_counts()["all"], len(OLD_LINES))
         self.assertEqual(s.side, {"event_tags", "event_runs"})                     # in memory for now
-        self.assertIsNone(s.db.execute("SELECT 1 FROM main.sqlite_master WHERE name IN ('event_tags', 'event_runs')").fetchone())
+        self.assertEqual(s.db.execute("SELECT name FROM main.sqlite_master WHERE type='table' ORDER BY name").fetchall(),
+                         s.db.execute("SELECT name FROM main.sqlite_master WHERE type='table' AND name IN "
+                                      "('deals', 'prices', 'notified', 'kv', 'deal_sources', 'events') ORDER BY name").fetchall())
         self.assertEqual(attention.pending(s, None, NOW), [])
+        from nekoradar.epic_owned import EpicOwned                                  # 「我已經有了」 can be read too
+        self.assertEqual((EpicOwned(s).manual(), EpicOwned(s).rev()), ([], 0))
 
     def test_the_table_of_checks_while_another_program_holds_the_lock(self):
         # as DamagedAndBusy in test_activity_filter: a short wait, a warning, and the lines grouped by time
-        path = self.make(OLD_LINES[:3], store_mod.SCHEMA + TAGS_SCHEMA.replace(OLD_SCHEMA, ""))
+        path = self.make(OLD_LINES[:3], V0_1_1_SCHEMA + TAGS_SCHEMA.replace(OLD_SCHEMA, ""))
         other = sqlite3.connect(path, isolation_level=None)
         self.addCleanup(other.close)
         other.execute("BEGIN IMMEDIATE")

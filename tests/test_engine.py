@@ -6,7 +6,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
-from helpers import ROOT, FakeHttp
+from helpers import ROOT, FakeHttp, fix_clock
 
 from nekoradar import tomlw
 from nekoradar.config import ConfigError, load
@@ -46,6 +46,7 @@ conditions = [{ field = "discount_pct", op = ">=", value = 50 }]
 
 class EngineTest(unittest.TestCase):
     def setUp(self):
+        fix_clock(self)   # the fixtures' offers are running
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
         (self.dir / "config.toml").write_text(CONFIG, encoding="utf-8")
@@ -70,6 +71,7 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(set(rep.fetched), {"epic", "steam"})
         first = self.sent()
         self.assertTrue(any(x["rule"] == "free" for x in first))
+        self.assertTrue(any(x.get("store") == "steam" for x in first))   # the fixture's Steam sale is on at the fixed time
         # stop=true: free deals are not repeated under "big"
         free_keys = {x["key"] for x in first if x["rule"] == "free"}
         self.assertFalse(free_keys & {x["key"] for x in first if x["rule"] == "big"})
@@ -96,7 +98,7 @@ class EngineTest(unittest.TestCase):
         self.assertTrue(any(e["level"] == "error" for e in app.store.events()))
 
     def test_quiet_hours_hold_then_send(self):
-        now = datetime.now()
+        now = datetime.fromtimestamp(time.time())   # the fixed clock, not the real one
         start = f"{now.hour:02d}:00"
         end = f"{(now.hour + 1) % 24:02d}:00"
         app = self.make(CONFIG.replace('quiet_hours = ""', f'quiet_hours = "{start}-{end}"'))

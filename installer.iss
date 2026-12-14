@@ -148,12 +148,18 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Data: String;
+  Owner: String;
 begin
   if CurUninstallStep = usUninstall then
   begin
     { "start with Windows" is written by the app itself }
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'NekoRadar');
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'NekoDeals');
+    { the nekoradar: link type behind a notification's 「我已經有了」 button, also written by the app }
+    { only when NekoRadar wrote it (nekoradar/protocol.py marks it); another program's key stays }
+    if (RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Classes\nekoradar', 'NekoRadar.Owner', Owner) and (Owner = 'NekoRadar'))
+       or (RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Classes\nekoradar', '', Owner) and (Owner = 'URL:NekoRadar')) then
+      RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Classes\nekoradar');
   end;
   if CurUninstallStep = usPostUninstall then
   begin

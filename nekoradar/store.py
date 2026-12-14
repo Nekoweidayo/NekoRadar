@@ -33,10 +33,17 @@ CREATE TABLE IF NOT EXISTS deal_sources (key TEXT, source TEXT, PRIMARY KEY (key
 CREATE TABLE IF NOT EXISTS events (ts INTEGER, level TEXT, kind TEXT, message TEXT, data TEXT);
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
 """
+# SCHEMA is what 0.1.1 made. Every table added since is made by Store._add_table, not in SCHEMA:
+# a database from before it that can't be written to (read-only, or another program holding the
+# write lock) still opens, with a table that lives only in this connection standing in.
+# The marks of 「我已經有了」 (epic_owned.py):
+NEWER_TABLES = {"epic_owned_manual": "(ns TEXT, offer TEXT, title TEXT, ts INTEGER, PRIMARY KEY (ns, offer))",
+                "epic_owned_library": "(ns TEXT, item TEXT, PRIMARY KEY (ns, item))",
+                "epic_owned_meta": "(k TEXT PRIMARY KEY, v INTEGER)"}
 # Tables beside events, keyed by a line's rowid and ts, so versions that only know events can still
 # write to it: which filter a line belongs to (event_tags) and which check it was written in
-# (event_runs). Both are made the same way (Store._add_side_table), not in SCHEMA: a database that
-# can't be written to (read-only, or another program holding the write lock) still opens without them.
+# (event_runs). Made like NEWER_TABLES; when neither the file nor this connection can have one, the
+# lines are read without it (tagged_sql).
 SIDE_TABLES = {"event_tags": "(id INTEGER PRIMARY KEY, ts INTEGER, tag TEXT)",
                "event_runs": "(id INTEGER PRIMARY KEY, ts INTEGER, run INTEGER)"}
 KEEP_EVENTS = 60 * 86400
@@ -51,19 +58,23 @@ def locked(fn):
 
 
 class Store:
-    def __init__(self, path: Path | str):
+    def __init__(self, path: Path | str, timeout: float = 5.0):
+        """timeout: how long to wait for another process that is writing (seconds)."""
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self._local = threading.local()   # .run: the check this thread is in the middle of (check_run)
         self._last_run = 0
-        self.db = sqlite3.connect(str(path), check_same_thread=False)
+        self.db = sqlite3.connect(str(path), check_same_thread=False, timeout=timeout)
+        self._wait_ms = int(timeout * 1000)   # the usual wait, put back after _brief_wait
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
         self.db.create_function("neko_event_tag", 4, _sql_event_tag, deterministic=True)
         self._add_deal_sources()
+        for name, cols in NEWER_TABLES.items():
+            self._add_table(name, cols)
         # the side tables this connection can read and write (in the file, or only in this connection)
-        self.side = {name for name in SIDE_TABLES if self._add_side_table(name)}
+        self.side = {name for name, cols in SIDE_TABLES.items() if self._add_table(name, cols)}
         self.tagged = tagged_sql(self.side)
         self._add_event_tags()
 
@@ -88,17 +99,16 @@ class Store:
         try:
             yield
         finally:
-            self.db.execute("PRAGMA busy_timeout = 5000")  # sqlite3.connect's default
+            self.db.execute(f"PRAGMA busy_timeout = {self._wait_ms}")
 
-    def _add_side_table(self, name: str) -> bool:
-        """Make one of SIDE_TABLES when the database is from before it. False when there is no
-        table of that name to use: then the lines are read without it (tagged_sql) and nothing is
-        written to it. Never stops the database from opening.
+    def _add_table(self, name: str, cols: str) -> bool:
+        """Make a table of NEWER_TABLES or SIDE_TABLES when the database is from before it. False
+        when there is no table of that name to use (for a side table: the lines are then read
+        without it, see tagged_sql). Never stops the database from opening.
 
         When the file can't be written to, a table of the same name that lives only in this
         connection stands in (what is written there is gone when the program closes); the next
         start makes the real one."""
-        cols = SIDE_TABLES[name]
         try:
             if self.db.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=?", (name,)).fetchone():
                 return True  # already there: no write, so a read-only or busy database opens as it is
@@ -111,7 +121,7 @@ class Store:
             self.db.execute(f"CREATE TEMP TABLE IF NOT EXISTS {name} {cols}")
             return True
         except sqlite3.Error as e:
-            log.warning("%s 這次不能用，紀錄改成讀取時判斷：%s", name, e)
+            log.warning("%s 這次不能用：%s", name, e)
             return False
 
     def _add_event_tags(self) -> None:

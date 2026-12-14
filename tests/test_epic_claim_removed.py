@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from helpers import ROOT, FakeHttp, fixture
+from helpers import FIXED_NOW, ROOT, FakeHttp, fix_clock, fixture
 
 from nekoradar.config import DEFAULT_SETTINGS, load
 from nekoradar.engine import App
@@ -60,6 +60,7 @@ OLD_CLAIM = [{"key": "epic:ns:offer", "title": "Old Free Game", "url": "https://
 
 class Base(unittest.TestCase):
     def setUp(self):
+        fix_clock(self)   # the fixture's giveaway is running
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
 
@@ -93,7 +94,9 @@ class OldSettingsTest(Base):
     def test_nothing_is_left_to_sign_in_or_claim_with(self):
         app = self.make(OLD_SETTINGS[0])
         self.assertFalse(hasattr(app, "epic"))
-        self.assertFalse([n for n in dir(Api) if n.startswith("epic")])
+        # What Epic methods there are only keep the local 「我已經有了」 list; none signs in or claims.
+        self.assertFalse([n for n in dir(Api) if n.startswith("epic")
+                          and n not in ("epic_set_owned", "epic_owned_status", "epic_owned_clear", "epic_owned_remove")])
         self.assertFalse((ROOT / "nekoradar" / "epic_claim").exists())
         js = (ROOT / "nekoradar" / "gui" / "web" / "app.js").read_text(encoding="utf-8")
         for gone in ("epic_login", "epic_logout", "epic_consent", "epic_status", "epic_tag_options", "auto_claim_epic"):
@@ -145,7 +148,7 @@ def feed_with_a_free_game():
     """The fixture feed with one ordinary product (it has a store page slug) free to keep right now."""
     data = copy.deepcopy(fixture("epic_promotions.json"))
     game = next(e for e in data["data"]["Catalog"]["searchStore"]["elements"] if e.get("productSlug") == SLUG)
-    day = lambda n: (datetime.now(timezone.utc) + timedelta(days=n)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    day = lambda n: (datetime.fromtimestamp(FIXED_NOW, timezone.utc) + timedelta(days=n)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     game["promotions"] = {"upcomingPromotionalOffers": [], "promotionalOffers": [{"promotionalOffers": [
         {"startDate": day(-1), "endDate": day(6), "discountSetting": {"discountType": "PERCENTAGE", "discountPercentage": 0}}]}]}
     game["price"]["totalPrice"]["discountPrice"] = 0

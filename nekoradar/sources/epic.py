@@ -120,6 +120,9 @@ def parse_feed(data: dict[str, Any], source_name: str, locale: str, include_upco
             publishers=[seller] if seller else [],
             source=source_name,
             extra={"epic_slug": slug, "epic_namespace": e.get("namespace"), "epic_offer_id": e.get("id"),
+                   # the catalog items the offer contains: what a library lists (see epic_owned.py)
+                   "epic_items": [[i.get("namespace"), i.get("id")] for i in e.get("items") or []
+                                  if isinstance(i, dict) and i.get("namespace") and i.get("id")],
                    "mystery": not slug and original == 0},
         ))
     return deals

@@ -180,7 +180,8 @@ class Controller:
             self.last_scan = {"time": time.time(), "fetched": rep.fetched, "errors": rep.errors,
                               "matched": {k: len(v) for k, v in rep.matched.items()},
                               "sent": rep.sent, "held": rep.held, "claimed": rep.claimed,
-                              "steam_lost": rep.steam_lost, "details": rep.details}
+                              "steam_lost": rep.steam_lost, "epic_lost": rep.epic_lost,
+                              "details": rep.details}
         except Exception as e:
             log.exception("scan failed")
             self.last_scan = {"time": time.time(), "fetched": {}, "errors": {"scan": str(e)},
@@ -499,6 +500,7 @@ def main(argv: list[str] | None = None) -> int:
         ctl.window.events.before_show += _lock_navigation
         ctl.window.events.closing += ctl.on_closing
         ctl.window.events.shown += lambda: ctl.apply_titlebar()
+        ctl.window.events.closed += api._epic_sign_in.cancel   # an open Epic sign-in window goes with it
         webview.start(gui="edgechromium", debug="--debug" in argv, private_mode=True,
                       icon=str(WEB / "icon.ico"))
         ctl.window = None

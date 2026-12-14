@@ -19,6 +19,7 @@ from .net import Http, HttpError
 from .notifiers import PartialSend
 from .rules import RuleError, sort_values
 from .sources import PROGRESS, Context, Source
+from .epic_account import EpicAccount, EpicError, EpicLoginLost, EpicUnreachable
 from .steam_account import NeedsBaseGame, SteamAccount, SteamError, SteamLoginLost
 from .store import Store
 
@@ -124,6 +125,7 @@ class ScanReport:
     held: bool = False
     claimed: list[str] = field(default_factory=list)   # titles added to the Steam library
     steam_lost: str = ""   # set when this scan found the Steam sign-in no longer works
+    epic_lost: str = ""    # the same for the optional Epic sign-in (epic_account.py)
     details: dict[str, str] = field(default_factory=dict)  # errors' technical side: "HTTP 403"
 
     def fail(self, key: str, e: Exception, notify: bool = False) -> str:
@@ -148,6 +150,7 @@ class App:
                           for name, c in config.notifiers.items() if c.get("enabled", True)}
         self.steam = SteamAccount(self.store)
         self.epic_owned = epic_owned.EpicOwned(self.store)
+        self.epic_account = EpicAccount(self.store)
         self.history = History(self.http, self.store, s)
         self._owned: tuple[float, set[int] | None] = (0.0, None)
         self._batch: dict[str, list] | None = None
@@ -416,6 +419,43 @@ class App:
             report.errors["steam"] = f"Steam 登入失效：{reason}"
         return reason
 
+    # ------------------------------------------------------------ Epic library (optional sign-in)
+    EPIC_NOTICE = ("Epic 登入已失效，NekoRadar 不再讀你的 Epic 收藏庫，已經回到手動標記「我已經有了」。"
+                   "要再用的話，到 NekoRadar →「設定」→「Epic 收藏庫」重新登入。（{reason}）")
+
+    def sync_epic_library(self, report: ScanReport | None = None, held: bool = False,
+                          now: float | None = None) -> str:
+        """Renew the optional Epic sign-in and read the library when it is due (at most once a
+        day; epic_account.py decides). When the sign-in stopped working, say so once and carry on
+        with the manual marks. Returns the reason it was lost, or ""."""
+        now = time.time() if now is None else now
+        try:
+            before = (self.epic_owned.library_info() or {}).get("ts")
+            self.epic_account.sync(now)
+            lib = self.epic_owned.library_info()
+            if lib and lib["ts"] != before:
+                self.store.log_event("info", "epic", f"已更新 Epic 收藏庫：{lib['count']} 項")
+        except EpicLoginLost:
+            pass   # told below, once
+        except EpicUnreachable as e:
+            log.info("Epic library sync put off: %s", e)
+        except EpicError as e:
+            log.warning("Epic library sync: %s", e)
+        lost = self.epic_account.lost()
+        if not lost or lost.get("told"):
+            return ""
+        reason = str(lost.get("reason") or "Epic 沒有說明原因")
+        self.store.put("epic_library:lost", {**lost, "told": int(now)})
+        self.store.log_event("error", "epic", f"Epic 登入已失效：{reason}。已回到手動標記，不會自動重試")
+        item = {"key": "epic:login", "rule": "Epic 登入失效", "store": "epic", "title": "Epic 登入已失效",
+                "url": "https://store.epicgames.com/", "reason": reason,
+                "off_text": "", "price_text": "", "original_text": "", "ends_hint": ""}
+        self._announce("Epic 登入失效", [item], self.EPIC_NOTICE, held)
+        if report is not None:
+            report.epic_lost = reason
+            report.errors["epic"] = f"Epic 登入已失效：{reason}"
+        return reason
+
     HELD_KEY = "held_notices"
 
     def _announce(self, label: str, items: list[dict[str, Any]], template: str, held: bool) -> None:
@@ -519,6 +559,10 @@ class App:
                 self.check_steam_login(report, held, now)
             except Exception as e:  # never let Steam stop the notifications
                 log.warning("Steam sign-in check: %s", e)
+            try:
+                self.sync_epic_library(report, held, now)
+            except Exception as e:  # never let Epic stop the notifications; only the kind of error is kept
+                log.warning("Epic library sync: %s", type(e).__name__)
             try:
                 auto = self.auto_claim(report, held, now)
             except Exception as e:  # never let Steam stop the notifications

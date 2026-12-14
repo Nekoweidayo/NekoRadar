@@ -21,6 +21,7 @@ from typing import Any
 from .. import AUTHOR, HOMEPAGE, __version__, autostart, epic_owned, local_steam, qr, registry, selfupdate, tomlw
 from ..config import DEFAULT_SETTINGS, ConfigError, builtin_about, builtin_sources, load
 from ..engine import App
+from ..epic_account import RISKS, EpicError
 from ..models import Deal
 from ..rules import OPS, Rule, RuleError, sort_values
 from ..steam_account import NeedsBaseGame, SteamError
@@ -60,7 +61,7 @@ def safe(fn):
     def run(*a, **kw):
         try:
             return fn(*a, **kw)
-        except (ConfigError, RuleError, SteamError, ValueError) as e:
+        except (ConfigError, RuleError, SteamError, EpicError, ValueError) as e:
             return {"error": str(e)}
         except Exception as e:
             log.exception("api %s", fn.__name__)
@@ -72,6 +73,8 @@ class Api:
     def __init__(self, controller):
         self._c = controller   # nekoradar.gui.app.Controller
         self._update = selfupdate.Job(self._install_and_quit)
+        from .epic_login import SignIn
+        self._epic_sign_in = SignIn(lambda: self._c.require_app().epic_account, on_done=self._epic_signed_in)
 
     # ------------------------------------------------------------ meta
     @safe
@@ -393,6 +396,64 @@ class Api:
         if n:
             app.store.log_event("info", "epic", f"清除了 {n} 筆 Epic 已擁有紀錄")
         return {"removed": n}
+
+    # ------------------------------------------------------------ Epic: sign in to read the library (optional)
+    def _epic_signed_in(self, result: dict[str, Any]) -> None:
+        self._c.require_app().store.log_event(
+            "info", "epic", f"已登入 Epic（只用來讀收藏庫）：收藏庫 {result.get('library_count', 0)} 項")
+
+    @safe
+    def epic_library_status(self) -> dict[str, Any]:
+        return {**self._c.require_app().epic_account.status(), "risks": RISKS,
+                "sign_in": self._epic_sign_in.status()}
+
+    @safe
+    def epic_library_agree(self, agreed: bool = False) -> dict[str, Any]:
+        """The user ticked the box under the risks. Kept apart from the Steam sign-in."""
+        if agreed is not True:
+            raise ValueError("要勾選同意才能繼續")
+        app = self._c.require_app()
+        if not app.epic_account.consented():
+            app.epic_account.agree()
+            app.store.log_event("info", "epic", "已同意「登入 Epic 讀收藏庫」的風險說明")
+        return {"ok": True}
+
+    @safe
+    def epic_library_sign_in(self) -> dict[str, Any]:
+        """Open Epic's sign-in page in a NekoRadar window."""
+        return self._epic_sign_in.open_window()
+
+    @safe
+    def epic_library_sign_in_browser(self) -> dict[str, Any]:
+        """Open Epic's sign-in page in the user's browser; they paste the code back."""
+        return self._epic_sign_in.open_browser()
+
+    @safe
+    def epic_library_sign_in_code(self, text: str) -> dict[str, Any]:
+        return self._epic_sign_in.submit(text)
+
+    @safe
+    def epic_library_sign_in_state(self) -> dict[str, Any]:
+        return self._epic_sign_in.status()
+
+    @safe
+    def epic_library_sign_in_cancel(self) -> bool:
+        self._epic_sign_in.cancel()
+        return True
+
+    @safe
+    def epic_library_sign_out(self) -> bool:
+        """登出並刪除: the saved sign-in, the library read with it and the agreement."""
+        self._epic_sign_in.cancel()
+        app = self._c.require_app()
+        app.epic_account.logout()
+        app.store.log_event("info", "epic", "已登出 Epic，並刪除保存的登入和收藏庫資料")
+        return True
+
+    @safe
+    def epic_library_dismiss_lost(self) -> bool:
+        self._c.require_app().epic_account.dismiss_lost()
+        return True
 
     @safe
     def rename_rule(self, old: str, new: str) -> bool:

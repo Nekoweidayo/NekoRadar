@@ -1393,8 +1393,133 @@ function epicOwnedGroup(group, row) {
       : "還沒有標記。在通知或「特價」頁的 Epic 遊戲按「我已經有了」，之後就不再通知那一款。";
     clear.disabled = !n;
   }).catch(() => { sub.textContent = "讀不到紀錄"; });
-  return group("Epic 已擁有紀錄",
-    h("div", { class: "setting" }, h("div", { class: "txt" }, h("b", {}, "清除 Epic 已擁有紀錄"), sub), clear));
+  return group("Epic 已擁有的遊戲",
+    h("div", { class: "setting" }, h("div", { class: "txt" }, h("b", {}, "清除 Epic 已擁有紀錄"), sub), clear),
+    epicLibraryRow(row));
+}
+
+// ------------------------------------------------------------------ Epic library (optional sign-in)
+// Off until the user has read the risks and agreed. The words about the risks come from the
+// backend (epic_account.RISKS), so the window and the code can't say different things.
+async function refreshEpicLibrary() {
+  // asked without call(): a page that is only drawing itself must not pop up an error for this
+  try { const r = await window.pywebview.api.epic_library_status(); S.epicLib = r && !r.error ? r : null; } catch { S.epicLib = null; }
+}
+
+function epicLibraryRow(row) {
+  const st = S.epicLib;
+  if (!st) return null;
+  const redraw = async () => { await refreshEpicLibrary(); await reloadDeals(); if (S.view === "settings") rerender(); };
+  if (st.logged_in) {
+    const parts = [st.library_count != null ? `收藏庫 ${st.library_count} 項${st.library_checked ? `，${fmtTime(st.library_checked)} 更新` : ""}` : "還沒讀到收藏庫",
+      "一天最多更新一次", st.refresh_expires ? `登入有效到 ${fmtTime(st.refresh_expires)}（開著 NekoRadar 會自動延長）` : null,
+      st.waiting ? "上次連不上 Epic，稍後會再試" : null];
+    return row(`已登入 Epic${st.display_name ? `：${st.display_name}` : ""}`,
+      `${parts.filter(Boolean).join("。")}。非官方用法，Epic 改版時會失效。`,
+      h("button", { class: "btn plain", onclick: async () => {
+        if (!(await confirmBox("登出 Epic 並刪除？", "會刪除保存在這台電腦的 Epic 登入憑證和讀到的收藏庫清單。你自己標的「我已經有了」會留著。", "登出並刪除", true))) return;
+        try { await call("epic_library_sign_out"); toast("已登出 Epic，並刪除保存的資料"); } catch {}
+        await redraw();
+      } }, "登出並刪除"));
+  }
+  if (st.lost) {
+    return row("Epic 登入已失效", `${st.lost.reason}。NekoRadar 不會自動重試，已經回到手動標記「我已經有了」。`,
+      h("div", { class: "btns" },
+        h("button", { class: "btn primary", onclick: () => epicLibrarySignIn(redraw) }, "重新登入"),
+        h("button", { class: "btn plain", title: "不再顯示這個提醒（不會登入）", onclick: async () => {
+          try { await call("epic_library_dismiss_lost"); } catch {}
+          await redraw();
+        } }, "知道了")));
+  }
+  return row("登入 Epic 讀收藏庫（選用，預設關閉）",
+    "登入後自動知道你有哪些 Epic 遊戲，不用一款一款標。這不是 Epic 官方允許的用法，登入前會先說明風險。",
+    h("button", { class: "btn", onclick: () => epicLibrarySignIn(redraw) }, "了解風險並登入…"));
+}
+
+function epicLibrarySignIn(after) {
+  let alive = true, timer = null;
+  const pane = h("div", { class: "login-pane" });
+  const status = h("div", { class: "muted", style: { fontSize: "13px", minHeight: "20px" } });
+  const say = (t, bad = false) => { status.textContent = t; status.style.color = bad ? "var(--bad)" : ""; };
+  const stop = () => { clearTimeout(timer); timer = null; };
+  const finish = async (r) => {
+    alive = false; stop(); close();
+    toast(`已登入 Epic，收藏庫 ${r?.library_count ?? 0} 項`, "ok", 6000);
+    await after();
+  };
+  // what the backend says the sign-in is doing: done / failed / closed end the wait
+  const react = (r) => {
+    if (r.state === "done") { finish(r.result); return true; }
+    if (r.state === "failed") { stop(); showBrowser(false); say(r.error || "登入沒有成功", true); return true; }
+    if (r.state === "closed") { stop(); showChoice(); say("登入視窗關掉了，還沒登入。"); return true; }
+    return false;
+  };
+  const poll = () => {
+    stop();
+    timer = setTimeout(async () => {
+      if (!alive) return;
+      let r;
+      try { r = await window.pywebview.api.epic_library_sign_in_state(); } catch { return; }
+      if (!alive || !r || r.error) return;
+      if (!react(r)) poll();
+    }, 1500);
+  };
+  function showRisks() {
+    const agree = h("input", { type: "checkbox" });
+    const go = h("button", { class: "btn primary", disabled: true, onclick: async () => {
+      go.disabled = true;
+      try { await call("epic_library_agree", agree.checked === true); showChoice(); } catch { go.disabled = !agree.checked; }
+    } }, "同意並繼續");
+    agree.onchange = () => { go.disabled = !agree.checked; };
+    pane.replaceChildren(
+      h("div", {}, "這個功能預設關閉。打開前請先看完下面三點："),
+      h("ol", { class: "steps" }, (S.epicLib?.risks || []).map((t) => h("li", {}, t))),
+      h("div", { class: "help" }, "不想承擔這些風險的話，按「取消」就好：手動標記「我已經有了」一樣能用，而且完全不碰你的 Epic 帳號。"),
+      h("label", { class: "check", style: { margin: "12px 0" } }, agree, "我看完了，了解並接受這些風險"),
+      h("div", {}, go));
+    say("");
+  }
+  function showChoice() {
+    pane.replaceChildren(
+      h("div", {}, "在 Epic 自己的登入頁登入。帳號密碼、人機驗證、兩步驟驗證都由你在 Epic 的頁面上完成，NekoRadar 不會經手，也不會代你回答。"),
+      h("div", { class: "btns", style: { marginTop: "12px" } },
+        h("button", { class: "btn primary", onclick: async (e) => {
+          e.currentTarget.disabled = true;
+          try {
+            const r = await call("epic_library_sign_in");
+            if (!react(r)) { say("請在跳出的 Epic 視窗登入。登入完成後視窗會自己關掉。"); poll(); }
+          } catch { e.currentTarget.disabled = false; }
+        } }, "開登入視窗"),
+        h("button", { class: "btn", onclick: () => showBrowser(true) }, "改用我的瀏覽器登入")),
+      h("div", { class: "help" }, "登入視窗打不開、卡住，或 Epic 不讓你在裡面登入時，請改用瀏覽器。"));
+  }
+  async function showBrowser(open) {
+    stop();
+    const box = h("textarea", { rows: 4, spellcheck: false, placeholder: '把最後那一頁的內容貼在這裡，例如 {"redirectUrl":"…","authorizationCode":"…"}', style: { width: "100%" } });
+    const send = h("button", { class: "btn primary", onclick: async () => {
+      send.disabled = true; say("登入中…");
+      try {
+        const r = await call("epic_library_sign_in_code", box.value);
+        box.value = "";
+        if (!react(r)) poll();
+      } catch (e) { say(String(e.message || e), true); }
+      send.disabled = false;
+    } }, "送出");
+    const reopen = h("button", { class: "btn", onclick: async () => { try { await call("epic_library_sign_in_browser"); say("已在瀏覽器打開 Epic 登入頁。"); } catch {} } }, "打開 Epic 登入頁");
+    pane.replaceChildren(
+      h("ol", { class: "steps" },
+        h("li", {}, "按「打開 Epic 登入頁」，在你的瀏覽器登入 Epic。"),
+        h("li", {}, "登入後會看到一頁只有一小段文字，裡面有 authorizationCode。"),
+        h("li", {}, "把那一頁的內容全選、複製，貼到下面，按「送出」。這段授權碼只能用一次，幾分鐘就過期。")),
+      h("div", { class: "btns", style: { margin: "10px 0" } }, reopen),
+      box, h("div", { style: { marginTop: "10px" } }, send));
+    say("");
+    if (open) reopen.click();
+  }
+  const close = openModal("登入 Epic 讀收藏庫（非官方，選用）", [pane, status], [
+    h("button", { class: "btn", onclick: () => close() }, "取消")],
+  { onClose: () => { if (alive) { alive = false; stop(); window.pywebview.api.epic_library_sign_in_cancel(); } } });
+  if (S.epicLib?.consented) showChoice(); else showRisks();
 }
 
 async function editRawConfig() {
@@ -1834,7 +1959,7 @@ window.nd = {
       const summary = Object.keys(data.fetched || {}).length
         ? `檢查完成：找到 ${fetched} 款${sent ? `，送出 ${sent} 則通知` : ""}${data.held ? "。現在是勿擾時段，通知會在結束後送出" : ""}` : "";
       const what = (k) => k.startsWith("claim:") ? `領取《${k.slice(6)}》` : k.startsWith("notify:") ? `通知管道「${k.slice(7)}」`
-        : k.startsWith("rule:") ? `規則「${k.slice(5)}」` : k === "steam" ? "Steam 帳號" : k === "scan" ? "檢查" : `「${k}」`;
+        : k.startsWith("rule:") ? `規則「${k.slice(5)}」` : k === "steam" ? "Steam 帳號" : k === "epic" ? "Epic 帳號" : k === "scan" ? "檢查" : `「${k}」`;
       // Status codes stay out of the words: hovering the toast shows them.
       const tip = errs.filter(([k]) => data.details?.[k]).map(([k]) => `技術資訊（${what(k)}）：${data.details[k]}`).join("\n");
       if (data.claimed?.length) toast(`已自動領取到 Steam 收藏庫：\n${data.claimed.join("\n")}`, "ok", 9000);
@@ -1849,6 +1974,7 @@ window.nd = {
       else if (summary) toast(summary);
       (async () => {
         await refreshState(); await reloadDeals();
+        if (data.epic_lost || S.epicLib?.logged_in) { await refreshEpicLibrary(); if (S.view === "settings") rerender(); }
         if (S.view === "activity" || S.view === "sources") rerender();
       })();
     }
@@ -2003,6 +2129,7 @@ async function boot() {
   S.config = c.config; S.ui = c.ui;
   applyTheme();
   await refreshSteam();
+  await refreshEpicLibrary();
   await refreshState();
   await loadDeals();
   updateBadge();

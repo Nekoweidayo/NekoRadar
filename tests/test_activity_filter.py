@@ -620,7 +620,8 @@ def js_pieces():
     return [src[src.index("const LOG_FILTERS"):src.index("function logFilter(")],
             jsrun.function("logFilter", src), jsrun.const("LOG_LIMIT", src), jsrun.const("logName", src),
             jsrun.function("logWords", src), jsrun.function("logEmpty", src), jsrun.function("logOptionLabel", src),
-            jsrun.function("logPaint", src), jsrun.function("fetchLog", src), jsrun.function("loadLog", src), jsrun.function("logAsk", src), jsrun.function("retryLog", src), jsrun.function("logRefocus", src),
+            jsrun.function("logPaint", src), jsrun.function("fetchLog", src), "let dataEndpoint = false, dataFellBack = true;", jsrun.function("callApi", src), jsrun.function("callQuiet", src),
+            jsrun.function("getData", src), jsrun.function("loadLog", src), jsrun.function("logAsk", src), jsrun.function("retryLog", src), jsrun.function("logRefocus", src),
             jsrun.function("pickLog", src),
             jsrun.function("refreshViewAfterScan", src)]
 

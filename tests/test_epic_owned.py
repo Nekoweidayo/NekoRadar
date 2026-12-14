@@ -955,9 +955,11 @@ class WindowTest(unittest.TestCase):
         if not jsrun.NODE:
             self.skipTest("Node.js is not installed")
         src = jsrun.source()
-        # refreshState asks through caller(): a quiet poll and a normal one go to the same fake backend
-        pieces = [WINDOW_HARNESS, "const callQuiet = (...a) => call(...a);"] + [jsrun.function(n, src) for n in
-                                     ("h", "quoted", "keepEpicRev", "epicOwnedBox", "epicOwnedGroup", "caller", "refreshState")]
+        # dataEndpoint = false: no data server here, so getData asks the fake bridge through caller():
+        # a quiet poll and a normal one go to the same fake backend
+        pieces = [WINDOW_HARNESS, "const callQuiet = (...a) => call(...a);", "let dataEndpoint = false, dataFellBack = true;"] + [
+            jsrun.function(n, src) for n in
+            ("h", "quoted", "keepEpicRev", "epicOwnedBox", "epicOwnedGroup", "caller", "getData", "refreshState")]
         code = "\n".join([*pieces, "main().then((o) => process.stdout.write(JSON.stringify(o)));"])
         run = subprocess.run([jsrun.NODE, "-e", code], capture_output=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr.decode("utf-8", "replace")[-800:])

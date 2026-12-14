@@ -83,6 +83,48 @@ function callQuiet(name, ...args) { return callApi(name, args, true); }
 // For the loaders below: load(true) asks quietly. Only `true` counts (not an event or a value passed along).
 function caller(quiet) { return quiet === true ? callQuiet : call; }
 
+// Big answers (the deals list, the state, the log) come from the app's own read-only server on
+// 127.0.0.1 (gui/dataserver.py) over fetch(): a js_api answer is run as a script in WebView2,
+// which keeps every script's source while the window is open, so a several-MB list left that much
+// behind on each reload. Without the server (or when it does not answer) `fallback` asks the bridge.
+// quiet === true: an {error} answer is thrown without the toast (as callQuiet).
+let dataEndpoint = null;  // {url, token, header} once known; false: no server, use the bridge
+let dataFellBack = false; // told Python (its log) that this window asked through the bridge
+async function getData(name, params, fallback, quiet) {
+  const viaBridge = (why) => {
+    if (!dataFellBack) {  // once per window: each bridge answer stays in WebView2's memory
+      dataFellBack = true;
+      try { window.pywebview.api.data_fallback(`${name}: ${why}`).catch(() => {}); } catch {}
+    }
+    return fallback();
+  };
+  if (dataEndpoint === null) {
+    try {
+      const ep = await window.pywebview.api.data_endpoint();
+      dataEndpoint = ep && ep.url && ep.token ? ep : false;
+    } catch { dataEndpoint = false; }
+  }
+  if (dataEndpoint) {
+    let res;
+    try {
+      const url = new URL(`/${name}`, dataEndpoint.url);
+      for (const [k, v] of Object.entries(params || {})) if (v != null) url.searchParams.set(k, String(v));
+      const r = await fetch(url, { headers: { [dataEndpoint.header]: dataEndpoint.token }, cache: "no-store", credentials: "omit" });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      res = await r.json();
+    } catch (e) {
+      console.warn(`data server (${name}): ${e?.message || e}; asking through the bridge`);
+      return viaBridge(String(e?.message || e));
+    }
+    if (res && typeof res === "object" && !Array.isArray(res) && res.error) {
+      if (quiet !== true) toast(res.error, "error", 8000);
+      throw new Error(res.error);
+    }
+    return res;
+  }
+  return viaBridge("沒有本機資料服務");
+}
+
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 const clone = (o) => JSON.parse(JSON.stringify(o ?? null));
 const pad = (n) => String(n).padStart(2, "0");
@@ -176,7 +218,8 @@ async function saveConfig(raw, okMsg = "已儲存") {
 // ------------------------------------------------------------------ deals
 async function loadDeals(quiet) {  // false when the list could not be read (it is left empty, S.dealsFailed)
   try {
-    S.deals = (await caller(quiet)("deals", { sort: S.f.sort })).deals;
+    const opts = { sort: S.f.sort };
+    S.deals = (await getData("deals", opts, () => caller(quiet)("deals", opts), quiet)).deals;
     S.dealsFailed = false; bootRecovered("deals");
     return true;
   } catch { S.deals = []; S.dealsFailed = true; return false; }
@@ -418,26 +461,45 @@ function rerenderDeals() {
 
 const PAGE = 120;
 let moreObserver = null;
+let gridNow = null;  // {grid, list, row}: what the grid shows, so 顯示更多 only adds the next cards
 function fillGrid(grid, root, more = false) {
   grid = grid || $("#deal-grid");
   if (!grid) return;
+  moreObserver?.disconnect();
+  if (more && gridNow?.grid === grid && gridNow.row?.parentNode === grid) {
+    // Add the next PAGE cards below the ones already there (rebuilding all of them made each
+    // 顯示更多 slower than the last: 2,400 cards were drawn about 20 times on the way down).
+    const from = S.shown;
+    S.shown += PAGE;
+    gridNow.row.remove();
+    const compact = S.ui?.card_size === "compact";
+    grid.append(...gridNow.list.slice(from, S.shown).map((d) => dealCard(d, compact)));
+    gridNow.row = moreRow(grid, root, gridNow.list);
+    if (gridNow.row) grid.append(gridNow.row);
+    return;
+  }
   const list = filteredDeals();
   S.shown = more ? S.shown + PAGE : Math.max(PAGE, S.keepShown || 0);
-  moreObserver?.disconnect();
   const compact = S.ui?.card_size === "compact";
   const cards = list.slice(0, S.shown).map((d) => dealCard(d, compact));
-  if (list.length > S.shown) {
-    const moreRow = h("div", { class: "more-row" }, h("button", { class: "btn", onclick: () => fillGrid(grid, root, true) }, `顯示更多（還有 ${list.length - S.shown} 款）`));
-    cards.push(moreRow);
-    moreObserver = new IntersectionObserver((e) => { if (e[0].isIntersecting) fillGrid(grid, root, true); }, { root: $("#view"), rootMargin: "400px" });
-    moreObserver.observe(moreRow);
-  }
+  const row = moreRow(grid, root, list);
+  if (row) cards.push(row);
+  gridNow = { grid, list, row };
   grid.replaceChildren(...(list.length ? cards
     : [h("div", { class: "empty", style: { gridColumn: "1/-1" } }, h("b", {}, "沒有符合篩選條件的特價"),
         h("button", { class: "btn", onclick: () => { Object.assign(S.f, FILTER_DEFAULTS, { q: "" }); rerender(); } }, "清除篩選"))]));
   const c = $("#deal-count", root || document);
   const total = S.deals.filter((d) => !d.free_to_keep).length;
   if (c) c.textContent = list.length === total ? `${total} 款` : `顯示 ${list.length} 款，共 ${total} 款`;
+}
+
+// The 顯示更多 row under the grid, also shown when scrolled near; null when every card is there.
+function moreRow(grid, root, list) {
+  if (list.length <= S.shown) return null;
+  const row = h("div", { class: "more-row" }, h("button", { class: "btn", onclick: () => fillGrid(grid, root, true) }, `顯示更多（還有 ${list.length - S.shown} 款）`));
+  moreObserver = new IntersectionObserver((e) => { if (e[0].isIntersecting) fillGrid(grid, root, true); }, { root: $("#view"), rootMargin: "400px" });
+  moreObserver.observe(row);
+  return row;
 }
 
 function sortDeals(rows, spec) {
@@ -1405,6 +1467,12 @@ function logPaint(got, show) {
 // call() for the 紀錄 page, without the toast: when a read fails the page itself says 讀不到紀錄
 // (two asks go out at once, so call() would put up the same toast twice).
 async function logAsk(name, ...args) {
+  // the lines and counts come from the data server (see getData); the rest through the bridge
+  if (name === "events") {
+    const [limit, show, q] = args;
+    return getData("events", { limit, show, q }, () => callQuiet("events", ...args), true);
+  }
+  if (name === "event_counts") return getData("event_counts", { q: args[0] }, () => callQuiet("event_counts", ...args), true);
   const res = await window.pywebview.api[name](...args);
   if (res && typeof res === "object" && !Array.isArray(res) && res.error) throw new Error(res.error);
   return res;
@@ -2235,7 +2303,7 @@ function statusText() {
 async function refreshState(quiet) {
   try {
     const rev = S.state?.epic_owned_rev;
-    S.state = await caller(quiet)("state");
+    S.state = await getData("state", {}, () => caller(quiet)("state"), quiet);
     // a notification's 「我已經有了」 button marked something while the window was open
     if (rev !== undefined && S.state.epic_owned_rev !== rev) reloadDeals().catch(() => {});
     if (S.state.scanning && S.state.progress?.started) showProgress(S.state.progress);  // window reopened mid-scan

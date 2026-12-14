@@ -183,12 +183,13 @@ class Card(unittest.TestCase):
 
 
 DEALS_PAGE = ["h", "span", "select", "pills", "filterCount", "filterPanel", "filteredDeals", "sortDeals", "dealMeta", "dealCard",
-              "heroCard", "heroImage", "heroSection", "fillGrid", "debounce"]
+              "heroCard", "heroImage", "heroSection", "fillGrid", "moreRow", "debounce"]
 DEALS_STATE = """
 const S = { deals: [], f: { q: "", store: "all", kind: "game", min: 0, sort: "-discount_pct", matched: false, hideOwned: false },
             ui: { card_size: "normal" }, steam: { logged_in: true }, shown: 0 };
 const PAGE = 60, img = () => null, openDeal = () => {}, rerender = () => {}, ended = () => false, later = () => "",
       fmtTime = () => "", moreObserver = null, IntersectionObserver = undefined, debounce = (f) => f;
+let gridNow = null;
 let built = 0;
 const _dealCard = dealCard; dealCard = (d, c) => { built++; return _dealCard(d, c); };
 const elById = {}; const $ = (sel, root) => (root || document).all ? (root || document).all((k) => "#" + k.attrs.id === sel || "#" + k.id === sel)[0] : null;

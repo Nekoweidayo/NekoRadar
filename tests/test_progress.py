@@ -6,7 +6,7 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
-from helpers import FakeHttp
+from helpers import FakeHttp, fix_clock
 
 from nekoradar.config import load
 from nekoradar.engine import App, ScanReport, _wait_reason, store_name
@@ -21,6 +21,7 @@ from test_engine import CONFIG
 
 class ScanProgress(unittest.TestCase):
     def setUp(self):
+        fix_clock(self)
         self.tmp = tempfile.TemporaryDirectory()
         d = Path(self.tmp.name)
         (d / "config.toml").write_text(CONFIG, encoding="utf-8")

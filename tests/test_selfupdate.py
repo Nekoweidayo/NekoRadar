@@ -12,9 +12,9 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from nekoradar import selfupdate
-
+import helpers  # noqa: F401  (puts the repo root on sys.path, so this file also runs on its own)
 import jsrun
+from nekoradar import selfupdate
 from nekoradar.selfupdate import Cancelled, UpdateError
 
 EXE = b"MZ fake installer " * 1000
@@ -270,9 +270,10 @@ class DownloadTest(unittest.TestCase):
             d.mkdir()
             (d / selfupdate.MARKER).write_text("x")
         (unmarked / selfupdate.MARKER).unlink()
-        past = time.time() - 7200
+        now = time.time()   # every folder's age is set from this one clock, not left to the disk's
+        os.utime(fresh, (now, now))
         for d in (old, unmarked, other):
-            os.utime(d, (past, past))
+            os.utime(d, (now - 7200, now - 7200))
         self.assertEqual(selfupdate.cleanup_leftovers(self.tmp), 1)
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()),
                          sorted([fresh.name, unmarked.name, other.name]))
@@ -645,6 +646,8 @@ const label = (b) => b.kids.map((k) => k.textContent).join("");
 const realTimeout = setTimeout;
 setTimeout = (f, ms) => realTimeout(f, 0);                 // the window polls every 400 ms: make it instant
 const tick = (ms = 5) => new Promise((r) => realTimeout(r, ms));
+// Wait until cond() holds (at most about 2 s): a fixed wait fails on a busy machine.
+const until = async (cond, ms = 2000) => { const end = Date.now() + ms; while (!cond() && Date.now() < end) await tick(); };
 let modal = null;
 function openModal(title, body, buttons, opts) { modal = { body, buttons, opts, open: true };
   return () => { if (modal.open) { modal.open = false; opts.onClose?.(); } }; }
@@ -667,13 +670,13 @@ async function main() {
   out.preparing = look();
   modal.opts.onClose && (modal.open = false, modal.opts.onClose());     // Esc / × / 之後再說
   const cancelsAtClose = counts.cancel;
-  startAnswer(dl(10)); await tick(30);
+  startAnswer(dl(10)); await until(() => counts.cancel > cancelsAtClose); await tick(30);
   out.a = { cancelsAtClose, cancels: counts.cancel, status: counts.status };
   // B: a normal run, then closing while it downloads stops the polling
   for (const k in counts) counts[k] = 0;
   showUpdate(); modal.buttons[3].click(); await tick();
   statusAnswers = [dl(30), dl(60)];
-  startAnswer(dl(10)); await tick(30);
+  startAnswer(dl(10)); await until(() => counts.status >= 2);
   out.downloading = look();
   modal.open = false; modal.opts.onClose();
   const polled = counts.status; await tick(30);
@@ -682,7 +685,7 @@ async function main() {
   for (const k in counts) counts[k] = 0;
   showUpdate(); modal.buttons[3].click(); await tick();
   statusAnswers = [{ stage: "installing", done: 100, total: 100 }];
-  startAnswer(dl(10)); await tick(30);
+  startAnswer(dl(10)); await until(() => counts.status > 1);
   out.installing = look(); out.c = { ...counts };
   modal.open = false; modal.opts.onClose(); await tick(10);
   // D: the installer ended at once: installing turns to error, which the window must show
@@ -690,7 +693,7 @@ async function main() {
   showUpdate(); modal.buttons[3].click(); await tick();
   const inst = { stage: "installing", done: 100, total: 100 };
   statusAnswers = [inst, inst, { stage: "error", done: 100, total: 100, error: "安裝程式一啟動就結束了（可能被防毒軟體擋下）" }];
-  startAnswer(dl(10)); await tick(40);
+  startAnswer(dl(10)); await until(() => look().goLabel === "再試一次"); await tick(30);
   out.failed = look(); out.d = { ...counts };
   modal.open = false; modal.opts.onClose(); await tick(10);
   process.stdout.write(JSON.stringify(out));

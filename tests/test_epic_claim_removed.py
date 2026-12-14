@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from helpers import ROOT, FakeHttp, fixture
+from helpers import FIXED_NOW, ROOT, FakeHttp, fix_clock, fixture
 
 from nekoradar.config import DEFAULT_SETTINGS, load
 from nekoradar.engine import App
@@ -60,6 +60,7 @@ OLD_CLAIM = [{"key": "epic:ns:offer", "title": "Old Free Game", "url": "https://
 
 class Base(unittest.TestCase):
     def setUp(self):
+        fix_clock(self)   # the fixture's giveaway is running
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
 
@@ -147,7 +148,7 @@ def feed_with_a_free_game():
     """The fixture feed with one ordinary product (it has a store page slug) free to keep right now."""
     data = copy.deepcopy(fixture("epic_promotions.json"))
     game = next(e for e in data["data"]["Catalog"]["searchStore"]["elements"] if e.get("productSlug") == SLUG)
-    day = lambda n: (datetime.now(timezone.utc) + timedelta(days=n)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    day = lambda n: (datetime.fromtimestamp(FIXED_NOW, timezone.utc) + timedelta(days=n)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     game["promotions"] = {"upcomingPromotionalOffers": [], "promotionalOffers": [{"promotionalOffers": [
         {"startDate": day(-1), "endDate": day(6), "discountSetting": {"discountType": "PERCENTAGE", "discountPercentage": 0}}]}]}
     game["price"]["totalPrice"]["discountPrice"] = 0

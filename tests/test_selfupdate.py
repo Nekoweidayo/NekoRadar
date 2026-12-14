@@ -448,10 +448,37 @@ class InstallTest(unittest.TestCase):
     def test_installer_iss_supports_those_arguments(self):
         iss = (Path(__file__).resolve().parents[1] / "installer.iss").read_text(encoding="utf-8-sig")
         self.assertIn("{param:RELAUNCH|0}", iss)
-        self.assertIn("Check: RelaunchAfterUpdate", iss)
+        self.assertIn("Check: LaunchAfterSilentInstall", iss)
         self.assertIn("CheckForMutexes('Local\\NekoRadar.SingleInstance')", iss)
         app = (Path(__file__).resolve().parents[1] / "nekoradar" / "gui" / "app.py").read_text(encoding="utf-8")
         self.assertIn('"Local\\\\NekoRadar.SingleInstance"', app)   # the same mutex the installer waits for
+
+    def test_installer_iss_opens_nekoradar_after_every_install(self):
+        """Normal, over-the-top and silent installs all end with NekoRadar open, never as administrator."""
+        import re
+        iss = (Path(__file__).resolve().parents[1] / "installer.iss").read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+        run = re.search(r"^\[Run\]\n(.*?)(?=^\[)", iss, re.M | re.S).group(1)
+        entries = [ln for ln in run.splitlines() if ln.startswith("Filename:")]
+        self.assertEqual(len(entries), 2, entries)
+        for e in entries:
+            self.assertIn('Filename: "{app}\\NekoRadar.exe"', e)
+            flags = re.search(r"Flags: ([^;]+)", e).group(1).split()
+            self.assertIn("nowait", flags)                 # setup must not wait for the tray app to exit
+            self.assertIn("runasoriginaluser", flags)
+            self.assertNotIn("runascurrentuser", flags)
+            self.assertNotIn("unchecked", flags)           # the last page's box starts ticked
+        visible, silent = entries
+        self.assertIn("postinstall", visible)
+        self.assertIn("skipifsilent", visible)
+        self.assertNotIn("skipifsilent", silent)           # the silent one is what runs for /SILENT, /VERYSILENT
+        self.assertNotIn("postinstall", silent)
+        self.assertIn("Check: LaunchAfterSilentInstall", silent)
+        check = self.pascal("LaunchAfterSilentInstall")
+        self.assertIn("WizardSilent()", check)             # never both: a visible install has its own box
+        self.assertIn("ExpandConstant('{param:NOLAUNCH|0}') <> '1'", check)
+        self.assertNotIn("RELAUNCH", check)                # a silent install by hand opens it, too
+        self.assertIn("/RELAUNCH=1", selfupdate.INSTALLER_ARGS)   # 下載並安裝 still waits / reopens on failure
+        self.assertNotIn("/NOLAUNCH=1", selfupdate.INSTALLER_ARGS)
 
     def test_app_id_matches_installer_iss(self):
         iss = (Path(__file__).resolve().parents[1] / "installer.iss").read_text(encoding="utf-8-sig")

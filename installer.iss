@@ -55,9 +55,11 @@ Name: "{autoprograms}\NekoRadar"; Filename: "{app}\NekoRadar.exe"
 Name: "{autodesktop}\NekoRadar"; Filename: "{app}\NekoRadar.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\NekoRadar.exe"; Description: "啟動 NekoRadar"; Flags: nowait postinstall skipifsilent
-; 下載並安裝 (nekoradar/selfupdate.py) runs this setup with /SILENT /RELAUNCH=1: open NekoRadar again afterwards
-Filename: "{app}\NekoRadar.exe"; Flags: nowait; Check: RelaunchAfterUpdate
+; normal install (also over an existing one): 「啟動 NekoRadar」 box on the last page, ticked
+Filename: "{app}\NekoRadar.exe"; Description: "啟動 NekoRadar"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; /SILENT or /VERYSILENT (下載並安裝 in nekoradar/selfupdate.py, or by hand): no last page, so open
+; NekoRadar here; /NOLAUNCH=1 leaves it closed. runasoriginaluser: never as administrator
+Filename: "{app}\NekoRadar.exe"; Flags: nowait runasoriginaluser; Check: LaunchAfterSilentInstall
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im NekoRadar.exe"; Flags: runhidden; RunOnceId: "StopApp"
@@ -73,6 +75,11 @@ end;
 function RelaunchAfterUpdate(): Boolean;
 begin
   Result := WizardSilent() and (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;
+
+function LaunchAfterSilentInstall(): Boolean;
+begin
+  Result := WizardSilent() and (ExpandConstant('{param:NOLAUNCH|0}') <> '1');
 end;
 
 procedure WaitForApp();

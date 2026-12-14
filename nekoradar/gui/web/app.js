@@ -384,25 +384,43 @@ function rerenderDeals() {
 
 const PAGE = 120;
 let moreObserver = null;
+let gridNow = null;  // {grid, list, row}: what the grid shows, so 顯示更多 only adds the next cards
 function fillGrid(grid, root, more = false) {
   grid = grid || $("#deal-grid");
   if (!grid) return;
+  moreObserver?.disconnect();
+  if (more && gridNow?.grid === grid && gridNow.row?.parentNode === grid) {
+    // Add the next PAGE cards below the ones already there (rebuilding all of them made each
+    // 顯示更多 slower than the last: 2,400 cards were drawn about 20 times on the way down).
+    const from = S.shown;
+    S.shown += PAGE;
+    gridNow.row.remove();
+    grid.append(...gridNow.list.slice(from, S.shown).map(dealCard));
+    gridNow.row = moreRow(grid, root, gridNow.list);
+    if (gridNow.row) grid.append(gridNow.row);
+    return;
+  }
   const list = filteredDeals();
   S.shown = more ? S.shown + PAGE : Math.max(PAGE, S.keepShown || 0);
-  moreObserver?.disconnect();
   const cards = list.slice(0, S.shown).map(dealCard);
-  if (list.length > S.shown) {
-    const moreRow = h("div", { class: "more-row" }, h("button", { class: "btn", onclick: () => fillGrid(grid, root, true) }, `顯示更多（還有 ${list.length - S.shown} 款）`));
-    cards.push(moreRow);
-    moreObserver = new IntersectionObserver((e) => { if (e[0].isIntersecting) fillGrid(grid, root, true); }, { root: $("#view"), rootMargin: "400px" });
-    moreObserver.observe(moreRow);
-  }
+  const row = moreRow(grid, root, list);
+  if (row) cards.push(row);
+  gridNow = { grid, list, row };
   grid.replaceChildren(...(list.length ? cards
     : [h("div", { class: "empty", style: { gridColumn: "1/-1" } }, h("b", {}, "沒有符合篩選條件的特價"),
         h("button", { class: "btn", onclick: () => { Object.assign(S.f, { q: "", store: "all", min: 0, matched: false, hideOwned: false }); rerender(); } }, "清除篩選"))]));
   const c = $("#deal-count", root || document);
   const total = S.deals.filter((d) => !d.free_to_keep).length;
   if (c) c.textContent = list.length === total ? `${total} 款` : `顯示 ${list.length} 款，共 ${total} 款`;
+}
+
+// The 顯示更多 row under the grid, also shown when scrolled near; null when every card is there.
+function moreRow(grid, root, list) {
+  if (list.length <= S.shown) return null;
+  const row = h("div", { class: "more-row" }, h("button", { class: "btn", onclick: () => fillGrid(grid, root, true) }, `顯示更多（還有 ${list.length - S.shown} 款）`));
+  moreObserver = new IntersectionObserver((e) => { if (e[0].isIntersecting) fillGrid(grid, root, true); }, { root: $("#view"), rootMargin: "400px" });
+  moreObserver.observe(row);
+  return row;
 }
 
 function sortDeals(rows, spec) {

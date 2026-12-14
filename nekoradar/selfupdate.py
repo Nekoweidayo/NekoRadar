@@ -41,9 +41,10 @@ MARKER = ".nekoradar-update"   # only folders with this file are ours to clean u
 PENDING = "pending.json"       # written just before the installer starts: {"from", "to", "time"}
 INSTALL_LOG = "install.log"    # Inno Setup's /LOG, next to the installer
 ALIVE_FOR = 3.0                # the installer must still run after this many seconds before NekoRadar closes
-# Inno Setup: progress window only, no questions, no reboot; /RELAUNCH=1 makes installer.iss
-# start NekoRadar again when it is done (its normal 「啟動 NekoRadar」 box is skipped when silent), or
-# the old version with --update-failed when it stops before the files are in place. /LOG= is added per run.
+# Inno Setup: progress window only, no questions, no reboot. installer.iss starts NekoRadar again after
+# any silent install (LaunchAfterSilentInstall); /RELAUNCH=1 marks it as ours: wait for NekoRadar to close
+# first, and open the old version with --update-failed when it stops before the files are in place.
+# /LOG= is added per run.
 INSTALLER_ARGS = ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/RELAUNCH=1"]
 APP_ID = "{6F3C2A51-8E4D-4B7A-9C1E-5D2B7A9F4E30}"   # installer.iss AppId
 _TAG = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")

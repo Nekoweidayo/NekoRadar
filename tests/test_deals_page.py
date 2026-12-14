@@ -236,7 +236,7 @@ class DealsPage(unittest.TestCase):
         self.assertEqual(got["small"], ["card compact"] * 3)
 
     def test_giveaways_are_cards_of_one_height_three_to_a_row(self):
-        for n, cls_ in ((1, "hero-grid n1"), (2, "hero-grid n2"), (3, "hero-grid n3"), (5, "hero-grid n3")):
+        for n, cls_ in ((1, "hero-grid n1"), (2, "hero-grid n2"), (3, "hero-grid n3"), (4, "hero-grid n3 more"), (5, "hero-grid n3 more")):
             got = deals_page(f"""S.deals = {json.dumps(self.deals(2, frees=n), ensure_ascii=False)};
                 const root = VIEWS.deals(); const g = cls(root, "hero-grid")[0];
                 done({{ cls: g.className, cards: cls(g, "hero-card").map((c) => [cls(c, "hero-title").map(text)[0], c.children.some((k) => k.className.startsWith("badge"))]),
@@ -250,6 +250,7 @@ class DealsPage(unittest.TestCase):
         from test_tiles import rule
         self.assertIn("grid-auto-rows: 150px", rule(".hero-grid"))
         self.assertIn("1.5fr 1fr 1fr", rule(".hero-grid"))
+        self.assertIn("repeat(3, minmax(0, 1fr))", rule(".hero-grid.more"))   # a second row lines up with the first
 
 
 if __name__ == "__main__":

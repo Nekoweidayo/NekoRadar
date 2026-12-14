@@ -249,11 +249,12 @@ function heroImage(d, main) {
   return (big ? `url("${big}"), ` : "") + `url("${d.image}")`;
 }
 
-// The giveaways: cards of the same height, three to a row, the first a little wider. Every one is
-// shown (they are not in the list below).
+// The giveaways: cards of the same height, three to a row, the first a little wider; more than
+// three: every column the same width, so the second row lines up. Every one is shown (they are
+// not in the list below).
 function heroSection(frees) {
   if (!frees.length) return null;
-  return h("div", { class: `hero-grid n${Math.min(frees.length, 3)}`, role: "group", "aria-label": "限時免費" },
+  return h("div", { class: `hero-grid n${Math.min(frees.length, 3)}${frees.length > 3 ? " more" : ""}`, role: "group", "aria-label": "限時免費" },
     frees.map((d, i) => heroCard(d, i === 0)));
 }
 

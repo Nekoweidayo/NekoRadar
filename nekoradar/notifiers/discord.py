@@ -108,6 +108,8 @@ class DiscordWebhook(Notifier):
             fields.append({"name": "史低", "value": format_price(v["history_low"], cur), "inline": True})
         if v.get("owned"):
             fields.append({"name": "收藏庫", "value": "已擁有", "inline": True})
+        elif v.get("owned_maybe"):   # Epic: the same product in another offer (edition, DLC, earlier giveaway)
+            fields.append({"name": "收藏庫", "value": "可能已擁有", "inline": True})
         embed = {
             "author": {"name": STORE_NAMES.get(v.get("store"), v.get("store") or "")},
             "title": self.text(v, title_fmt)[:256],

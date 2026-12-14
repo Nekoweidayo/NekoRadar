@@ -18,7 +18,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-from .. import AUTHOR, HOMEPAGE, __version__, autostart, local_steam, qr, registry, selfupdate, tomlw
+from .. import AUTHOR, HOMEPAGE, __version__, autostart, epic_owned, local_steam, qr, registry, selfupdate, tomlw
 from ..config import DEFAULT_SETTINGS, ConfigError, builtin_about, builtin_sources, load
 from ..engine import App
 from ..models import Deal
@@ -33,7 +33,7 @@ UI_DEFAULTS = {"theme": "system", "accent": "", "close_to_tray": True, "start_mi
 FIELD_LABELS = {
     "discount_pct": "折扣", "price_final": "售價", "price_original": "原價", "review_pct": "好評率",
     "review_count": "評論數", "tags": "標籤", "title": "名稱", "free_to_keep": "限時免費",
-    "upcoming": "還沒開始", "owned": "已擁有（Steam）", "store": "商店", "kind": "類型", "hours_left": "剩餘時間",
+    "upcoming": "還沒開始", "owned": "已擁有", "store": "商店", "kind": "類型", "hours_left": "剩餘時間",
     "at_history_low": "目前是記錄中最低價", "saving": "省下金額", "developers": "開發商",
     "publishers": "發行商", "review_label": "評價文字", "history_low": "記錄中最低價",
     "history_points": "價格記錄筆數", "is_free": "目前價格是 0", "source": "資料來源",
@@ -121,6 +121,8 @@ class Api:
                             "account": _wishlist_account(cfg, c.store) if cfg.get("type") == "steam_wishlist" else None})
         return {"scanning": c.scanning, "progress": c.progress, "last_scan": c.last_scan,
                 "config_error": c.config_error, "sources": sources, "now": now,
+                # changes when a notification's 「我已經有了」 button marked something meanwhile
+                "epic_owned_rev": app.epic_owned.rev() if app else None,
                 "next_scan": (now + app.next_due_in(now)) if app and app.sources else None}
 
     # ------------------------------------------------------------ deals
@@ -139,7 +141,8 @@ class Api:
             v = app.values(d)
             if q and q not in d.title.casefold() and not any(q in t.casefold() for t in d.tags):
                 continue
-            v["matched_rules"] = [r.name for r in rules if _matches(r, d, v)]
+            # an Epic offer the user marked as owned is never announced, so it matches no rule either
+            v["matched_rules"] = [] if App.silenced(v) else [r.name for r in rules if _matches(r, d, v)]
             v["notified_rules"] = notified.get(d.key, [])
             v["first_seen"] = meta.get(d.key, {}).get("first_seen")
             rows.append(v)
@@ -366,6 +369,45 @@ class Api:
         os.startfile(f"steam://run/{int(parent)}")  # type: ignore[attr-defined]
         return True
 
+    # ------------------------------------------------------------ Epic: 我已經有了
+    @safe
+    def epic_set_owned(self, key: str, owned: bool = True) -> dict[str, Any]:
+        """Mark an Epic offer as already owned, or take the mark off. Which offer comes from the
+        saved deal, never from the page. rev: the list's new revision, for the window to keep."""
+        app = self._c.require_app()
+        deal = app.store.deal(str(key))
+        if deal is None or deal.store != "epic":
+            raise ValueError("找不到這款 Epic 遊戲，請重新檢查特價")
+        epic_owned.set_owned(app.store, deal, bool(owned), app.epic_owned)
+        return {"ok": True, "owned": bool(owned), "rev": app.epic_owned.rev()}
+
+    @safe
+    def epic_owned_status(self) -> dict[str, Any]:
+        book = self._c.require_app().epic_owned
+        return {"manual": book.manual(), "library": book.library_info(), "rev": book.rev()}
+
+    @safe
+    def epic_owned_remove(self, key: str) -> dict[str, Any]:
+        """Take one mark off from the 設定 page's list ("<namespace>:<offer id>"); the deal it
+        was made on may be gone by now."""
+        app = self._c.require_app()
+        pair = epic_owned.split_key(key)
+        if pair is None:
+            raise ValueError("這筆紀錄的格式不對")
+        title = next((m["title"] for m in app.epic_owned.manual() if m["key"] == key), key)
+        if app.epic_owned.unmark_ids(*pair):
+            app.store.log_event("info", "epic", f"{epic_owned.book_title(title)}（Epic）：取消已擁有的標記")
+        return {"ok": True, "rev": app.epic_owned.rev()}
+
+    @safe
+    def epic_owned_clear(self) -> dict[str, Any]:
+        """Forget every 「我已經有了」 mark."""
+        app = self._c.require_app()
+        n = app.epic_owned.clear_manual()
+        if n:
+            app.store.log_event("info", "epic", f"清除了 {n} 款 Epic 遊戲的已擁有標記")
+        return {"removed": n, "rev": app.epic_owned.rev()}
+
     @safe
     def rename_rule(self, old: str, new: str) -> bool:
         """Keep a renamed rule's "already notified" memory."""
@@ -393,6 +435,8 @@ class Api:
             if app.ignored(d):
                 continue
             v = app.values(d)
+            if App.silenced(v):   # marked 「我已經有了」: never announced, whatever the rule says
+                continue
             if r.matches(d, v):  # errors here are shown to the person editing the rule
                 hits.append(v)
         hits = sort_values(hits, r.sort)

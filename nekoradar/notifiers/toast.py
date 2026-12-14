@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .. import paths
+from .. import paths, protocol
 from ..registry import notifier
 from . import Notifier
 
@@ -67,14 +67,56 @@ foreach ($t in $items) {
   $e = { param($s) [Security.SecurityElement]::Escape([string]$s) }
   $img = ''
   if ($t.image) { $img = '<image placement="hero" src="' + (& $e $t.image) + '"/>' }
-  $xml = '<toast activationType="protocol" launch="' + (& $e $t.url) + '"><visual><binding template="ToastGeneric">' +
+  $acts = ''
+  foreach ($a in @($t.actions)) {
+    if ($a) { $acts += '<action activationType="protocol" content="' + (& $e $a.label) + '" arguments="' + (& $e $a.url) + '"/>' }
+  }
+  if ($acts) { $acts = '<actions>' + $acts + '</actions>' }
+  $launch = ''
+  if ($t.url) { $launch = ' activationType="protocol" launch="' + (& $e $t.url) + '"' }
+  $xml = '<toast' + $launch + '><visual><binding template="ToastGeneric">' +
          '<text>' + (& $e $t.title) + '</text><text>' + (& $e $t.body) + '</text>' + $img +
-         '</binding></visual><audio src="ms-winsoundevent:Notification.Default"/></toast>'
+         '</binding></visual>' + $acts + '<audio src="ms-winsoundevent:Notification.Default"/></toast>'
   $doc = New-Object Windows.Data.Xml.Dom.XmlDocument
   $doc.LoadXml($xml)
   $notifier.Show([Windows.UI.Notifications.ToastNotification]::new($doc))
 }
 """
+
+
+MAX_ACTIONS = 3   # Windows shows at most five buttons; long names need the room
+MORE_IN_APP = "其他的請在程式裡標記"
+
+
+def mark_link(v: dict) -> str | None:
+    """The 「我已經有了」 link for one item, or None: only for an Epic giveaway that can be marked
+    (engine.values says epic_markable), isn't owned yet, and only while a nekoradar: link would
+    actually reach this copy of NekoRadar. Built here, from the ids, never taken from the values."""
+    if not (v.get("epic_markable") and v.get("free_to_keep") and v.get("owned") is not True):
+        return None
+    url = protocol.mark_url(str(v.get("epic_namespace") or ""), str(v.get("epic_offer_id") or ""))
+    if protocol.parse(url) is None or not protocol.registered():
+        return None
+    return url
+
+
+def _short(title: str, n: int = 14) -> str:
+    """At most n characters; a cut title ends in 「…」 so it doesn't look like the whole name."""
+    return title if len(title) <= n else title[:n - 1] + "…"
+
+
+def _with_actions(toast: dict, items: list[dict]) -> dict:
+    """Add 「我已經有了」 buttons for the Epic giveaways in this notification. One game: the plain
+    words; several: each button names its game, at most MAX_ACTIONS, and the text says the rest
+    are marked in the app. No button, no "actions" key."""
+    marks = [(v.get("title") or "", url) for v in items if (url := mark_link(v))]
+    if len(marks) == 1 and len(items) == 1:
+        toast["actions"] = [{"label": "我已經有了", "url": marks[0][1]}]
+    elif marks:
+        toast["actions"] = [{"label": f"已有：{_short(title)}", "url": url} for title, url in marks[:MAX_ACTIONS]]
+        if len(marks) > MAX_ACTIONS:
+            toast["body"] = f"{toast['body']}\n{MORE_IN_APP}"
+    return toast
 
 
 def _powershell() -> str:
@@ -99,13 +141,15 @@ class WindowsToast(Notifier):
 
     def build(self, rule, items, template=""):
         if len(items) <= int(self.cfg["max_each"]):
-            return [{"title": self.text(v, self.cfg["toast_title"]), "body": self.text(v, template),
-                     "url": v.get("url") or "", "image": v.get("image", "") if self.cfg["show_image"] else ""}
+            return [_with_actions({"title": self.text(v, self.cfg["toast_title"]),
+                                   "body": self.text(v, template) + ("\n可能已擁有" if v.get("owned_maybe") else ""),
+                                   "url": v.get("url") or "",
+                                   "image": v.get("image", "") if self.cfg["show_image"] else ""}, [v])
                     for v in items]
         names = "、".join(v.get("title", "") for v in items[:5])
         more = f" 等 {len(items)} 款" if len(items) > 5 else ""
-        return [{"title": f"NekoRadar：{rule}（{len(items)}）", "body": names + more,
-                 "url": items[0].get("url") or "", "image": ""}]
+        return [_with_actions({"title": f"NekoRadar：{rule}（{len(items)}）", "body": names + more,
+                               "url": items[0].get("url") or "", "image": ""}, items)]
 
     def build_batch(self, groups):
         """Everything from one check as a single toast."""
@@ -124,8 +168,12 @@ class WindowsToast(Notifier):
         head = rules[0] if len(rules) == 1 else "、".join(rules[:3])
         names = "、".join(v.get("title", "") for _, v, _ in flat[:5])
         more = f" 等 {len(flat)} 款" if len(flat) > 5 else ""
-        return [{"title": f"NekoRadar：{head}（{len(flat)} 款）", "body": names + more,
-                 "url": flat[0][1].get("url") or "", "image": ""}]
+        return [_with_actions({"title": f"NekoRadar：{head}（{len(flat)} 款）", "body": names + more,
+                               "url": flat[0][1].get("url") or "", "image": ""}, [v for _, v, _ in flat])]
+
+    def show_plain(self, title: str, body: str) -> None:
+        """A notification that is only words (no link, no picture)."""
+        self._show([{"title": title, "body": body, "url": "", "image": ""}])
 
     def send_batch(self, groups):
         self._show(self.build_batch(groups))

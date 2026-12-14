@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import registry
+from . import paths, registry
 from .rules import Rule, RuleError
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -118,6 +118,12 @@ class Config:
     def resolve(self, p: str) -> Path:
         q = Path(p)
         return q if q.is_absolute() else self.base / q
+
+
+def db_path(cfg: Config) -> Path:
+    """The database file the settings point to (data_dir). The app, the scanner and the
+    process a notification button starts all find it here."""
+    return paths.db_file(cfg.resolve(cfg.settings["data_dir"]))
 
 
 def parse_quiet_hours(text: str) -> tuple[int, int] | None:

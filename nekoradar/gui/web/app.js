@@ -189,7 +189,8 @@ function dealCard(d) {
   return h("div", { class: `card ${S.ui.card_size === "compact" ? "compact" : ""}`, tabindex: 0, "data-click": "", onclick: () => openDeal(d) },
     h("div", { class: "thumb" }, img(d.image),
       d.discount_pct && !free ? h("span", { class: "off" }, `-${d.discount_pct}%`) : null,
-      h("div", { class: "mark" }, d.at_history_low ? h("span", {}, "史低") : null, d.owned ? h("span", {}, "已擁有") : null)),
+      h("div", { class: "mark" }, d.at_history_low ? h("span", {}, "史低") : null,
+        d.owned ? h("span", {}, "已擁有") : d.owned_maybe ? h("span", {}, "可能已擁有") : null)),
     h("div", { class: "body" },
       h("div", { class: "title", title: d.title }, d.title),
       h("div", { class: "price-row" },
@@ -206,7 +207,7 @@ function dealCard(d) {
 function heroCard(d, main) {
   const title = d.extra?.mystery ? "神秘遊戲（還沒公布）" : d.title;
   const over = ended(d);
-  const badge = d.owned ? h("span", { class: "badge owned" }, "✓ 已在收藏庫")
+  const badge = d.owned ? h("span", { class: "badge owned" }, ownedText(d))
     : over ? h("span", { class: "badge soon" }, "已結束")
     : d.upcoming ? h("span", { class: "badge soon" }, d.starts_at > now() ? `${later(d.starts_at)}開始免費` : "已開始")
     : h("span", { class: "badge free" }, "限時免費");
@@ -223,9 +224,49 @@ function heroCard(d, main) {
     h("div", { class: "hero-txt" }, badge,
       h("div", { class: "hero-title", title }, title),
       h("div", { class: "hero-sub" }, [STORE[d.store] || d.store, d.kind !== "game" ? KIND[d.kind] : null,
-        d.price_original ? `原價 ${d.original_text}` : null, when].filter(Boolean).join(" · ")),
+        d.price_original ? `原價 ${d.original_text}` : null, when,
+        d.owned_maybe && !d.owned ? "可能已擁有" : null].filter(Boolean).join(" · ")),
       main && act ? h("div", { class: "hero-actions" }, h("button", { class: "btn primary",
         onclick: (e) => { e.stopPropagation(); act[1](e.currentTarget); } }, act[0])) : null));
+}
+
+// What the 「已擁有」 badge says: Steam's comes from the signed-in library; Epic's from the user's own
+// 「我已經有了」 mark, or from a library a sign-in filled in (owned_source says which).
+function ownedText(d) {
+  if (d.store !== "epic") return "✓ 已在收藏庫";
+  return d.owned_source === "library" ? "✓ 已在 Epic 收藏庫" : "✓ 你標記了已擁有";
+}
+
+// 《title》, unless the title brings its own 《》 (many Chinese Epic titles do). epic_owned.book_title in Python.
+function quoted(title) {
+  const t = String(title ?? "");
+  return t.includes("《") ? t : `《${t}》`;
+}
+
+// Epic has no library to ask: the user says so themselves. Shown for every Epic offer that can be
+// marked (not the placeholder of an unannounced game, whose ids change when it is published).
+function epicOwnedBox(d) {
+  if (d.store !== "epic" || !d.epic_markable) return null;
+  const set = async (owned, btn) => {
+    btn.disabled = true;
+    try {
+      const r = await call("epic_set_owned", d.key, owned);
+      keepEpicRev(r.rev);
+      toast(owned ? `已標記${quoted(d.title)}為已擁有，之後不再通知` : `已取消${quoted(d.title)}的已擁有標記`, "ok", 6000);
+      closeDrawer(); await reloadDeals();
+    } catch { btn.disabled = false; }
+  };
+  if (d.owned && d.owned_source === "library") return h("div", { class: "preview" }, "這款已經在你的 Epic 收藏庫裡。");
+  if (d.owned) {
+    return h("div", { class: "preview" }, "你標記了已經擁有這款，不會再通知。",
+      h("button", { class: "btn small", style: { marginLeft: "10px" }, onclick: (e) => set(false, e.currentTarget) }, "取消標記"));
+  }
+  return h("div", { class: "preview" },
+    d.owned_maybe ? (d.owned_source === "library"
+      ? "可能已擁有：你的 Epic 收藏庫裡有這款的一部分內容（可能是不同版本或組合包）。還是會通知你；確定有的話可以標記。"
+      : "可能已擁有：你標記過同一款遊戲的另一個項目（可能是不同版本、DLC，或之前送過一次）。還是會通知你；確定有的話可以標記。")
+      : "已經有這款了？標記後不會再通知。",
+    h("button", { class: "btn small", style: { marginLeft: "10px" }, onclick: (e) => set(true, e.currentTarget) }, "我已經有了"));
 }
 
 function heroImage(d, main) {
@@ -288,7 +329,7 @@ VIEWS.deals = () => {
       pills(f.store, [["all", "全部"], ["steam", "Steam"], ["epic", "Epic"]], (v) => { f.store = v; fillGrid(); }),
       pills(f.min, [[0, "所有折扣"], [50, "-50% 以上"], [75, "-75% 以上"], [90, "-90% 以上"]], (v) => { f.min = +v; fillGrid(); }),
       h("div", { class: "pills" }, rulesPill),
-      S.steam?.logged_in ? h("label", { class: "check" }, h("input", { type: "checkbox", checked: f.hideOwned, onchange: (e) => { f.hideOwned = e.target.checked; fillGrid(); } }), "隱藏已擁有") : null),
+      S.steam?.logged_in || S.deals.some((d) => d.owned) ? h("label", { class: "check" }, h("input", { type: "checkbox", checked: f.hideOwned, onchange: (e) => { f.hideOwned = e.target.checked; fillGrid(); } }), "隱藏已擁有") : null),
     grid);
   fillGrid(grid, out);
   return out;
@@ -367,9 +408,10 @@ async function openDeal(d) {
         d.discount_pct && d.price_final !== 0 ? h("span", { class: "pct", style: { marginLeft: 0 } }, `-${d.discount_pct}%`) : null,
         ended(d) ? h("span", { class: "muted" }, "已結束") : null),
       claimBox(d),
+      epicOwnedBox(d),
       h("div", { class: "btns" },
         h("button", { class: `btn ${canClaim(d) || ended(d) ? "" : "primary"}`, onclick: () => call("open_url", d.url) }, icon("ext"),
-          free && !d.upcoming && !ended(d) && d.store === "epic" ? "去 Epic 領取" : "打開商店頁面")),
+          free && !d.upcoming && !ended(d) && d.store === "epic" && !d.owned ? "去 Epic 領取" : "打開商店頁面")),
       h("div", { class: "quiet-links" },
         h("button", { class: "linkish muted", onclick: async () => { await navigator.clipboard.writeText(d.url); toast("已複製連結"); } }, "複製連結"),
         h("span", { class: "faint" }, "·"),
@@ -668,7 +710,8 @@ const SIMPLE = [
   { id: "notags", text: "排除這些標籤", field: "tags", op: "contains_none", tags: true, hint: "有其中一個就不通知" },
   { id: "title", text: "名稱包含", field: "title", op: "contains", text_value: true, ph: "例如：Hollow Knight", hint: "會直接到 Steam 搜尋這個名稱" },
   { id: "low", text: "現在是這台電腦記錄到的最低價", cond: { field: "at_history_low", op: "==", value: true } },
-  { id: "owned", text: "不要通知我已經擁有的（需登入 Steam）", cond: { field: "owned", op: "!=", value: true } },
+  { id: "owned", text: "不要通知我已經擁有的（需登入 Steam）", cond: { field: "owned", op: "!=", value: true },
+    hint: "Epic 遊戲標了「我已經有了」就一律不通知，不用這個條件" },
   { id: "bundle", text: "只看組合包", cond: { field: "kind", op: "==", value: "bundle" },
     hint: "沒勾的規則不會通知 Steam 組合包" },
 ];
@@ -1321,6 +1364,7 @@ VIEWS.settings = () => {
           S.update?.newer ? "下載新版本" : "立即檢查")),
       row("自動檢查新版本", "每天到 GitHub 看一次有沒有新版本，有的話在左下角提醒你。不會自動下載或安裝。",
         switchEl(ui.check_updates !== false, (on) => saveUi({ check_updates: on })))),
+    epicOwnedGroup(group, row),
     group("不想看到的",
       row("名稱有這些字就不顯示", "用頓號或逗號隔開，不分大小寫", words),
       h("div", { class: "setting", style: { alignItems: "flex-start" } }, h("div", { class: "txt" }, h("b", {}, "不再顯示的遊戲"), h("small", {}, "在特價詳細資料按「不再顯示這款」加入")), ignoreBox)),
@@ -1343,6 +1387,58 @@ VIEWS.settings = () => {
       h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => showWhatsNew() }, "查看更新內容"),
       h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => call("open_folder") }, "打開資料夾")));
 };
+
+// Epic 已擁有紀錄: every offer marked 「我已經有了」, each with its own 取消標記, and 清除 for all of
+// them. Kept on this PC only; clearing asks first. Taking one mark off removes its line in place,
+// so the page doesn't jump.
+function epicOwnedGroup(group, row) {
+  const sub = h("small", {}, "讀取中…");
+  const list = h("div", { class: "ignore-list" });
+  let n = 0;
+  const say = () => {
+    sub.textContent = n ? `你標記了 ${n} 款，之後不再通知。只存在這台電腦。`
+      : "還沒有標記。在通知或「特價」頁的 Epic 遊戲按「我已經有了」，之後就不再通知那一款。";
+    clear.disabled = !n;
+  };
+  const clear = h("button", { class: "btn", disabled: true, onclick: async () => {
+    if (!(await confirmBox("清除 Epic 已擁有紀錄？", "你標記過「我已經有了」的 Epic 遊戲會全部取消標記，之後又符合規則時會再通知。", "清除", true))) return;
+    try {
+      const r = await call("epic_owned_clear");
+      keepEpicRev(r.rev);
+      toast(`已清除 ${r.removed} 款 Epic 遊戲的已擁有標記`);
+      n = 0; list.replaceChildren(); say();
+      await reloadDeals();
+    } catch {}
+  } }, "清除紀錄…");
+  const line = (m) => {
+    const el = h("div", {}, h("span", { title: m.title }, m.title),
+      h("button", { class: "btn small plain", "aria-label": `取消${quoted(m.title)}的已擁有標記`, onclick: async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        try {
+          const r = await call("epic_owned_remove", m.key);
+          keepEpicRev(r.rev);
+          toast(`已取消${quoted(m.title)}的已擁有標記`);
+          el.remove(); n -= 1; say();
+          await reloadDeals();
+        } catch { btn.disabled = false; }
+      } }, "取消標記"));
+    return el;
+  };
+  call("epic_owned_status").then((st) => {
+    n = st.manual.length;
+    list.replaceChildren(...st.manual.map(line));
+    say();
+  }).catch(() => { sub.textContent = "讀不到紀錄"; });
+  return group("Epic 已擁有紀錄",
+    h("div", { class: "setting", style: { alignItems: "flex-start" } }, h("div", { class: "txt" }, h("b", {}, "標記過「我已經有了」的 Epic 遊戲"), sub, list), clear));
+}
+
+// The window changed the Epic owned list itself and already redraws: remember the new revision so
+// refreshState doesn't take it for a change made elsewhere (a notification's button) and reload again.
+function keepEpicRev(rev) {
+  if (S.state && rev !== undefined) S.state.epic_owned_rev = rev;
+}
 
 async function editRawConfig() {
   const text = await call("get_config_text");
@@ -1391,7 +1487,7 @@ const GUIDES = {
       "「特價」頁會列出目前的限時免費和 Steam 特價。點任何一款可以看詳細資料和價格變化。",
       "想收到通知：到「通知方式」確認「Windows 通知」是開著的，按「傳送測試」看看會不會跳出來。也可以加一個 Discord。",
       "想調整哪些特價要通知你：到「提醒規則」，例如把「折扣至少 70%」改成 80%。編輯時會直接顯示目前有幾款符合。",
-      "想自動領 Steam 免費遊戲：到「設定」登入 Steam，再打開「自動領取」。只會領免費的，不會購買。Epic 結帳會跳人機驗證，沒辦法自動領，所以 Epic 只會通知你，請自己去領。",
+      "想自動領 Steam 免費遊戲：到「設定」登入 Steam，再打開「自動領取」。只會領免費的，不會購買。Epic 結帳會跳人機驗證，沒辦法自動領，所以 Epic 只會通知你，請自己去領；已經有的可以在通知或「特價」頁按「我已經有了」，之後不再通知。",
       "關掉視窗後程式會留在右下角系統匣，繼續定時檢查。要完全結束，在系統匣的貓咪圖示按右鍵 → 結束。",
     ],
   },
@@ -1740,7 +1836,10 @@ function statusText() {
 }
 async function refreshState() {
   try {
+    const rev = S.state?.epic_owned_rev;
     S.state = await call("state");
+    // a notification's 「我已經有了」 button marked something while the window was open
+    if (rev !== undefined && S.state.epic_owned_rev !== rev) reloadDeals().catch(() => {});
     if (S.state.scanning && S.state.progress?.started) showProgress(S.state.progress);  // window reopened mid-scan
     else if (!(S.state.scanning && S.progress)) setBusy(S.state.scanning, statusText());
     const ban = $("#banner");

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import paths
-from ..config import ConfigError, load
+from ..config import ConfigError, db_path, load
 from ..engine import App
 from ..progress import ScanProgress
 from ..steam_account import SteamAccount
@@ -88,7 +88,7 @@ class Controller:
                 self.config_error, self.app = str(e), None
                 return
             if self.store is None:
-                self.store = Store(paths.db_file(cfg.resolve(cfg.settings["data_dir"])))
+                self.store = Store(db_path(cfg))
             self.app = App(cfg, store=self.store)
             self.config_error = None
         self._wake.set()  # intervals may have changed
@@ -421,8 +421,33 @@ def _setup_logging(home: Path) -> None:
     root.setLevel(logging.INFO)
 
 
+def _setup_link_logging(home: Path) -> None:
+    """Logging for the short-lived process a nekoradar: link starts. It appends to the same log
+    but never rotates it (the running app does that; two processes rotating one file on Windows
+    fail or lose lines), and opens the file only if there is something to write."""
+    path = home / "data" / "nekoradar.log"
+    if not path.parent.is_dir():
+        return
+    handler = logging.FileHandler(path, encoding="utf-8", delay=True)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s[link]: %(message)s"))
+    root = logging.getLogger()
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    from .. import protocol
+    link = next((a for a in argv if protocol.is_link(a)), None)
+    if link is not None:
+        # A notification's 「我已經有了」 button: mark it and leave. No window, and no second
+        # copy of the app (the one that is running reads the same database).
+        _setup_link_logging(paths.home())
+        try:
+            return protocol.handle(link)
+        except Exception:
+            log.exception("nekoradar: link")
+            return 1
     if not _single_instance():
         return 0
     if sys.platform == "win32":
@@ -448,6 +473,10 @@ def main(argv: list[str] | None = None) -> int:
         autostart.migrate()
     except Exception:
         log.exception("autostart migrate")
+    try:  # lets a notification's 「我已經有了」 button reach NekoRadar (HKCU, this user only)
+        protocol.register()
+    except Exception:
+        log.exception("protocol register")
     try:
         ctl = Controller(start_hidden="--minimized" in argv)
     except Exception as e:  # e.g. the database file is damaged: say so instead of vanishing

@@ -11,3 +11,4 @@ dist/
 *.bak
 ui.json.bad
 *.tmp
+background.jpg

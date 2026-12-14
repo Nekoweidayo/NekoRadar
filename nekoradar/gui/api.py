@@ -23,10 +23,12 @@ from ..engine import App
 from ..models import Deal
 from ..rules import OPS, Rule, RuleError, sort_values
 from ..steam_account import NeedsBaseGame, SteamError
+from . import background
+from .dataserver import NOT_FOUND, Raw
 
 log = logging.getLogger("nekoradar.gui")
 
-UI_DEFAULTS = {"theme": "system", "accent": "", "close_to_tray": True, "start_minimized": False,
+UI_DEFAULTS = {"theme": "system", "accent": "", "background": "stars", "close_to_tray": True, "start_minimized": False,
                "card_size": "normal", "check_updates": True}
 
 FIELD_LABELS = {
@@ -474,7 +476,8 @@ class Api:
     # ------------------------------------------------------------ config
     @safe
     def get_config(self) -> dict[str, Any]:
-        return {"config": self._c.raw, "ui": self._c.ui}
+        # has_background: whether a picture of the user's own is saved (the file, not ui.json, says so)
+        return {"config": self._c.raw, "ui": self._c.ui, "has_background": background.path(self._c.home).is_file()}
 
     @safe
     def save_config(self, raw: dict[str, Any]) -> dict[str, Any]:
@@ -495,6 +498,34 @@ class Api:
     @safe
     def save_ui(self, ui: dict[str, Any]) -> dict[str, Any]:
         self._c.save_ui(ui)
+        return {"ok": True}
+
+    @safe
+    def choose_background(self) -> dict[str, Any]:
+        """Ask for a picture (Windows' open-file window), check it and make it the background.
+        {"ok", "rev"}, {"cancelled"} or {"error"} (the old background stays)."""
+        import webview  # only the desktop app has a window to open the dialog on
+
+        window = self._c.window
+        if window is None:
+            return {"error": "視窗還沒開好，請再試一次。"}
+        picked = window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=False,
+                                           file_types=background.DIALOG_TYPES)
+        if not picked:
+            return {"cancelled": True}
+        return self._use_background(Path(picked[0] if isinstance(picked, (list, tuple)) else picked))
+
+    def _use_background(self, src: Path) -> dict[str, Any]:
+        background.install(src, self._c.home)
+        rev = int(self._c.ui.get("background_rev") or 0) + 1   # a new picture: the window fetches it again
+        self._c.save_ui({"background": "custom", "background_rev": rev})
+        log.info("換了自訂背景圖")
+        return {"ok": True, "rev": rev}
+
+    @safe
+    def remove_background(self) -> dict[str, Any]:
+        background.remove(self._c.home)
+        self._c.save_ui({"background": "stars", "background_rev": 0})
         return {"ok": True}
 
     @safe
@@ -611,4 +642,10 @@ def data_routes(api: Api) -> dict[str, Any]:
     return {"deals": lambda q: api.deals({"sort": q.get("sort") or "-discount_pct", "q": q.get("q") or ""}),
             "state": lambda q: api.state(),
             "events": events,
-            "event_counts": lambda q: api.event_counts(q.get("q") or "")}
+            "event_counts": lambda q: api.event_counts(q.get("q") or ""),
+            "background": lambda q: _background(api)}
+
+
+def _background(api: Api) -> Any:
+    data = background.read(api._c.home)
+    return Raw(data, "image/jpeg") if data else NOT_FOUND

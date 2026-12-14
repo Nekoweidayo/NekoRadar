@@ -90,6 +90,22 @@ function caller(quiet) { return quiet === true ? callQuiet : call; }
 // quiet === true: an {error} answer is thrown without the toast (as callQuiet).
 let dataEndpoint = null;  // {url, token, header} once known; false: no server, use the bridge
 let dataFellBack = false; // told Python (its log) that this window asked through the bridge
+// The data server's address, asked for once: {url, token, header}, or false when there is none.
+async function dataServer() {
+  if (dataEndpoint === null) {
+    try {
+      const ep = await window.pywebview.api.data_endpoint();
+      dataEndpoint = ep && ep.url && ep.token ? ep : false;
+    } catch { dataEndpoint = false; }
+  }
+  return dataEndpoint;
+}
+// GET /name?params from the data server (dataServer() must have found one): the fetch Response.
+function dataFetch(name, params) {
+  const url = new URL(`/${name}`, dataEndpoint.url);
+  for (const [k, v] of Object.entries(params || {})) if (v != null) url.searchParams.set(k, String(v));
+  return fetch(url, { headers: { [dataEndpoint.header]: dataEndpoint.token }, cache: "no-store", credentials: "omit" });
+}
 async function getData(name, params, fallback, quiet) {
   const viaBridge = (why) => {
     if (!dataFellBack) {  // once per window: each bridge answer stays in WebView2's memory
@@ -98,18 +114,11 @@ async function getData(name, params, fallback, quiet) {
     }
     return fallback();
   };
-  if (dataEndpoint === null) {
-    try {
-      const ep = await window.pywebview.api.data_endpoint();
-      dataEndpoint = ep && ep.url && ep.token ? ep : false;
-    } catch { dataEndpoint = false; }
-  }
+  if (dataEndpoint === null) await dataServer();   // known already: no wait, the bridge call starts at once
   if (dataEndpoint) {
     let res;
     try {
-      const url = new URL(`/${name}`, dataEndpoint.url);
-      for (const [k, v] of Object.entries(params || {})) if (v != null) url.searchParams.set(k, String(v));
-      const r = await fetch(url, { headers: { [dataEndpoint.header]: dataEndpoint.token }, cache: "no-store", credentials: "omit" });
+      const r = await dataFetch(name, params);
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       res = await r.json();
     } catch (e) {
@@ -152,7 +161,7 @@ const KIND = { game: "遊戲", dlc: "DLC", bundle: "組合包", software: "軟�
 // ------------------------------------------------------------------ state
 const S = {
   info: null, config: null, ui: null, deals: [], view: "deals", state: null,
-  f: { q: "", store: "all", kind: "game", min: 0, sort: "-discount_pct", matched: false, hideOwned: false },
+  f: { q: "", store: "all", kind: "game", min: 0, sort: "-discount_pct", matched: false, hideOwned: false, tags: [] },
   steam: null,
 };
 const visibleNotifiers = () => Object.keys(S.config?.notifiers || {}).filter((n) => n !== "console");
@@ -171,6 +180,52 @@ function applyTheme() {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(accent.slice(i, i + 2), 16));
   root.style.setProperty("--on-accent", 0.299 * r + 0.587 * g + 0.114 * b > 160 ? "#111" : "#fff");
   root.style.setProperty("--card-min", { compact: "200px", normal: "220px", large: "280px" }[ui.card_size || "normal"]);
+  applyBackground();
+}
+
+// ---- the background: 星空 (the default, drawn by style.css), 純色, or the user's own picture, which
+// gui/background.py has checked and shrunk and the data server hands out. A picture that cannot be
+// read shows the stars instead, and says so once.
+const BACKGROUNDS = [["stars", "星空"], ["plain", "純色"], ["custom", "自訂圖片"]];
+const bgKind = (ui) => (["plain", "custom"].includes(ui?.background) ? ui.background : "stars");
+let bgShown = { rev: null, url: null, warned: false };
+async function applyBackground() {
+  const root = document.documentElement, ui = S.ui || {}, kind = bgKind(ui);
+  if (kind !== "custom") { root.dataset.bg = kind; return; }
+  const rev = ui.background_rev || 0;
+  if (bgShown.url && bgShown.rev === rev) { root.dataset.bg = "custom"; return; }
+  if (root.dataset.bg !== "custom") root.dataset.bg = "plain";   // no stars flashing by while it loads
+  const url = await backgroundUrl();
+  if (bgKind(S.ui) !== "custom" || (S.ui.background_rev || 0) !== rev) { if (url) URL.revokeObjectURL(url); return; }  // changed meanwhile
+  if (!url) {   // null: missing or damaged (said once); false: no data server to ask (just the stars)
+    root.dataset.bg = "stars";
+    if (url === null && !bgShown.warned) { bgShown.warned = true; toast("自訂背景圖讀不到或已損壞，先用預設的星空。可以在「設定 → 外觀」重新選一張。", "error", 8000); }
+    return;
+  }
+  if (bgShown.url) URL.revokeObjectURL(bgShown.url);
+  bgShown = { ...bgShown, rev, url };
+  root.style.setProperty("--bg-image", `url("${url}")`);
+  root.dataset.bg = "custom";
+}
+// Let go of the picture shown (it was removed): its memory and the CSS that points at it.
+function dropBackground() {
+  if (bgShown.url) URL.revokeObjectURL(bgShown.url);
+  bgShown = { ...bgShown, rev: null, url: null };
+  document.documentElement.style.removeProperty("--bg-image");
+}
+// The saved picture as an object URL (decoded once to be sure it is a picture); null when it is
+// missing or cannot be shown, false when there is no data server to ask.
+async function backgroundUrl() {
+  if (!(await dataServer())) return false;
+  try {
+    const r = await dataFetch("background");
+    if (!r.ok) return null;
+    const blob = await r.blob();
+    if (blob.type !== "image/jpeg") return null;
+    const url = URL.createObjectURL(blob);
+    try { const im = new Image(); im.src = url; await im.decode(); } catch { URL.revokeObjectURL(url); return null; }
+    return url;
+  } catch { return null; }
 }
 media.addEventListener("change", applyTheme);
 async function saveUi(patch) {
@@ -186,6 +241,7 @@ const VIEWS = {};
 function setView(name) {
   if (!S.config || !S.info) return;  // the settings or program info could not be read: no page to draw
   S.view = name;
+  if (name !== "deals") S.tagsChanged = null;   // the deals page's redraw: not kept for a page that is gone
   $$(".nav").forEach((n) => n.classList.toggle("active", n.dataset.view === name));
   $("#view-title").textContent = TITLES[name];
   render();
@@ -220,9 +276,10 @@ async function loadDeals(quiet) {  // false when the list could not be read (it 
   try {
     const opts = { sort: S.f.sort };
     S.deals = (await getData("deals", opts, () => caller(quiet)("deals", opts), quiet)).deals;
+    tagCount = { deals: null, list: [] };   // a new list: its tags are counted again
     S.dealsFailed = false; bootRecovered("deals");
     return true;
-  } catch { S.deals = []; S.dealsFailed = true; return false; }
+  } catch { S.deals = []; tagCount = { deals: null, list: [] }; S.dealsFailed = true; return false; }
 }
 
 function filteredDeals() {
@@ -233,6 +290,7 @@ function filteredDeals() {
     && d.discount_pct >= f.min
     && (!f.matched || d.matched_rules.length)
     && (!f.hideOwned || !d.owned)
+    && (!f.tags?.length || f.tags.every((t) => d.tags.includes(t)))
     && (!q || d.title.toLowerCase().includes(q) || d.tags.some((t) => t.toLowerCase().includes(q))));
 }
 
@@ -264,12 +322,57 @@ function dealCard(d, compact) {
         h("span", { class: `price ${free ? "free" : ""}` }, d.price_text),
         d.price_original ? h("span", { class: "orig" }, d.original_text) : null,
         compact && off ? h("span", { class: "pct" }, off) : null),   // no picture to carry the discount
-      h("div", { class: "info", title: d.ends_at ? `${d.ends_text} 結束` : null }, dealMeta(d))));
+      h("div", { class: "info", title: d.ends_at ? `${d.ends_text} 結束` : null }, dealMeta(d)),
+      d.tags.length ? h("div", { class: "card-tags" }, d.tags.slice(0, 3).map((t) => {
+        const on = !!S.f.tags?.includes(t);
+        return h("button", { type: "button", class: `ctag ${on ? "on" : ""}`, "aria-pressed": String(on),
+          title: on ? `取消「${t}」標籤篩選` : `只看有「${t}」標籤的`, onclick: (e) => { e.stopPropagation(); toggleTag(t); } }, t);
+      })) : null));
 }
 
-// One giveaway at the top of the deals page: its state on a tag (top left), the name and
-// 「Steam・剩 2 天」 at the bottom. Claiming is in its details (openDeal), like every card.
-function heroCard(d, main) {
+// ---- Steam tags: the ones the Steam deals carry, most common first, picked by clicking (several at
+// once: a deal has to have every picked tag, as on the Steam store). Also from a tag on a card.
+let tagCount = { deals: null, list: [] };
+function steamTags() {   // [[tag, how many deals]], the order of the column; counted once per deals list
+  if (tagCount.deals === S.deals) return tagCount.list;
+  const count = new Map();
+  for (const d of S.deals) if (d.store === "steam" && !d.free_to_keep) for (const t of d.tags) count.set(t, (count.get(t) || 0) + 1);
+  tagCount = { deals: S.deals, list: [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])) };
+  return tagCount.list;
+}
+const TAGS_SHOWN = 14;   // the tag bar shows this many until 「全部 N 個標籤」 is pressed
+function toggleTag(t) {
+  const f = S.f;
+  f.tags = f.tags?.includes(t) ? f.tags.filter((x) => x !== t) : [...(f.tags || []), t];
+  S.tagsChanged?.();
+}
+// The tag bar's content; null when no Steam deal has tags. Picked tags stay in view even when they
+// are not among the most common ones. The number beside a tag is how many deals the list would show
+// with that tag picked too (as on the Steam store): counted in `list`, the deals shown now.
+function tagBar(list) {
+  const f = S.f, all = steamTags(), picked = f.tags || [];
+  if (!all.length) return null;
+  const n = new Map();
+  for (const d of list) for (const t of d.tags) n.set(t, (n.get(t) || 0) + 1);
+  const top = all.slice(0, f.allTags ? all.length : TAGS_SHOWN).map(([t]) => t);
+  const shown = [...picked.filter((t) => !top.includes(t)), ...top];
+  return h("div", { class: "tagbar", role: "group", "aria-label": "Steam 標籤篩選" },
+    h("span", { class: "tb-label" }, icon("tag"), "Steam 標籤"),
+    h("div", { class: "tb-chips" }, shown.map((t) => {
+      const on = picked.includes(t), count = n.get(t) || 0;
+      return h("button", { type: "button", class: `tchip ${on ? "on" : ""}${count ? "" : " zero"}`, "aria-pressed": String(on), "data-tag": t,
+        disabled: !on && !count, "aria-label": `${t}，${count} 款`, onclick: () => toggleTag(t) },
+        t, h("small", { "aria-hidden": "true" }, String(count)));
+    })),
+    h("div", { class: "tb-end" },
+      all.length > TAGS_SHOWN ? h("button", { type: "button", class: "linkish muted", "aria-expanded": String(!!f.allTags),
+        onclick: () => { f.allTags = !f.allTags; S.tagsChanged?.(); } }, f.allTags ? "收起" : `全部 ${all.length} 個標籤`) : null,
+      picked.length ? h("button", { type: "button", class: "linkish", onclick: () => { f.tags = []; S.tagsChanged?.(); } }, "清除標籤") : null));
+}
+
+// One giveaway in the list at the top of the deals page, a row: picture, name, 「Steam・剩 2 天」,
+// the price it had and 免費, and its state on a tag at the end. Claiming is in its details (openDeal).
+function freeRow(d) {
   const title = d.extra?.mystery ? "神秘遊戲（還沒公布）" : d.title;
   const over = ended(d);
   const badge = d.owned ? h("span", { class: "badge owned" }, ownedText(d))
@@ -279,13 +382,15 @@ function heroCard(d, main) {
   const when = over ? `${fmtTime(d.ends_at)} 已結束`
     : d.upcoming ? null
     : d.ends_at ? left(d.ends_at) : null;
-  return h("div", { class: `hero-card ${main ? "main" : ""}`, tabindex: 0, "data-click": "", onclick: () => openDeal(d),
-    title: d.ends_at && !d.upcoming ? `免費到 ${fmtTime(d.ends_at)}` : null, style: { backgroundImage: heroImage(d, main) } },
-    h("div", { class: "hero-shade" }), badge,
-    h("div", { class: "hero-txt" },
-      h("div", { class: "hero-title", title }, title),
-      h("div", { class: "hero-sub" }, [STORE[d.store] || d.store, d.kind !== "game" ? KIND[d.kind] : null, when,
-        d.owned_maybe && !d.owned ? "可能已擁有" : null].filter(Boolean).join("・"))));
+  return h("div", { class: `free-row ${over || d.owned ? "done" : ""}`, role: "listitem", tabindex: 0, "data-click": "", onclick: () => openDeal(d),
+    title: d.ends_at && !d.upcoming ? `免費到 ${fmtTime(d.ends_at)}` : null },
+    h("div", { class: "free-thumb" }, img(d.image)),
+    h("div", { class: "free-main" },
+      h("div", { class: "free-title", title }, title),
+      h("div", { class: "free-sub" }, [STORE[d.store] || d.store, d.kind !== "game" ? KIND[d.kind] : null, when,
+        d.owned_maybe && !d.owned ? "可能已擁有" : null].filter(Boolean).join("・"))),
+    h("div", { class: "free-price" }, d.price_original ? h("s", {}, d.original_text) : null, h("b", {}, "免費")),
+    badge);
 }
 
 // What the 「已擁有」 badge says: Steam's comes from the signed-in library; Epic's from the user's own
@@ -327,19 +432,12 @@ function epicOwnedBox(d) {
     h("button", { class: "btn small", style: { marginLeft: "10px" }, onclick: (e) => set(true, e.currentTarget) }, "我已經有了"));
 }
 
-function heroImage(d, main) {
-  if (!d.image) return "";
-  const big = main && d.store === "steam" && /\/header\.jpg/.test(d.image) ? d.image.replace(/\/header\.jpg/, "/capsule_616x353.jpg") : null;
-  return (big ? `url("${big}"), ` : "") + `url("${d.image}")`;
-}
-
-// The giveaways: cards of the same height, three to a row, the first a little wider; more than
-// three: every column the same width, so the second row lines up. Every one is shown (they are
-// not in the list below).
-function heroSection(frees) {
+// The giveaways: one panel above the deals, a row each. Every one is shown (they are not in the list below).
+function freeSection(frees) {
   if (!frees.length) return null;
-  return h("div", { class: `hero-grid n${Math.min(frees.length, 3)}${frees.length > 3 ? " more" : ""}`, role: "group", "aria-label": "限時免費" },
-    frees.map((d, i) => heroCard(d, i === 0)));
+  return h("section", { class: "free-list", "aria-label": "限時免費" },
+    h("div", { class: "free-head" }, icon("gift"), "限時免費", h("small", {}, `${frees.length} 款`)),
+    h("div", { class: "free-rows", role: "list" }, frees.map(freeRow)));
 }
 
 const SORTS = [["-discount_pct", "折扣最多"], ["price_final", "價格最低"], ["-review_pct", "好評率最高"],
@@ -427,22 +525,43 @@ VIEWS.deals = () => {
     .sort((a, b) => a.upcoming - b.upcoming || a.owned - b.owned || (a.ends_at || 0) - (b.ends_at || 0));
   const search = h("input", { type: "search", placeholder: "搜尋遊戲或標籤", value: f.q, "aria-label": "搜尋遊戲或標籤" });
   // every change redraws this page's own list (not whatever #deal-grid the document has)
-  const redraw = () => fillGrid(grid, out);
+  // every change of the list also counts the tags again (their numbers follow the other filters)
+  const redraw = () => { fillGrid(grid, out); drawTags(); };
   search.addEventListener("input", debounce(() => { f.q = search.value; redraw(); }, 200));
   const grid = h("div", { class: "grid", id: "deal-grid" });
   // 「隱藏已擁有」 when something can be owned: a Steam sign-in, or an Epic game marked as owned
   const filters = filterPanel(f, !!S.steam?.logged_in || S.deals.some((d) => d.owned), redraw);
+  // Steam tags, in a column left of the list: a pick redraws the column and the list (not the whole
+  // page), keeping the focus on the tag that was pressed when it is still there.
+  const tags = h("div", { class: "tagbar-box" });
+  const body = h("div", { class: "deal-body" }, tags, grid);
+  const drawTags = () => {
+    const bar = tagBar(gridNow?.grid === grid ? gridNow.list : filteredDeals());
+    tags.replaceChildren(...(bar ? [bar] : [])); body.classList.toggle("no-tags", !bar);
+  };
+  S.tagsChanged = () => {
+    const was = document.activeElement?.dataset?.tag;
+    redraw();
+    if (was) [...tags.querySelectorAll("[data-tag]")].find((b) => b.dataset.tag === was)?.focus();
+    else if (!tags.contains(document.activeElement)) tags.scrollIntoView?.({ block: "nearest" });
+  };
   // the order is not a filter: it stays in the title bar, right of 「篩選」
-  const sort = select(f.sort, SORTS, (v) => { f.sort = v; S.deals = sortDeals(S.deals, v); redraw(); });
+  const sort = select(f.sort, SORTS, (v) => {
+    const counted = tagCount.deals === S.deals;
+    f.sort = v; S.deals = sortDeals(S.deals, v);
+    if (counted) tagCount.deals = S.deals;   // the same deals in another order: the tags need no counting again
+    redraw();
+  });
   sort.setAttribute("aria-label", "排序");
   sort.id = "deal-sort";
   const out = h("div", {},
-    heroSection(frees),
+    freeSection(frees),
     h("div", { class: "section-title" }, "特價中", h("small", { id: "deal-count" }), h("span", { class: "grow" }),
       h("span", { class: "title-tools" }, h("div", { class: "search" }, icon("search"), search), filters.btn, sort)),
     filters.panel,
-    grid);
+    body);
   fillGrid(grid, out);
+  drawTags();
   return out;
 };
 
@@ -487,7 +606,7 @@ function fillGrid(grid, root, more = false) {
   gridNow = { grid, list, row };
   grid.replaceChildren(...(list.length ? cards
     : [h("div", { class: "empty", style: { gridColumn: "1/-1" } }, h("b", {}, "沒有符合篩選條件的特價"),
-        h("button", { class: "btn", onclick: () => { Object.assign(S.f, FILTER_DEFAULTS, { q: "" }); rerender(); } }, "清除篩選"))]));
+        h("button", { class: "btn", onclick: () => { Object.assign(S.f, FILTER_DEFAULTS, { q: "", tags: [] }); rerender(); } }, "清除篩選"))]));
   const c = $("#deal-count", root || document);
   const total = S.deals.filter((d) => !d.free_to_keep).length;
   if (c) c.textContent = list.length === total ? `${total} 款` : `顯示 ${list.length} 款，共 ${total} 款`;
@@ -1763,6 +1882,34 @@ VIEWS.activity = () => {
 };
 
 // ------------------------------------------------------------------ settings
+// 設定 → 外觀 → 背景: the kind, and 選擇圖片… / 移除圖片 for the user's own picture.
+function backgroundCtl(ui) {
+  const kind = bgKind(ui);
+  const pick = async (btn) => {
+    if (btn) btn.disabled = true;
+    try {
+      const r = await call("choose_background");
+      if (r?.ok) { S.hasBackground = true; S.ui = { ...S.ui, background: "custom", background_rev: r.rev }; applyTheme(); toast("已換上新的背景圖"); }
+    } catch {} finally { rerender(); }
+  };
+  const remove = async (btn) => {
+    btn.disabled = true;
+    try {
+      await call("remove_background");
+      S.hasBackground = false; S.ui = { ...S.ui, background: "stars", background_rev: 0 };
+      dropBackground(); applyTheme(); toast("已移除背景圖");
+    }
+    catch {} finally { rerender(); }
+  };
+  const choose = select(kind, BACKGROUNDS, (v) => {
+    if (v === "custom" && !S.hasBackground) { pick(null); return; }   // no picture saved: ask for one (cancel: back as it was)
+    saveUi({ background: v }).catch(() => rerender());
+  });
+  choose.setAttribute("aria-label", "背景");
+  return h("div", { class: "inline" }, choose,
+    kind === "custom" ? h("button", { class: "btn small", onclick: (e) => pick(e.currentTarget) }, "換一張…") : null,
+    kind === "custom" ? h("button", { class: "btn small plain", onclick: (e) => remove(e.currentTarget) }, "移除圖片") : null);
+}
 const ACCENTS = ["#a98bff", "#ff8a3d", "#ff5c8a", "#4c9dff", "#22c3b0", "#5cc96b"];
 
 VIEWS.settings = () => {
@@ -1814,6 +1961,7 @@ VIEWS.settings = () => {
       row("勿擾時段", "這段時間不跳通知，結束後一起送出", h("div", { class: "inline" }, qStart, "到", qEnd, quietSw))),
     group("外觀",
       row("主題", null, select(ui.theme || "system", [["system", "跟隨 Windows"], ["light", "淺色"], ["dark", "深色"]], (v) => saveUi({ theme: v }).catch(() => rerender()))),
+      row("背景", "自訂圖片：JPG、PNG、WebP 或 BMP，20 MB 以內", backgroundCtl(ui)),
       row("主色", null, accentCtl),
       row("特價卡片", null, select(ui.card_size || "normal", [["compact", "小（不顯示圖片）"], ["normal", "中"], ["large", "大"]], (v) => saveUi({ card_size: v }).catch(() => rerender())))),
     group("程式",
@@ -2592,7 +2740,7 @@ async function boot() {
   $("#scan-btn").addEventListener("click", () => startScan());
   const loaded = await bootLoad();
   S.info = loaded.info;
-  if (loaded.config) { S.config = loaded.config.config; S.ui = loaded.config.ui; }
+  if (loaded.config) { S.config = loaded.config.config; S.ui = loaded.config.ui; S.hasBackground = !!loaded.config.has_background; }
   applyTheme();
   const trouble = bootTrouble(loaded.failed, S.state?.config_error);
   if (trouble) showBootTrouble(trouble);

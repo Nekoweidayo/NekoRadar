@@ -1,5 +1,6 @@
-"""The accent colour is kept for three things: the main button, where you are in the menu, and links
-(plus the focus ring, which has to stand out). Everything else is drawn in the text colours."""
+"""The accent colour is kept for the main button, where you are in the menu, links, the picked Steam
+tags and the progress bars (plus the focus ring, which has to stand out). Everything else is drawn in
+the text colours."""
 import re
 import unittest
 from pathlib import Path
@@ -13,7 +14,9 @@ MAIN_BUTTON = (".btn.primary",)
 WHERE_YOU_ARE = (".nav.active",)
 LINKS = (".linkish", ".update-pill")
 FOCUS = (":focus",)   # :focus and :focus-visible
-ALLOWED = MAIN_BUTTON + WHERE_YOU_ARE + LINKS + FOCUS
+PICKED_TAGS = (".tchip.on", ".ctag.on")
+PROGRESS = ("#scan-progress .bar i", ".update-progress .bar i")   # not grey: the owner asked for colour there
+ALLOWED = MAIN_BUTTON + WHERE_YOU_ARE + LINKS + FOCUS + PICKED_TAGS + PROGRESS
 
 
 def rules():
@@ -31,7 +34,7 @@ class WhereTheAccentGoes(unittest.TestCase):
         self.assertEqual(strays, [])
 
     def test_it_is_still_used_where_it_should_be(self):
-        for selector in (".btn.primary", ".nav.active", ".linkish"):
+        for selector in (".btn.primary", ".nav.active", ".linkish", ".tchip.on", ".ctag.on", "#scan-progress .bar i"):
             self.assertIn("var(--accent)", body(selector), selector)
 
     def test_a_game_name_is_in_the_text_colour(self):

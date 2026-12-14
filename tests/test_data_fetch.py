@@ -33,7 +33,7 @@ class GetDataTest(unittest.TestCase):
             f"window.pywebview.api.data_endpoint = async () => {{ asked++; return {json.dumps(endpoint)}; }};",
             "let dataEndpoint = null, dataFellBack = false; const reported = [];",
             "window.pywebview.api.data_fallback = async (why) => { reported.push(why); return {}; };",
-            jsrun.function("getData", src),
+            jsrun.function("dataServer", src), jsrun.function("dataFetch", src), jsrun.function("getData", src),
         ])
 
     EP = {"url": "http://127.0.0.1:50123", "token": "T0KEN", "header": "X-NekoRadar-Token"}

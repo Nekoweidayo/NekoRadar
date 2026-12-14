@@ -127,7 +127,7 @@ class FilterPanel(unittest.TestCase):
         self.assertNotIn("pills(", view)                 # the chips are inside the panel only
         self.assertEqual(view.count("select("), 1)       # the one dropdown outside it: the order
         self.assertIn("select(f.sort, SORTS,", view)
-        self.assertIn('Object.assign(S.f, FILTER_DEFAULTS, { q: "" }); rerender();', jsrun.function("fillGrid"))
+        self.assertIn('Object.assign(S.f, FILTER_DEFAULTS, { q: "", tags: [] }); rerender();', jsrun.function("fillGrid"))
 
 
 @unittest.skipUnless(jsrun.NODE, "Node.js is not installed")
@@ -141,7 +141,8 @@ class Card(unittest.TestCase):
 
     def test_four_things(self):
         got = self.card(deal(ends_at=4102444800, ends_text="2100-01-01 08:00"))
-        self.assertEqual([k[0] for k in got["body"]], ["title", "price-row", "info"])   # three lines, no review or rule line
+        self.assertEqual([k[0] for k in got["body"]], ["title", "price-row", "info", "card-tags"])   # no review or rule line
+        self.assertEqual(got["body"][3][1], "動作")                          # its Steam tags (the first three)
         self.assertEqual(got["body"][0][1], "Dying Light")
         self.assertEqual(got["body"][1][1], "NT$ 79NT$ 790")
         self.assertRegex(got["body"][2][1], r"^Steam・剩 \d+ 天$")
@@ -183,13 +184,13 @@ class Card(unittest.TestCase):
 
 
 DEALS_PAGE = ["h", "span", "select", "pills", "filterCount", "filterPanel", "filteredDeals", "sortDeals", "dealMeta", "dealCard",
-              "heroCard", "heroImage", "heroSection", "fillGrid", "moreRow", "debounce"]
+              "freeRow", "freeSection", "ownedText", "fillGrid", "moreRow", "debounce", "steamTags", "toggleTag", "tagBar"]
 DEALS_STATE = """
 const S = { deals: [], f: { q: "", store: "all", kind: "game", min: 0, sort: "-discount_pct", matched: false, hideOwned: false },
             ui: { card_size: "normal" }, steam: { logged_in: true }, shown: 0 };
 const PAGE = 60, img = () => null, openDeal = () => {}, rerender = () => {}, ended = () => false, later = () => "",
       fmtTime = () => "", moreObserver = null, IntersectionObserver = undefined, debounce = (f) => f;
-let gridNow = null;
+let gridNow = null, tagCount = { deals: null, list: [] };
 let built = 0;
 const _dealCard = dealCard; dealCard = (d, c) => { built++; return _dealCard(d, c); };
 const elById = {}; const $ = (sel, root) => (root || document).all ? (root || document).all((k) => "#" + k.attrs.id === sel || "#" + k.id === sel)[0] : null;
@@ -200,7 +201,7 @@ def deals_page(script):
     src = jsrun.source()
     pieces = [jsrun.function(n, src) for n in DEALS_PAGE if n != "debounce"]
     view = jsrun.block("VIEWS.deals = () => {", src)
-    return jsrun.run("\n".join([FAKE_DOM, "const VIEWS = {};", *[jsrun.const(c, src) for c in CONSTS], SORTS,
+    return jsrun.run("\n".join([FAKE_DOM, "const VIEWS = {};", *[jsrun.const(c, src) for c in CONSTS + ["TAGS_SHOWN"]], SORTS,
                                 *[p.replace("function dealCard(", "let dealCard = function dealCard(", 1) if p.startswith("function dealCard(") else p for p in pieces],
                                 DEALS_STATE, view, script]))
 
@@ -252,22 +253,33 @@ class DealsPage(unittest.TestCase):
         self.assertEqual(got["normal"], ["card"] * 3)
         self.assertEqual(got["small"], ["card compact"] * 3)
 
-    def test_giveaways_are_cards_of_one_height_three_to_a_row(self):
-        for n, cls_ in ((1, "hero-grid n1"), (2, "hero-grid n2"), (3, "hero-grid n3"), (4, "hero-grid n3 more"), (5, "hero-grid n3 more")):
+    def test_giveaways_are_rows_in_one_panel(self):
+        for n in (1, 2, 5):
             got = deals_page(f"""S.deals = {json.dumps(self.deals(2, frees=n), ensure_ascii=False)};
-                const root = VIEWS.deals(); const g = cls(root, "hero-grid")[0];
-                done({{ cls: g.className, cards: cls(g, "hero-card").map((c) => [cls(c, "hero-title").map(text)[0], c.children.some((k) => k.className.startsWith("badge"))]),
-                        buttons: g.all((k) => k.tag === "button").length }});""")
-            self.assertEqual(got["cls"], cls_)
-            self.assertEqual([c[0] for c in got["cards"]], [f"Free {i}" for i in range(n)])   # every giveaway is shown
-            self.assertTrue(all(c[1] for c in got["cards"]))                    # the tag sits on the card itself
+                const root = VIEWS.deals(); const g = cls(root, "free-list")[0];
+                done({{ head: text(cls(g, "free-head")[0]), label: g.attrs["aria-label"],
+                        rows: cls(g, "free-row").map((r) => [text(cls(r, "free-title")[0]), text(cls(r, "free-price")[0]),
+                          r.children.filter((k) => k.className.startsWith("badge")).map(text), r.attrs.tabindex, r.attrs.role]),
+                        buttons: g.all((k) => k.tag === "button").length, cards: cls(root, "card").length }});""")
+            self.assertEqual(got["head"], f"限時免費{n} 款")
+            self.assertEqual(got["label"], "限時免費")
+            self.assertEqual([r[0] for r in got["rows"]], [f"Free {i}" for i in range(n)])   # every giveaway, in order
+            self.assertTrue(all(r[1] == "NT$ 790免費" for r in got["rows"]))                   # the price it had, then 免費
+            self.assertTrue(all(r[2] == ["限時免費"] for r in got["rows"]))                     # its state at the end
+            self.assertTrue(all(r[3:] == ["0", "listitem"] for r in got["rows"]))               # opens from the keyboard too
             self.assertEqual(got["buttons"], 0)                                 # claiming is in the details
+            self.assertEqual(got["cards"], 2)                                   # not in the list below
 
-    def test_css_gives_them_one_height(self):
+    def test_no_giveaways_no_panel(self):
+        got = deals_page(f"""S.deals = {json.dumps(self.deals(2), ensure_ascii=False)};
+            done(cls(VIEWS.deals(), "free-list").length);""")
+        self.assertEqual(got, 0)
+
+    def test_css_draws_the_rows(self):
         from test_tiles import rule
-        self.assertIn("grid-auto-rows: 150px", rule(".hero-grid"))
-        self.assertIn("1.5fr 1fr 1fr", rule(".hero-grid"))
-        self.assertIn("repeat(3, minmax(0, 1fr))", rule(".hero-grid.more"))   # a second row lines up with the first
+        self.assertIn("border-top: 3px solid var(--gold)", rule(".free-list"))
+        self.assertIn("display: flex", rule(".free-row"))
+        self.assertIn("aspect-ratio: 460 / 215", rule(".free-thumb"))
 
 
 if __name__ == "__main__":

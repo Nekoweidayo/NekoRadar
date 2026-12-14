@@ -9,6 +9,7 @@ import sqlite3
 import stat
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -103,6 +104,32 @@ class CheckRuns(unittest.TestCase):
             # the line found, and the rest of its check (only for the card's summary)
             self.assertEqual(got, [("source", all_scan, False), ("notify", all_notify, True)], kw)
 
+    def test_the_oldest_check_is_not_cut_in_half(self):
+        s = self.store()
+        for n, ts in ((5, 1000), (5, 2000)):
+            with at(s, ts), s.check_run():
+                for i in range(n):
+                    s.log_event("info", "source", f"檢查「S{i}」：找到 1 款")
+        evs = s.events(7)                                                # 5 of the newest check, 2 of the older one ...
+        self.assertEqual([e["ts"] for e in evs], [2000] * 5 + [1000] * 5)   # ... which comes whole
+        self.assertEqual(len({e["group"] for e in evs}), 2)
+        with mock.patch.object(Store, "FINISH_CHECK", 2):                # it goes on past what is read:
+            self.assertEqual([e["ts"] for e in s.events(7)], [2000] * 5)  # left out, not shown in part
+        self.assertEqual(len(s.events(7, show="scan")), 7)               # a filter reads lines, not checks
+
+    def test_a_line_on_its_own_inside_the_oldest_check_stays(self):
+        s = self.store()
+        with at(s, 1000), s.check_run():
+            s.log_event("info", "source", "檢查「A」：找到 1 款")
+            t = threading.Thread(target=lambda: s.log_event("info", "steam", "已登入 Steam：someone"))   # not in the check
+            t.start()
+            t.join()
+            s.log_event("info", "source", "檢查「B」：找到 1 款")
+        with at(s, 1000), s.check_run():
+            s.log_event("info", "source", "檢查「C」：找到 1 款")
+        got = [e["message"] for e in s.events(2)]                       # C, B ... and the rest of B's check
+        self.assertEqual(got, ["檢查「C」：找到 1 款", "檢查「B」：找到 1 款", "已登入 Steam：someone", "檢查「A」：找到 1 款"])
+
     def test_old_lines_are_dropped_with_their_checks(self):
         s = self.store()
         with at(s, 1000), s.check_run():
@@ -126,6 +153,9 @@ class CheckRuns(unittest.TestCase):
         self.assertEqual({e["kind"] for e in first}, {"source", "notify"})
         self.assertEqual(len({e["group"] for e in first}), 1)
         self.assertTrue(first[0]["group"].startswith("r"))
+        for e in first:                                                    # the number found is saved on its own
+            if e["kind"] == "source":
+                self.assertEqual(e["message"], f"檢查「{e['data']['source']}」：找到 {e['data']['found']} 款")
         app.scan()
         self.assertEqual(len({e["group"] for e in app.store.events(500)}), 2)   # the next scan is its own card
 
@@ -265,6 +295,75 @@ class OldDatabases(unittest.TestCase):
         self.assertEqual(len(evs), 3)
         self.assertEqual({e["group"] for e in evs}, {"t102"})
         self.assertIsNone(s.db.execute("SELECT 1 FROM sqlite_master WHERE name='event_runs'").fetchone())
+
+    def test_lines_each_close_to_the_last_are_one_check(self):
+        # 0, 100, 200, 300 s: no two more than GUESS_GAP apart, so one check, though it spans 300 s
+        s = self.open(self.make([(1000 + t, "info", "source", f"檢查「S{t}」：找到 1 款", None) for t in (0, 100, 200, 300)]))
+        self.assertEqual(groups(s), ["t1300"] * 4)
+        self.assertEqual(s.event_counts()["scan"], 1)                    # and the dropdown counts it once
+
+    def test_a_read_only_0_1_1_database_opens(self):
+        # 0.1.1 (the release before these tables): only events; the file can't be written to
+        path = self.make(OLD_LINES, store_mod.SCHEMA)   # 0.1.1's SCHEMA is this one without the side tables
+        os.chmod(path, stat.S_IREAD)
+        self.addCleanup(os.chmod, path, stat.S_IREAD | stat.S_IWRITE)
+        with self.assertLogs("nekoradar.store", "WARNING"):
+            s = self.open(path)
+        self.assertEqual([e["tag"] for e in reversed(s.events(500))], EXPECTED)    # sorted when read
+        self.assertEqual(s.event_counts()["all"], len(OLD_LINES))
+        self.assertEqual(s.side, {"event_tags", "event_runs"})                     # in memory for now
+        self.assertIsNone(s.db.execute("SELECT 1 FROM main.sqlite_master WHERE name IN ('event_tags', 'event_runs')").fetchone())
+        self.assertEqual(attention.pending(s, None, NOW), [])
+
+    def test_the_table_of_checks_while_another_program_holds_the_lock(self):
+        # as DamagedAndBusy in test_activity_filter: a short wait, a warning, and the lines grouped by time
+        path = self.make(OLD_LINES[:3], store_mod.SCHEMA + TAGS_SCHEMA.replace(OLD_SCHEMA, ""))
+        other = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(other.close)
+        other.execute("BEGIN IMMEDIATE")
+        began = time.monotonic()
+        with self.assertLogs("nekoradar.store", "WARNING") as logs:
+            s = self.open(path)
+        self.assertLess(time.monotonic() - began, 2)
+        self.assertIn("event_runs", "\n".join(logs.output))
+        self.assertEqual(s.db.execute("PRAGMA busy_timeout").fetchone()[0], 5000)
+        self.assertEqual({e["group"] for e in s.events()}, {"t102"})
+        self.assertIsNone(s.db.execute("SELECT 1 FROM main.sqlite_master WHERE name='event_runs'").fetchone())
+        other.execute("ROLLBACK")
+        s.close()
+        s = self.open(path)                                              # free again: made this time
+        self.assertIsNotNone(s.db.execute("SELECT 1 FROM main.sqlite_master WHERE name='event_runs'").fetchone())
+
+    def test_not_even_a_table_in_memory(self):
+        # neither the file nor this connection can make the tables: the lines are still read and written
+        real = sqlite3.connect
+
+        class NoTables:
+            def __init__(self, *a, **kw):
+                object.__setattr__(self, "_c", real(*a, **kw))
+            def execute(self, sql, *a):
+                if sql.lstrip().upper().startswith("CREATE") and ("event_tags" in sql or "event_runs" in sql):
+                    raise sqlite3.OperationalError("attempt to write a readonly database")
+                return self._c.execute(sql, *a)
+            def __getattr__(self, k):
+                return getattr(self._c, k)
+            def __setattr__(self, k, v):
+                setattr(self._c, k, v)
+            def __enter__(self):
+                return self._c.__enter__()
+            def __exit__(self, *a):
+                return self._c.__exit__(*a)
+
+        path = self.make(OLD_LINES[:3])
+        with mock.patch.object(store_mod.sqlite3, "connect", NoTables), self.assertLogs("nekoradar.store", "WARNING") as logs:
+            s = self.open(path)
+        self.assertEqual(s.side, set())
+        self.assertEqual(len(logs.output), 4, logs.output)               # each table: the file, then memory
+        self.assertEqual([e["tag"] for e in reversed(s.events())], EXPECTED[:3])
+        with at(s, 5000), s.check_run():
+            s.log_event("info", "source", "檢查「A」：找到 1 款", {"found": 1, "source": "A"})
+        self.assertEqual(s.events(1)[0]["tag"], "scan")
+        self.assertEqual(s.event_counts()["all"], 4)
 
     def test_opening_an_up_to_date_database_writes_nothing(self):
         path = self.make(OLD_LINES[:3], TAGS_SCHEMA)
@@ -716,6 +815,19 @@ class Summary(unittest.TestCase):
         self.assertEqual(summary([odd]), ["壞掉的資料", [], ""])
 
 
+    def test_already_owned_is_not_a_claim(self):
+        # 「已經擁有，不用領取」: nothing was done, so no 「領取」 and no green dot
+        self.assertEqual(summary(FIVE + [owned()]), ["1 款已擁有・找到 1,324 款", [], ""])
+        self.assertEqual(summary([claimed(), owned()]), ["領取 1 款・1 款已擁有", ["領取 1 款"], "good"])
+
+    def test_the_count_is_what_the_line_saved(self):
+        # new lines keep the number in data; the text is only read for lines from before that
+        saved = {**source("Steam 特價", 0), "message": "隨便一行字", "data": {"found": 1234, "source": "Steam 特價"}}
+        self.assertEqual(summary([saved]), ["找到 1,234 款，沒有新的", [], ""])
+        got = page(f"done(logSource({json.dumps(saved, ensure_ascii=False)}));")
+        self.assertEqual(got, "Steam 特價 1,234 款")
+
+
 @unittest.skipUnless(jsrun.NODE, "Node.js is not installed")
 class Timeline(unittest.TestCase):
     def test_days_checks_and_single_lines(self):
@@ -726,6 +838,20 @@ class Timeline(unittest.TestCase):
             done(days.map((d) => [d.label, d.entries.map((x) => x.id ? [x.id, x.evs.length, x.sum.parts.map((p) => p[0]).join("・")] : [null, x.ev.message])]));""")
         self.assertEqual(got, [["今天", [["r2", 6, "通知 2 款・找到 1,324 款"], [None, "已登入 Steam：someone"]]],
                                ["12/12", [["t9", 1, "找到 998 款，沒有新的"]]]])
+
+    def test_a_check_reads_the_same_under_every_filter(self):
+        # with 「失敗或錯誤」 only the failed line is what was asked for (hit), but the card is summed up
+        # from the whole check, so its colour and words are the ones 「全部」 shows
+        failed = {"level": "error", "kind": "source", "tag": "scan", "message": "檢查「Epic 免費遊戲」失敗：連不上", "data": None}
+        whole = run_of("r5", 0, [failed, source("Steam 特價", 1000), notify("好評", ["A"])])
+        narrowed = [{**e, "hit": e["level"] == "error"} for e in whole]
+        got = page(f"""const one = (evs) => {{ const r = logTimeline(evs, noon)[0].entries[0];
+                return [r.sum.parts.map((p) => p[0]).join("・"), r.sum.dot, r.shown.map((e) => e.message)]; }};
+            done([one({json.dumps(whole, ensure_ascii=False)}), one({json.dumps(narrowed, ensure_ascii=False)})]);""")
+        everything, errors = got
+        self.assertEqual(everything[:2], ["通知 1 款・1 項失敗・找到 1,000 款", "bad"])
+        self.assertEqual(errors[:2], everything[:2])
+        self.assertEqual(errors[2], ["檢查「Epic 免費遊戲」失敗：連不上"])     # inside the card: only what was looked for
 
     def test_lines_of_a_check_need_not_be_next_to_each_other(self):
         # a sign-in written by another thread in the middle of a check: the check is still one card
@@ -873,6 +999,67 @@ class AttentionBox(unittest.TestCase):
     def test_a_list_that_cannot_be_read_stays_away(self):
         got = self.box("await box.load(); done([box.hidden, toasts]);", fail="attention")
         self.assertEqual(got, [True, []])
+
+
+def activity_page(script, log_filter="claimed"):
+    """VIEWS.activity with its real helpers; window.pywebview is a fake that records what was asked."""
+    import re
+    src = jsrun.source()
+    log_filters = re.search(r"^const LOG_FILTERS = \[.*?\]\];$", src, re.M | re.S).group(0)
+    hints = re.search(r"^const LOG_HINTS = \{.*?^\};$", src, re.M | re.S).group(0)
+    names = ["logFilter", "logWords", "logEmpty", "logOptionLabel", "logPaint", "fetchLog", "loadLog", "retryLog",
+             "logRefocus", "pickLog", "refreshViewAfterScan"]
+    return page("\n".join([log_filters, hints, jsrun.const("LOG_LIMIT", src), jsrun.const("logName", src),
+                           *[jsrun.function(n, src) for n in names], f"""
+        const VIEWS = {{}}; let reloadLog = null; const now = () => noon; const debounce = (f) => f;
+        const saved = []; const saveUi = async (p) => {{ saved.push(p); }};
+        const steamLogin = () => {{}}, refreshSteam = async () => {{}}, rerender = () => {{}};
+        const $ = () => null;
+        document.activeElement = null; document.body = new Node("body");
+        Object.defineProperty(Node.prototype, "options", {{ get() {{ return this.children; }} }});   // a <select>'s choices
+        const asked = [];
+        const answers = {{ events: () => [{{ ts: noon, level: "info", kind: "source", tag: "scan", message: "檢查「A」：找到 1 款",
+                                             data: {{ found: 1, source: "A" }}, group: "r1", hit: true }}],
+                          event_counts: () => ({{ counts: {{ all: 1, scan: 1 }} }}),
+                          attention: () => ({{ items: [] }}) }};
+        const logAsk = async (name, ...a) => {{ asked.push(name); return answers[name](...a); }};
+        let S = {{ ui: {{ log_filter: {json.dumps(log_filter)} }}, view: "activity" }};
+        const settle = () => new Promise((r) => setTimeout(r, 0));
+        """, jsrun.block("VIEWS.activity = () => {", src), script]))
+
+
+@unittest.skipUnless(jsrun.NODE, "Node.js is not installed")
+class ActivityPage(unittest.TestCase):
+    """The page itself, put together from the pieces above."""
+
+    def test_the_dropdown_shows_the_filter_in_use(self):
+        got = activity_page("""const root = VIEWS.activity(); await settle();
+            const filter = root.all((k) => k.tag === "select")[0];
+            const first = filter.value;
+            filter.on.change({ target: { value: "error" } }); await settle();
+            done([first, filter.value, S.log.show, saved]);""")
+        self.assertEqual(got, ["claimed", "error", "error", [{"log_filter": "error"}]])
+
+    def test_a_saved_filter_that_no_longer_exists_shows_all(self):
+        got = activity_page("""const root = VIEWS.activity(); await settle();
+            done(root.all((k) => k.tag === "select")[0].value);""", log_filter="epic")
+        self.assertEqual(got, "all")
+
+    def test_a_finished_scan_reads_what_needs_you_again(self):
+        got = activity_page("""VIEWS.activity(); await settle();
+            const before = asked.filter((n) => n === "attention").length;
+            refreshViewAfterScan(); await settle();
+            done([before, asked.filter((n) => n === "attention").length, asked.filter((n) => n === "events").length]);""")
+        self.assertEqual(got, [1, 2, 2])
+
+    def test_a_card_is_filled_once(self):
+        got = page(f"""const evs = {json.dumps(run_of("r1", 0, FIVE + [notify("好評", ["A", "B"])]), ensure_ascii=False)};
+            let built = 0; const real = runBody; runBody = (e) => {{ built++; return real(e); }};
+            const root = h("div", {{}}, timelineView(evs, noon, new Set(), false));
+            const head = cls(root, "run-head")[0], body = cls(root, "run-body")[0];
+            head.click(); const kids = body.kids.slice(); head.click(); head.click();
+            done([built, body.kids.length === kids.length && body.kids.every((k, i) => k === kids[i]), body.hidden]);""")
+        self.assertEqual(got, [1, True, False])   # opened, closed and opened again: built the first time only
 
 
 @unittest.skipUnless(jsrun.NODE, "Node.js is not installed")

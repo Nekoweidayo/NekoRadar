@@ -84,6 +84,7 @@ class Store:
         self.side = {name for name, cols in SIDE_TABLES.items() if self._add_table(name, cols, have)}
         self.tagged = tagged_sql(self.side)
         self.by_run = tagged_sql(self.side, by_run=True)
+        self.tags_only = tagged_sql(self.side - {"event_runs"})   # (for counting: which check is not needed)
         self._add_event_tags()
 
     def _add_deal_sources(self) -> None:
@@ -421,7 +422,9 @@ class Store:
         """How many lines each filter shows, for the chips."""
         where, args = _event_where("all", q)
         out = dict.fromkeys(EVENT_FILTERS, 0)
-        for r in self.db.execute(f"SELECT tag, (level = 'error' OR tag = 'failed') AS bad, COUNT(*) AS n FROM {self.tagged} {where} "
+        if where:
+            return self._count_found(where, args, out)
+        for r in self.db.execute(f"SELECT tag, (level = 'error' OR tag = 'failed') AS bad, COUNT(*) AS n FROM {self.tags_only} {where} "
                                  "GROUP BY tag, bad", args):
             out["all"] += r["n"]
             out["error"] += r["n"] if r["bad"] else 0  # same as EVENT_FILTERS["error"]
@@ -430,19 +433,42 @@ class Store:
         out["scan"] = self._count_checks(where, args)
         return out
 
+    def _count_found(self, where: str, args: tuple, out: dict[str, int]) -> dict[str, int]:
+        """event_counts for a search: the search (the slow part) runs once, over every line, and
+        what it found is counted here, checks the way _count_checks does."""
+        runs, last = set(), None
+        for tag, bad, run, ts in self.db.execute(
+                f"SELECT tag, (level = 'error' OR tag = 'failed'), run, ts FROM {self.tagged} {where} ORDER BY ts DESC", args):
+            out["all"] += 1
+            out["error"] += 1 if bad else 0
+            if tag == "scan":
+                if run is not None:
+                    runs.add(run)
+                else:
+                    out["scan"] += 1 if last is None or last - ts > GUESS_GAP else 0
+                    last = ts
+            elif tag in out and tag not in ("all", "error"):
+                out[tag] += 1
+        out["scan"] += len(runs)
+        return out
+
     def _count_checks(self, where: str, args: tuple) -> int:
         """How many checks the 「檢查」 filter shows (a check writes one line per source): the
-        recorded ones, plus the older lines grouped by time the way _group_events does."""
-        cond = f"{where} AND tag = 'scan'" if where else "WHERE tag = 'scan'"
-        runs, n, last = set(), 0, None   # one read of the lines (newest first), both kinds counted
-        for run, ts in self.db.execute(f"SELECT run, ts FROM {self.tagged} {cond} ORDER BY ts DESC", args):
-            if run is not None:
-                runs.add(run)
-                continue
+        recorded ones (COUNT DISTINCT of their run), plus the older lines grouped by time the way
+        _group_events does. 「tag = 'scan'」 comes first, so a search only looks at those lines."""
+        cond = f"WHERE tag = 'scan' AND {where[len('WHERE '):]}" if where else "WHERE tag = 'scan'"
+        n, old = 0, f"SELECT ts FROM {self.tags_only} {cond} ORDER BY ts DESC"
+        if "event_runs" in self.side:
+            n = self.db.execute(f"SELECT COUNT(DISTINCT r.run) FROM event_runs r JOIN {self.tags_only} e "
+                                f"ON e.id = r.id AND e.ts = r.ts {cond}", args).fetchone()[0]
+            old = (f"SELECT ts FROM {self.tags_only} e {cond} AND NOT EXISTS "
+                   "(SELECT 1 FROM event_runs r WHERE r.id = e.id AND r.ts = e.ts) ORDER BY ts DESC")
+        last = None
+        for (ts,) in self.db.execute(old, args):
             if last is None or last - ts > GUESS_GAP:
                 n += 1
             last = ts
-        return n + len(runs)
+        return n
 
     @locked
     def notified_keys(self) -> dict[str, list[str]]:

@@ -132,6 +132,31 @@ class CheckRuns(unittest.TestCase):
             self.assertEqual([e["ts"] for e in s.events(7)], [2000] * 5)  # it goes on past what is read: left out, not shown in part
         self.assertEqual(len(s.events(7, show="scan")), 7)               # a filter reads lines, not checks
 
+    def test_a_line_on_its_own_at_the_end_of_what_was_read_does_not_end_the_check(self):
+        # the older check: A, a sign-in (another thread, on its own), B, C ... read up to the sign-in
+        s = self.store()
+        with at(s, 1000), s.check_run():
+            s.log_event("info", "source", "檢查「A」：找到 1 款")
+            t = threading.Thread(target=lambda: s.log_event("info", "steam", "已登入 Steam：someone"))
+            t.start()
+            t.join()
+            s.log_event("info", "source", "檢查「B」：找到 1 款")
+            s.log_event("info", "source", "檢查「C」：找到 1 款")
+        with at(s, 2000), s.check_run():
+            s.log_event("info", "source", "檢查「D」：找到 1 款")
+        # limit 2: D, C | read 2 more: B, sign-in. A is past what was read.
+        with mock.patch.object(Store, "FINISH_SOON", 2), mock.patch.object(Store, "FINISH_CHECK", 2):
+            self.assertEqual([e["message"][3] for e in s.events(2)], ["D"])                 # left out, not cut
+        with mock.patch.object(Store, "FINISH_SOON", 2), mock.patch.object(Store, "FINISH_CHECK", 4):
+            self.assertEqual([e["message"][3] for e in s.events(2)], ["D", "C", "B", " ", "A"])  # read on: whole
+        # the pure pieces: a line on its own at the end (or just before the limit) keeps the check open
+        evs = [{"group": "r2"}, {"group": "r1"}, {"group": None}, {"group": "r1"}, {"group": None}]
+        self.assertTrue(store_mod._check_goes_on(evs, 2, 5))
+        self.assertEqual(store_mod._finish_last_check(evs, 2, 5), [{"group": "r2"}])
+        evs = [{"group": "r2"}, {"group": "r1"}, {"group": None}, {"group": "r1"}, {"group": "r0"}]
+        self.assertFalse(store_mod._check_goes_on(evs, 3, 5))                          # cut at the lone line: r1 still finished
+        self.assertEqual(store_mod._finish_last_check(evs, 3, 5), evs[:4])
+
     def test_a_line_on_its_own_inside_the_oldest_check_stays(self):
         s = self.store()
         with at(s, 1000), s.check_run():

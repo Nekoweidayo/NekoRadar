@@ -33,17 +33,20 @@ CREATE TABLE IF NOT EXISTS deal_sources (key TEXT, source TEXT, PRIMARY KEY (key
 CREATE TABLE IF NOT EXISTS events (ts INTEGER, level TEXT, kind TEXT, message TEXT, data TEXT);
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
 """
-# SCHEMA is what 0.1.1 made. Every table added since is made by Store._add_table, not in SCHEMA:
-# a database from before it that can't be written to (read-only, or another program holding the
-# write lock) still opens, with a table that lives only in this connection standing in.
-# The marks of 「我已經有了」 (epic_owned.py):
+# SCHEMA is what 0.1.1 made. Every table added since is made by Store._add_table, not in SCHEMA,
+# so a database from before it that can't be written to (read-only, or another program holding the
+# write lock) still opens.
+# The marks of 「我已經有了」 (epic_owned.py). When they can't be made at the start there is no
+# stand-in: until they exist they read as empty, and the first mark makes them (EpicOwned._write)
+# or says it could not. A table only in memory would lose the user's marks when the program closes.
 NEWER_TABLES = {"epic_owned_manual": "(ns TEXT, offer TEXT, title TEXT, ts INTEGER, PRIMARY KEY (ns, offer))",
                 "epic_owned_library": "(ns TEXT, item TEXT, PRIMARY KEY (ns, item))",
                 "epic_owned_meta": "(k TEXT PRIMARY KEY, v INTEGER)"}
 # Tables beside events, keyed by a line's rowid and ts, so versions that only know events can still
 # write to it: which filter a line belongs to (event_tags) and which check it was written in
-# (event_runs). Made like NEWER_TABLES; when neither the file nor this connection can have one, the
-# lines are read without it (tagged_sql).
+# (event_runs). Made like NEWER_TABLES, but when the file can't have one a table that lives only in
+# this connection stands in (losing it loses nothing: lines without an entry are worked out when
+# read); when not even that can be made, the lines are read without it (tagged_sql).
 SIDE_TABLES = {"event_tags": "(id INTEGER PRIMARY KEY, ts INTEGER, tag TEXT)",
                "event_runs": "(id INTEGER PRIMARY KEY, ts INTEGER, run INTEGER)"}
 KEEP_EVENTS = 60 * 86400
@@ -76,7 +79,7 @@ class Store:
         except sqlite3.Error:
             have = set()
         for name, cols in NEWER_TABLES.items():
-            self._add_table(name, cols, have)
+            self._add_table(name, cols, have, stand_in=False)
         # the side tables this connection can read and write (in the file, or only in this connection)
         self.side = {name for name, cols in SIDE_TABLES.items() if self._add_table(name, cols, have)}
         self.tagged = tagged_sql(self.side)
@@ -106,14 +109,14 @@ class Store:
         finally:
             self.db.execute(f"PRAGMA busy_timeout = {self._wait_ms}")
 
-    def _add_table(self, name: str, cols: str, have: set[str]) -> bool:
+    def _add_table(self, name: str, cols: str, have: set[str], stand_in: bool = True) -> bool:
         """Make a table of NEWER_TABLES or SIDE_TABLES when the database is from before it. False
         when there is no table of that name to use (for a side table: the lines are then read
         without it, see tagged_sql). Never stops the database from opening.
 
-        When the file can't be written to, a table of the same name that lives only in this
-        connection stands in (what is written there is gone when the program closes); the next
-        start makes the real one. have: the tables the file has."""
+        stand_in: when the file can't be written to, a table of the same name that lives only in
+        this connection stands in (what is written there is gone when the program closes); the
+        next start makes the real one. Only for SIDE_TABLES. have: the tables the file has."""
         if name in have:
             return True  # already there: no write, so a read-only or busy database opens as it is
         try:
@@ -121,6 +124,9 @@ class Store:
                 self.db.execute(f"CREATE TABLE IF NOT EXISTS main.{name} {cols}")
             return True
         except sqlite3.Error as e:
+            if not stand_in:
+                log.warning("沒辦法在資料庫加上 %s，用到時再建：%s", name, e)
+                return False
             log.warning("沒辦法在資料庫加上 %s，這次先在記憶體裡代替：%s", name, e)
         try:
             self.db.execute(f"CREATE TEMP TABLE IF NOT EXISTS {name} {cols}")
@@ -583,26 +589,35 @@ def _spans(stamps: list[int], around: int) -> list[tuple[int, int]]:
     return [(a, b) for a, b in out]
 
 
+def _cut_check(evs: list[dict[str, Any]], limit: int) -> tuple[Any, int, bool]:
+    """The check the limit cuts: (its group, the index of its last line read, whether it may go on
+    past what was read). That is the check of the last line within the limit that has one (lines on
+    their own, like a sign-in during the check, don't end it); it may go on when nothing but lines
+    on their own come after its last line. (None, -1, False) when no check is cut."""
+    last = next((e.get("group") for e in reversed(evs[:limit]) if e.get("group") is not None), None)
+    if last is None or len(evs) <= limit:
+        return None, -1, False
+    end = max(i for i, e in enumerate(evs) if e.get("group") == last)
+    return last, end, all(e.get("group") is None for e in evs[end + 1:])
+
+
 def _check_goes_on(evs: list[dict[str, Any]], limit: int, asked: int) -> bool:
-    """The check the limit cuts runs on to the last line read, and there may be more of it."""
-    if limit <= 0 or len(evs) < asked or len(evs) <= limit:
-        return False
-    last = evs[limit - 1].get("group")
-    return last is not None and evs[-1].get("group") == last
+    """The check the limit cuts may have more lines than were read."""
+    return limit > 0 and len(evs) >= asked and _cut_check(evs, limit)[2]
 
 
 def _finish_last_check(evs: list[dict[str, Any]], limit: int, asked: int) -> list[dict[str, Any]]:
-    """The first `limit` lines (newest first), plus the rest of the check the last of them is in,
-    so its card is whole. When the check goes on past what was read (more than `asked` lines),
-    it is left out instead: a card that says less than happened would be wrong. Lines on their
-    own in between (a sign-in during the check) stay; nothing is reordered."""
+    """The first `limit` lines (newest first), plus the rest of the check the limit cuts, so its
+    card is whole. When the check may go on past what was read (`asked` lines were read and
+    nothing but lines on their own come after it), it is left out instead: a card that says less
+    than happened would be wrong. Lines on their own in between (a sign-in during the check) stay;
+    nothing is reordered."""
     if len(evs) <= limit:
         return evs
-    last = evs[limit - 1].get("group")
+    last, end, open_end = _cut_check(evs, limit)
     if last is None:
         return evs[:limit]
-    end = max(i for i, e in enumerate(evs) if e.get("group") == last)
-    if end < len(evs) - 1 or len(evs) < asked:
+    if not open_end or len(evs) < asked:
         # lines on their own in between stay where they are; another check's would be a part of it
         return evs[:limit] + [e for e in evs[limit:end + 1] if e.get("group") in (last, None)]
     kept = [e for e in evs[:limit] if e.get("group") != last]

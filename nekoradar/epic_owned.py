@@ -101,22 +101,36 @@ class EpicOwned:
 
     def __init__(self, store):
         self.store = store
+        self._tables = False   # the tables are in the database file (Store made them, or _write did)
         try:
             self._migrate()
-        except sqlite3.OperationalError as e:
-            # e.g. the database stayed locked past the Store's timeout. The old list stays where
-            # it is and the next EpicOwned (next start, next button press) moves it.
+        except (sqlite3.Error, ValueError) as e:
+            # e.g. the database stayed locked past the Store's timeout, or can't be written to (so
+            # the tables can't be made). The old list stays where it is and the next EpicOwned
+            # (next start, next button press) moves it.
             log.warning("could not move the old Epic owned list yet: %s", type(e).__name__)
 
     # ------------------------------------------------ writing
     @contextmanager
     def _write(self) -> Iterator[Any]:
         """One write transaction. BEGIN IMMEDIATE takes the database's write lock up front, so
-        another process waits (the Store's busy timeout) instead of failing halfway."""
+        another process waits (the Store's busy timeout) instead of failing halfway.
+
+        The tables are made here when the Store could not make them at the start (the database
+        was busy or read-only then), in the file itself: never a table that would be gone when the
+        program closes. When that fails too, the mark is not saved and the caller is told."""
+        from .store import NEWER_TABLES
         db = self.store.db
         with self.store.lock:
             db.execute("BEGIN IMMEDIATE")
             try:
+                if not self._tables:
+                    try:
+                        for name, cols in NEWER_TABLES.items():   # (all of them are this list's)
+                            db.execute(f"CREATE TABLE IF NOT EXISTS main.{name} {cols}")
+                    except sqlite3.Error as e:
+                        raise ValueError(f"沒辦法把 Epic 已擁有的標記存進資料庫，請稍後再試（{type(e).__name__}）") from e
+                    self._tables = True
                 yield db
             except BaseException:
                 db.rollback()
@@ -128,8 +142,18 @@ class EpicOwned:
         db.execute("INSERT INTO epic_owned_meta (k, v) VALUES ('rev', 1) "
                    "ON CONFLICT(k) DO UPDATE SET v = v + 1")
 
+    def _ready(self) -> bool:
+        """Are the tables there to read? Until they are, nothing is marked (see store.NEWER_TABLES)."""
+        if not self._tables:
+            with self.store.lock:
+                n = self.store.db.execute("SELECT COUNT(*) FROM main.sqlite_master WHERE type='table' AND name IN "
+                                          "('epic_owned_manual', 'epic_owned_library', 'epic_owned_meta')").fetchone()[0]
+            self._tables = n == 3
+        return self._tables
+
     def _migrate(self) -> None:
-        """Move the list a 0.1.x test build kept as one kv value into the tables."""
+        """Move the list a 0.1.x test build kept as one kv value into the tables. The kv value is
+        only removed in the same step that wrote the tables in the database file (_write)."""
         with self.store.lock:
             if self.store.db.execute("SELECT 1 FROM kv WHERE k=?", (OLD_KV_KEY,)).fetchone() is None:
                 return
@@ -164,6 +188,8 @@ class EpicOwned:
 
     def rev(self) -> int:
         """Goes up with every change, so an open window knows to draw the deals again."""
+        if not self._ready():
+            return 0
         with self.store.lock:
             row = self.store.db.execute("SELECT v FROM epic_owned_meta WHERE k='rev'").fetchone()
         return int(row["v"]) if row else 0
@@ -205,6 +231,8 @@ class EpicOwned:
 
     def manual(self) -> list[dict[str, Any]]:
         """The marks, newest first: [{key, title, ts}], key = "<namespace>:<offer id>"."""
+        if not self._ready():
+            return []
         with self.store.lock:
             rows = self.store.db.execute(
                 "SELECT ns, offer, title, ts FROM epic_owned_manual ORDER BY ts DESC, title").fetchall()
@@ -231,11 +259,15 @@ class EpicOwned:
 
     def has_library(self) -> bool:
         """Has a source filled the library section? (Then what it doesn't list is not owned.)"""
+        if not self._ready():
+            return False
         with self.store.lock:
             return self.store.db.execute("SELECT 1 FROM epic_owned_meta WHERE k='library_ts'").fetchone() is not None
 
     def library_info(self) -> dict[str, Any] | None:
         """{ts, count} of the library section, or None when no source filled it."""
+        if not self._ready():
+            return None
         with self.store.lock:
             row = self.store.db.execute("SELECT v FROM epic_owned_meta WHERE k='library_ts'").fetchone()
             if row is None:
@@ -246,7 +278,7 @@ class EpicOwned:
     # ------------------------------------------------ lookup
     def lookup(self, deal: Deal) -> Owned:
         pair = ids(deal)
-        if pair is None:
+        if pair is None or not self._ready():
             return Owned()
         ns, offer = pair
         q = self.store.db.execute

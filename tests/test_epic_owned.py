@@ -321,6 +321,68 @@ class RealLockTest(unittest.TestCase):
                 holder.close()
 
 
+class TablesMadeLaterTest(unittest.TestCase):
+    """A database from before these tables (0.1.1) that is busy or read-only when the app starts:
+    the marks are never kept in a table that would be gone when the program closes."""
+
+    V0_1_1 = ("CREATE TABLE deals (key TEXT PRIMARY KEY, store TEXT, source TEXT, data TEXT, first_seen INTEGER, "
+              "last_seen INTEGER, active INTEGER DEFAULT 1); CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT, ts INTEGER);"
+              "CREATE TABLE prices (key TEXT, ts INTEGER, price_final REAL, price_original REAL, discount_pct INTEGER, currency TEXT);"
+              "CREATE INDEX prices_key ON prices(key, ts); CREATE TABLE notified (rule TEXT, key TEXT, ts INTEGER, "
+              "price_final REAL, ends_at INTEGER, upcoming INTEGER, PRIMARY KEY (rule, key));"
+              "CREATE TABLE deal_sources (key TEXT, source TEXT, PRIMARY KEY (key, source));"
+              "CREATE TABLE events (ts INTEGER, level TEXT, kind TEXT, message TEXT, data TEXT);"
+              "CREATE INDEX events_ts ON events(ts);")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = Path(tmp.name) / "nekoradar.db"
+        con = sqlite3.connect(self.db)
+        con.executescript(self.V0_1_1)
+        con.execute("INSERT INTO kv VALUES (?, ?, 0)", (epic_owned.OLD_KV_KEY, json.dumps({"manual": {"ns9:o9": {"title": "Old", "ts": 5}}})))
+        con.commit()
+        con.close()
+
+    def tables(self, store):
+        return sorted(r[0] for r in store.db.execute(
+            "SELECT name FROM sqlite_master WHERE name LIKE 'epic_owned%' UNION ALL "
+            "SELECT name FROM sqlite_temp_master WHERE name LIKE 'epic_owned%'"))
+
+    def test_busy_at_the_start_then_marked_and_still_there_after_a_restart(self):
+        holder = sqlite3.connect(str(self.db), isolation_level=None)
+        holder.execute("BEGIN IMMEDIATE")
+        with self.assertLogs("nekoradar", "WARNING"):
+            s = Store(self.db, timeout=0.1)
+            book = EpicOwned(s)                                    # can't move the old list yet: it stays
+        self.assertEqual(self.tables(s), [])                       # no stand-in in memory
+        self.assertEqual((book.manual(), book.rev(), book.has_library(), book.lookup(offer()).owned), ([], 0, False, False))
+        holder.execute("ROLLBACK")
+        holder.close()
+        self.assertTrue(book.mark(offer()))                        # the first mark makes the tables, in the file
+        self.assertEqual(self.tables(s), ["epic_owned_library", "epic_owned_manual", "epic_owned_meta"])
+        s.close()
+        s = Store(self.db)
+        again = EpicOwned(s)                                       # the old list moves now, next to the mark
+        self.assertEqual(sorted(m["key"] for m in again.manual()), ["ns1:offer1", "ns9:o9"])
+        self.assertIsNone(s.get(epic_owned.OLD_KV_KEY))
+        s.close()
+
+    def test_read_only_the_mark_says_it_was_not_saved(self):
+        os.chmod(self.db, 0o444)
+        self.addCleanup(os.chmod, self.db, 0o666)
+        with self.assertLogs("nekoradar", "WARNING"):
+            s = Store(self.db)
+            book = EpicOwned(s)
+        self.addCleanup(s.close)
+        with self.assertRaises(ValueError) as e:
+            book.mark(offer())
+        self.assertIn("沒辦法把 Epic 已擁有的標記存進資料庫", str(e.exception))
+        self.assertEqual(self.tables(s), [])
+        self.assertIsNotNone(s.get(epic_owned.OLD_KV_KEY))         # the old list is not lost either
+        self.assertEqual(book.manual(), [])
+
+
 class FakeWinreg:
     """Just enough of winreg for protocol.py, kept in a dict: tests never touch the real registry."""
     HKEY_CURRENT_USER, REG_SZ = "HKCU", 1

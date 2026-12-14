@@ -186,6 +186,16 @@ class OldDatabase(unittest.TestCase):
         self.assertEqual(ts("登入失效"), [110])
         self.assertEqual(s.event_counts("Steam")["login"], 2)
 
+    def test_with_a_search_each_count_is_the_lines_its_filter_shows(self):
+        # a search is counted in Python (_count_found), not by the SQL the filters use: they agree
+        s = self.open()
+        for q in ("Steam", "失敗", "old free", "hades", "zzz"):
+            counts = s.event_counts(q)
+            self.assertEqual(counts["error"], len(s.events(500, "error", q)), q)
+            for show in set(EVENT_FILTERS) - {"scan"}:   # 「檢查」 counts checks, not lines
+                self.assertEqual(counts[show], len(s.events(500, show, q)), (q, show))
+        self.assertGreater(s.event_counts("失敗")["error"], 0)
+
 
 class PageApi(unittest.TestCase):
     """What the window calls (gui/api.py)."""
@@ -488,6 +498,8 @@ class Limits(unittest.TestCase):
         s.log_event("info", "source", "fine")
         self.assertEqual([e["message"] for e in s.events(10, "error")], ["down", "odd"])
         self.assertEqual(s.event_counts()["error"], 2)
+        self.assertEqual(s.event_counts("o")["error"], len(s.events(10, "error", "o")))   # with a search too: 2
+        self.assertEqual(s.event_counts("o")["error"], 2)
 
 
 class SteamLogout(unittest.TestCase):

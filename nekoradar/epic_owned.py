@@ -123,6 +123,7 @@ class EpicOwned:
         db = self.store.db
         with self.store.lock:
             db.execute("BEGIN IMMEDIATE")
+            made = False
             try:
                 if not self._tables:
                     try:
@@ -130,12 +131,14 @@ class EpicOwned:
                             db.execute(f"CREATE TABLE IF NOT EXISTS main.{name} {cols}")
                     except sqlite3.Error as e:
                         raise ValueError(f"沒辦法把 Epic 已擁有的標記存進資料庫，請稍後再試（{type(e).__name__}）") from e
-                    self._tables = True
+                    made = True
                 yield db
             except BaseException:
-                db.rollback()
+                db.rollback()   # tables made in this step are gone again, so _tables stays as it was
                 raise
             db.commit()
+            if made:   # only now are they in the file
+                self._tables = True
 
     @staticmethod
     def _bump(db) -> None:

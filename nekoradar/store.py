@@ -434,13 +434,13 @@ class Store:
         out = dict.fromkeys(EVENT_FILTERS, 0)
         if where:
             return self._count_found(where, args, out)
-        for r in self.db.execute(f"SELECT tag, (level = 'error' OR tag = 'failed') AS bad, COUNT(*) AS n FROM {self.tags_only} {where} "
-                                 "GROUP BY tag, bad", args):
+        for r in self.db.execute(f"SELECT tag, (level = 'error' OR tag = 'failed') AS bad, COUNT(*) AS n FROM {self.tags_only} "
+                                 "GROUP BY tag, bad"):
             out["all"] += r["n"]
             out["error"] += r["n"] if r["bad"] else 0  # same as EVENT_FILTERS["error"]
             if r["tag"] in out and r["tag"] not in ("all", "error", "scan"):
                 out[r["tag"]] += r["n"]
-        out["scan"] = self._count_checks(where, args)
+        out["scan"] = self._count_checks()
         return out
 
     def _count_found(self, where: str, args: tuple, out: dict[str, int]) -> dict[str, int]:
@@ -462,19 +462,19 @@ class Store:
         out["scan"] += len(runs)
         return out
 
-    def _count_checks(self, where: str, args: tuple) -> int:
-        """How many checks the 「檢查」 filter shows (a check writes one line per source): the
-        recorded ones (COUNT DISTINCT of their run), plus the older lines grouped by time the way
-        _group_events does. 「tag = 'scan'」 comes first, so a search only looks at those lines."""
-        cond = f"WHERE tag = 'scan' AND {where[len('WHERE '):]}" if where else "WHERE tag = 'scan'"
+    def _count_checks(self) -> int:
+        """How many checks the 「檢查」 filter shows when nothing is searched (a check writes one
+        line per source): the recorded ones (COUNT DISTINCT of their run), plus the older lines
+        grouped by time the way _group_events does. With a search, _count_found counts them."""
+        cond = "WHERE tag = 'scan'"
         n, old = 0, f"SELECT ts FROM {self.tags_only} {cond} ORDER BY ts DESC"
         if "event_runs" in self.side:
             n = self.db.execute(f"SELECT COUNT(DISTINCT r.run) FROM event_runs r JOIN {self.tags_only} e "
-                                f"ON e.id = r.id AND e.ts = r.ts {cond}", args).fetchone()[0]
+                                f"ON e.id = r.id AND e.ts = r.ts {cond}").fetchone()[0]
             old = (f"SELECT ts FROM {self.tags_only} e {cond} AND NOT EXISTS "
                    "(SELECT 1 FROM event_runs r WHERE r.id = e.id AND r.ts = e.ts) ORDER BY ts DESC")
         last = None
-        for (ts,) in self.db.execute(old, args):
+        for (ts,) in self.db.execute(old):
             if last is None or last - ts > GUESS_GAP:
                 n += 1
             last = ts

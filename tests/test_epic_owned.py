@@ -368,6 +368,24 @@ class TablesMadeLaterTest(unittest.TestCase):
         self.assertIsNone(s.get(epic_owned.OLD_KV_KEY))
         s.close()
 
+    def test_a_mark_that_fails_after_making_the_tables_leaves_none_and_the_next_one_makes_them(self):
+        holder = sqlite3.connect(str(self.db), isolation_level=None)
+        holder.execute("BEGIN IMMEDIATE")
+        with self.assertLogs("nekoradar", "WARNING"):
+            s = Store(self.db, timeout=0.1)
+            book = EpicOwned(s)
+        self.addCleanup(s.close)
+        holder.execute("ROLLBACK")
+        holder.close()
+        # the tables are made in the step, then the step fails: the rollback takes them away too
+        with mock.patch.object(EpicOwned, "_bump", side_effect=sqlite3.OperationalError("disk I/O error")):
+            with self.assertRaises(sqlite3.OperationalError):
+                book.mark(offer())
+        self.assertEqual(self.tables(s), [])
+        self.assertEqual(book.manual(), [])                        # read as not there yet, no error
+        self.assertTrue(book.mark(offer()))                        # the next mark makes them again
+        self.assertEqual([m["key"] for m in book.manual()], ["ns1:offer1"])
+
     def test_read_only_the_mark_says_it_was_not_saved(self):
         os.chmod(self.db, 0o444)
         self.addCleanup(os.chmod, self.db, 0o666)

@@ -21,7 +21,8 @@ from ..engine import App
 from ..progress import ScanProgress
 from ..steam_account import SteamAccount
 from ..store import Store
-from .api import UI_DEFAULTS, Api, backup, dump, validate_text
+from .api import UI_DEFAULTS, Api, backup, data_routes, dump, validate_text
+from .dataserver import DataServer
 
 log = logging.getLogger("nekoradar.gui")
 WEB = Path(__file__).resolve().parent / "web"
@@ -52,6 +53,7 @@ class Controller:
         self._pending: list[str] | None = None
         self._manual = False
         self._steam: SteamAccount | None = None
+        self.data: DataServer | None = None   # the window's read-only data server (main() starts it)
         self.reload()
 
     # ------------------------------------------------------------ config
@@ -350,9 +352,11 @@ def _is_own_page(uri: str, port: int | None = None) -> bool:
     return u.scheme == "file" or uri == "about:blank"
 
 
-def _lock_navigation(window) -> None:
+def _lock_navigation(window, on_origin=None) -> None:
     """Runs on the UI thread before the first page loads. Blocks dropped files/links and
-    any navigation away from our own page; web links open in the normal browser instead."""
+    any navigation away from our own page; web links open in the normal browser instead.
+    on_origin(origin) is told the page's origin ("http://127.0.0.1:<port>") once it is pinned:
+    the data server answers that page only."""
     try:
         wv = window.native.browser.webview
     except AttributeError:
@@ -367,6 +371,8 @@ def _lock_navigation(window) -> None:
             u = urllib.parse.urlsplit(uri)
             if u.scheme == "http" and own["port"] is None:
                 own["port"] = u.port  # the first local page is ours; pin its port
+                if on_origin and u.port:
+                    on_origin(f"http://127.0.0.1:{u.port}")
             return
         args.Cancel = True
         log.warning("已阻擋視窗內開啟外部頁面：%s", uri[:200])
@@ -378,6 +384,15 @@ def _lock_navigation(window) -> None:
         wv.AllowExternalDrop = False
     except Exception as e:  # older WebView2 SDK: the navigation guard still applies
         log.info("AllowExternalDrop unavailable: %s", e)
+
+
+def _window_guard(ctl: "Controller"):
+    """_lock_navigation for this window, telling the data server which page may ask it."""
+    def guard(window) -> None:
+        if ctl.data:
+            ctl.data.allow_origin(None)  # a new window: nobody until its page is pinned
+        _lock_navigation(window, ctl.data.allow_origin if ctl.data else None)
+    return guard
 
 
 def _system_light() -> bool:
@@ -485,6 +500,19 @@ def main(argv: list[str] | None = None) -> int:
                                          "NekoRadar", 0x10)
         return 1
     api = Api(ctl)
+    try:  # big answers (the deals list) go over fetch() instead of the js_api bridge, see dataserver.py
+        ctl.data = DataServer(data_routes(api)).start()
+    except OSError:  # no local port: the window falls back to the js_api bridge
+        log.exception("data server")
+        ctl.data = None
+    try:
+        return _run(ctl, api, argv, webview)
+    finally:
+        if ctl.data:
+            ctl.data.stop()
+
+
+def _run(ctl: "Controller", api: Api, argv: list[str], webview) -> int:
     # A small, static UI does not need the GPU process: without it WebView2 uses ~160 MB
     # less private memory. Background services the app never uses are switched off too.
     # Set the variable yourself to override.
@@ -510,7 +538,7 @@ def main(argv: list[str] | None = None) -> int:
         ctl.window = webview.create_window(
             TITLE, url=str(WEB / "index.html"), js_api=api, width=1320, height=860, min_size=(960, 640),
             background_color="#202020" if dark else "#f3f3f3", text_select=False)
-        ctl.window.events.before_show += _lock_navigation
+        ctl.window.events.before_show += _window_guard(ctl)
         ctl.window.events.closing += ctl.on_closing
         ctl.window.events.shown += lambda: ctl.apply_titlebar()
         webview.start(gui="edgechromium", debug="--debug" in argv, private_mode=True,

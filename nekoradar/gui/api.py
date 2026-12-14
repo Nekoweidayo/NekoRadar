@@ -125,6 +125,14 @@ class Api:
                 "epic_owned_rev": app.epic_owned.rev() if app else None,
                 "next_scan": (now + app.next_due_in(now)) if app and app.sources else None}
 
+    # ------------------------------------------------------------ data over fetch() (dataserver.py)
+    @safe
+    def data_endpoint(self) -> dict[str, Any]:
+        """Where the window fetches its big answers: {url, token, header}, or {} without a server
+        (the window then asks through this bridge as before)."""
+        data = getattr(self._c, "data", None)
+        return data.endpoint() if data else {}
+
     # ------------------------------------------------------------ deals
     @safe
     def deals(self, opts: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -556,3 +564,16 @@ def backup(path: Path) -> None:
 def dump(raw: dict[str, Any]) -> str:
     return tomlw.dumps(raw, header="# NekoRadar 設定檔（由程式寫入；也可以手動編輯）")
 
+
+def data_routes(api: Api) -> dict[str, Any]:
+    """The data server's read-only routes (gui/dataserver.py): the same answers as these bridge
+    methods. Not an Api method, so the page cannot call it through the bridge."""
+    def events(q: dict[str, str]) -> Any:
+        try:
+            limit = int(q.get("limit") or 200)
+        except ValueError:
+            limit = 200
+        return api.events(max(1, min(limit, 1000)))
+    return {"deals": lambda q: api.deals({"sort": q.get("sort") or "-discount_pct"}),
+            "state": lambda q: api.state(),
+            "events": events}

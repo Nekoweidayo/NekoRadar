@@ -74,6 +74,39 @@ async function call(name, ...args) {
   return res;
 }
 
+// Big answers (the deals list, the state, the log) come from the app's own read-only server on
+// 127.0.0.1 (gui/dataserver.py) over fetch(): a js_api answer is run as a script in WebView2,
+// which keeps every script's source while the window is open, so a several-MB list left that much
+// behind on each reload. Without the server (or when it does not answer) `fallback` asks the bridge.
+let dataEndpoint = null;  // {url, token, header} once known; false: no server, use the bridge
+async function getData(name, params, fallback) {
+  if (dataEndpoint === null) {
+    try {
+      const ep = await window.pywebview.api.data_endpoint();
+      dataEndpoint = ep && ep.url && ep.token ? ep : false;
+    } catch { dataEndpoint = false; }
+  }
+  if (dataEndpoint) {
+    let res;
+    try {
+      const url = new URL(`/${name}`, dataEndpoint.url);
+      for (const [k, v] of Object.entries(params || {})) if (v != null) url.searchParams.set(k, String(v));
+      const r = await fetch(url, { headers: { [dataEndpoint.header]: dataEndpoint.token }, cache: "no-store", credentials: "omit" });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      res = await r.json();
+    } catch (e) {
+      console.warn(`data server (${name}): ${e?.message || e}; asking through the bridge`);
+      return fallback();
+    }
+    if (res && typeof res === "object" && !Array.isArray(res) && res.error) {
+      toast(res.error, "error", 8000);
+      throw new Error(res.error);
+    }
+    return res;
+  }
+  return fallback();
+}
+
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 const clone = (o) => JSON.parse(JSON.stringify(o ?? null));
 const pad = (n) => String(n).padStart(2, "0");
@@ -157,7 +190,8 @@ async function saveConfig(raw, okMsg = "已儲存") {
 
 // ------------------------------------------------------------------ deals
 async function loadDeals() {
-  try { S.deals = (await call("deals", { sort: S.f.sort })).deals; } catch { S.deals = []; }
+  const opts = { sort: S.f.sort };
+  try { S.deals = (await getData("deals", opts, () => call("deals", opts))).deals; } catch { S.deals = []; }
 }
 
 function filteredDeals() {
@@ -1287,7 +1321,7 @@ VIEWS.activity = () => {
   const box = h("div", { class: "log" }, h("div", { class: "muted" }, "讀取中…"));
   (async () => {
     let evs;
-    try { evs = await call("events", 300); } catch { box.replaceChildren(h("div", { class: "muted" }, "讀不到紀錄")); return; }
+    try { evs = await getData("events", { limit: 300 }, () => call("events", 300)); } catch { box.replaceChildren(h("div", { class: "muted" }, "讀不到紀錄")); return; }
     box.replaceChildren(...(evs.length ? evs.map((e) => h("div", { class: `ev ${["error", "warn"].includes(e.level) ? e.level : ""}` },
       h("div", { class: "when", title: new Date(e.ts * 1000).toLocaleString() }, fmtTime(e.ts)),
       h("div", {}, h("div", { class: "msg", title: e.data?.detail ? `技術資訊：${e.data.detail}` : null }, e.message),
@@ -1837,7 +1871,7 @@ function statusText() {
 async function refreshState() {
   try {
     const rev = S.state?.epic_owned_rev;
-    S.state = await call("state");
+    S.state = await getData("state", {}, () => call("state"));
     // a notification's 「我已經有了」 button marked something while the window was open
     if (rev !== undefined && S.state.epic_owned_rev !== rev) reloadDeals().catch(() => {});
     if (S.state.scanning && S.state.progress?.started) showProgress(S.state.progress);  // window reopened mid-scan

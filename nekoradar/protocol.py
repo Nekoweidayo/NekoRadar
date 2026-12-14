@@ -134,8 +134,9 @@ def open_store():
     return Store(path, timeout=LOCK_WAIT)
 
 
-FAILED = "沒有標記成功，請稍後再按，或到 NekoRadar 的「特價」頁標記。"
-UNDO = "標錯了可以在「特價」頁或「設定 → Epic 已擁有紀錄」取消。"
+FAILED_TITLE = "沒有標記成功"
+FAILED = "請稍後再按一次，或打開 NekoRadar，在「特價」頁標記。"
+UNDO = "標錯了可以在「特價」頁或「設定」→「Epic 已擁有紀錄」取消。"
 
 
 def handle(url: str, store=None, tell=None) -> int:
@@ -160,7 +161,7 @@ def handle(url: str, store=None, tell=None) -> int:
         changed = epic_owned.set_owned(store, deal, True)
     except Exception as e:   # database locked or damaged, settings unreadable, ...
         log.warning("could not mark from a nekoradar: link: %s", type(e).__name__)
-        tell("NekoRadar", FAILED)
+        tell(FAILED_TITLE, FAILED)
         return 1
     finally:
         if own and store is not None:

@@ -237,6 +237,12 @@ function ownedText(d) {
   return d.owned_source === "library" ? "✓ 已在 Epic 收藏庫" : "✓ 你標記了已擁有";
 }
 
+// 《title》, unless the title brings its own 《》 (many Chinese Epic titles do). epic_owned.book_title in Python.
+function quoted(title) {
+  const t = String(title ?? "");
+  return t.includes("《") ? t : `《${t}》`;
+}
+
 // Epic has no library to ask: the user says so themselves. Shown for every Epic offer that can be
 // marked (not the placeholder of an unannounced game, whose ids change when it is published).
 function epicOwnedBox(d) {
@@ -246,7 +252,7 @@ function epicOwnedBox(d) {
     try {
       const r = await call("epic_set_owned", d.key, owned);
       keepEpicRev(r.rev);
-      toast(owned ? `已標記《${d.title}》為已擁有，之後不再通知` : `已取消《${d.title}》的已擁有標記`, "ok", 6000);
+      toast(owned ? `已標記${quoted(d.title)}為已擁有，之後不再通知` : `已取消${quoted(d.title)}的已擁有標記`, "ok", 6000);
       closeDrawer(); await reloadDeals();
     } catch { btn.disabled = false; }
   };
@@ -405,7 +411,7 @@ async function openDeal(d) {
       epicOwnedBox(d),
       h("div", { class: "btns" },
         h("button", { class: `btn ${canClaim(d) || ended(d) ? "" : "primary"}`, onclick: () => call("open_url", d.url) }, icon("ext"),
-          free && !d.upcoming && !ended(d) && d.store === "epic" ? "去 Epic 領取" : "打開商店頁面")),
+          free && !d.upcoming && !ended(d) && d.store === "epic" && !d.owned ? "去 Epic 領取" : "打開商店頁面")),
       h("div", { class: "quiet-links" },
         h("button", { class: "linkish muted", onclick: async () => { await navigator.clipboard.writeText(d.url); toast("已複製連結"); } }, "複製連結"),
         h("span", { class: "faint" }, "·"),
@@ -704,7 +710,8 @@ const SIMPLE = [
   { id: "notags", text: "排除這些標籤", field: "tags", op: "contains_none", tags: true, hint: "有其中一個就不通知" },
   { id: "title", text: "名稱包含", field: "title", op: "contains", text_value: true, ph: "例如：Hollow Knight", hint: "會直接到 Steam 搜尋這個名稱" },
   { id: "low", text: "現在是這台電腦記錄到的最低價", cond: { field: "at_history_low", op: "==", value: true } },
-  { id: "owned", text: "不要通知我已經擁有的（需登入 Steam；Epic 標「我已經有了」的一律不通知）", cond: { field: "owned", op: "!=", value: true } },
+  { id: "owned", text: "不要通知我已經擁有的（需登入 Steam）", cond: { field: "owned", op: "!=", value: true },
+    hint: "Epic 遊戲標了「我已經有了」就一律不通知，不用這個條件" },
   { id: "bundle", text: "只看組合包", cond: { field: "kind", op: "==", value: "bundle" },
     hint: "沒勾的規則不會通知 Steam 組合包" },
 ];
@@ -1381,28 +1388,47 @@ VIEWS.settings = () => {
       h("span", { class: "faint" }, "·"), h("button", { class: "linkish", onclick: () => call("open_folder") }, "打開資料夾")));
 };
 
-// Epic 已擁有紀錄: every offer marked 「我已經有了」, each with its own 取消, and 清除 for all of
-// them. Kept on this PC only; clearing asks first.
+// Epic 已擁有紀錄: every offer marked 「我已經有了」, each with its own 取消標記, and 清除 for all of
+// them. Kept on this PC only; clearing asks first. Taking one mark off removes its line in place,
+// so the page doesn't jump.
 function epicOwnedGroup(group, row) {
   const sub = h("small", {}, "讀取中…");
   const list = h("div", { class: "ignore-list" });
-  const changed = async (r) => { keepEpicRev(r.rev); await reloadDeals(); rerender(); };
-  const clear = h("button", { class: "btn", disabled: true, onclick: async () => {
-    if (!(await confirmBox("清除 Epic 已擁有紀錄？", "你標記過「我已經有了」的 Epic 遊戲會全部取消標記，之後又符合規則時會再通知。", "清除", true))) return;
-    try { const r = await call("epic_owned_clear"); toast(`已清除 ${r.removed} 筆 Epic 已擁有紀錄`); await changed(r); } catch {}
-  } }, "清除紀錄…");
-  call("epic_owned_status").then((st) => {
-    const n = st.manual.length;
+  let n = 0;
+  const say = () => {
     sub.textContent = n ? `你標記了 ${n} 款，之後不再通知。只存在這台電腦。`
       : "還沒有標記。在通知或「特價」頁的 Epic 遊戲按「我已經有了」，之後就不再通知那一款。";
     clear.disabled = !n;
-    list.replaceChildren(...st.manual.map((m) => h("div", {}, h("span", { title: m.title }, m.title),
-      h("button", { class: "btn small plain", "aria-label": `取消《${m.title}》的已擁有標記`, onclick: async (e) => {
+  };
+  const clear = h("button", { class: "btn", disabled: true, onclick: async () => {
+    if (!(await confirmBox("清除 Epic 已擁有紀錄？", "你標記過「我已經有了」的 Epic 遊戲會全部取消標記，之後又符合規則時會再通知。", "清除", true))) return;
+    try {
+      const r = await call("epic_owned_clear");
+      keepEpicRev(r.rev);
+      toast(`已清除 ${r.removed} 款 Epic 遊戲的已擁有標記`);
+      n = 0; list.replaceChildren(); say();
+      await reloadDeals();
+    } catch {}
+  } }, "清除紀錄…");
+  const line = (m) => {
+    const el = h("div", {}, h("span", { title: m.title }, m.title),
+      h("button", { class: "btn small plain", "aria-label": `取消${quoted(m.title)}的已擁有標記`, onclick: async (e) => {
         const btn = e.currentTarget;
         btn.disabled = true;
-        try { const r = await call("epic_owned_remove", m.key); toast(`已取消《${m.title}》的已擁有標記`); await changed(r); }
-        catch { btn.disabled = false; }
-      } }, "取消"))));
+        try {
+          const r = await call("epic_owned_remove", m.key);
+          keepEpicRev(r.rev);
+          toast(`已取消${quoted(m.title)}的已擁有標記`);
+          el.remove(); n -= 1; say();
+          await reloadDeals();
+        } catch { btn.disabled = false; }
+      } }, "取消標記"));
+    return el;
+  };
+  call("epic_owned_status").then((st) => {
+    n = st.manual.length;
+    list.replaceChildren(...st.manual.map(line));
+    say();
   }).catch(() => { sub.textContent = "讀不到紀錄"; });
   return group("Epic 已擁有紀錄",
     h("div", { class: "setting", style: { alignItems: "flex-start" } }, h("div", { class: "txt" }, h("b", {}, "標記過「我已經有了」的 Epic 遊戲"), sub, list), clear));

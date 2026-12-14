@@ -221,7 +221,7 @@ class App:
         if not v["epic_markable"]:
             return   # e.g. the placeholder of an unannounced game: "owned" stays unknown (None)
         found = self.epic_owned.lookup(deal)
-        known = found.owned or self.epic_owned.library_info() is not None
+        known = found.owned or self.epic_owned.has_library()
         v["owned"] = True if found.owned else (False if known else None)
         v["owned_maybe"], v["owned_source"] = found.maybe, found.source
 

@@ -187,19 +187,47 @@ class ListTest(unittest.TestCase):
         self.assertFalse(self.book.unmark_ids("bad id", "x"))
         self.assertEqual(self.book.rev(), before)
 
-    def test_a_failed_change_leaves_the_list_as_it_was(self):
+    def test_a_change_that_fails_inside_its_transaction_is_rolled_back(self):
         self.book.set_library([("ns1", "a")], now=1)
+        self.book.mark(offer(oid="kept"), now=1)
+        rev = self.book.rev()
 
         class Boom(Exception):
             pass
-
-        def bad_items():
-            yield ("ns1", "b")
-            raise Boom
-        with self.assertRaises(Boom):
-            self.book.set_library(bad_items())
+        # _bump runs last, after the DELETE and the INSERTs of the same transaction
+        with mock.patch.object(EpicOwned, "_bump", side_effect=Boom):
+            with self.assertRaises(Boom):
+                self.book.set_library([("ns2", "b"), ("ns3", "c")], now=2)
+            with self.assertRaises(Boom):
+                self.book.clear_manual()
         self.assertEqual(self.book.library_info(), {"ts": 1, "count": 1})
+        self.assertEqual(self.book.lookup(offer(items=[["ns1", "a"]], oid="x")).source, "library")
+        self.assertEqual(len(self.book.manual()), 1)
+        self.assertEqual(self.book.rev(), rev)
+        self.assertFalse(self.store.db.in_transaction)
         self.assertTrue(self.book.mark(offer()))                         # and the next write works
+
+    def test_has_library(self):
+        self.assertFalse(self.book.has_library())
+        self.book.set_library([], now=1)
+        self.assertTrue(self.book.has_library())
+        self.book.clear_library()
+        self.assertFalse(self.book.has_library())
+
+    def test_book_title_does_not_wrap_a_title_that_has_its_own_brackets(self):
+        self.assertEqual(epic_owned.book_title("Fun"), "《Fun》")
+        self.assertEqual(epic_owned.book_title("《魔物獵人》豪華版"), "《魔物獵人》豪華版")
+        self.assertEqual(epic_owned.book_title(None), "《》")
+        epic_owned.set_owned(self.store, offer(title="《魔物獵人》豪華版"))
+        self.assertEqual(self.store.events()[0]["message"], "《魔物獵人》豪華版（Epic）：標記為已擁有，之後不再通知")
+
+    def test_a_locked_database_while_moving_the_old_list_is_not_fatal(self):
+        self.store.put(epic_owned.OLD_KV_KEY, {"manual": {"ns1:offer1": {"title": "Old", "ts": 5}}})
+        with mock.patch.object(EpicOwned, "_write", side_effect=sqlite3.OperationalError("database is locked")):
+            book = EpicOwned(self.store)                                 # no exception
+        self.assertIsNotNone(self.store.get(epic_owned.OLD_KV_KEY))      # left for the next time
+        self.assertEqual(len(EpicOwned(self.store).manual()), 1)         # ...which moves it
+        self.assertEqual(book.rev(), 1)
 
     def test_split_key(self):
         self.assertEqual(epic_owned.split_key("ns:o"), ("ns", "o"))
@@ -260,6 +288,37 @@ class SeveralProcessesTest(unittest.TestCase):
                 self.assertEqual(book.rev(), 100)                        # every change counted once
             finally:
                 store.close()
+
+
+class RealLockTest(unittest.TestCase):
+    """Another connection really holds the write lock, the way the app does during a scan."""
+
+    def test_the_link_process_waits_for_the_lock_instead_of_failing(self):
+        import threading
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "nekoradar.db"
+            first = Store(db)
+            first.save_deals("epic", [offer()])        # (an empty database makes Store() write once)
+            first.close()
+            holder = sqlite3.connect(str(db), isolation_level=None, check_same_thread=False)
+            holder.execute("BEGIN IMMEDIATE")
+            released = threading.Timer(0.8, lambda: holder.execute("COMMIT"))
+            released.start()
+            try:
+                impatient = Store(db, timeout=0.1)
+                with self.assertRaises(sqlite3.OperationalError):
+                    EpicOwned(impatient).mark(offer(oid="early"))
+                impatient.close()
+                patient = Store(db, timeout=protocol.LOCK_WAIT)
+                start = time.monotonic()
+                self.assertTrue(EpicOwned(patient).mark(offer()))
+                self.assertGreater(time.monotonic() - start, 0.3)       # it did wait for the lock
+                self.assertEqual([m["key"] for m in EpicOwned(patient).manual()], ["ns1:offer1"])
+                patient.close()
+            finally:
+                released.join()
+                holder.close()
 
 
 class FakeWinreg:
@@ -337,6 +396,19 @@ class RegisterTest(unittest.TestCase):
         self.assertEqual(reg.keys, theirs)
         self.assertEqual(reg.writes, 0)
         self.assertFalse(protocol.registered(reg))
+
+    def test_who_owns_the_key(self):
+        C, CMD = protocol.CLASS_KEY, self.CMD
+        cases = [({}, None),                                                       # nobody
+                 ({C: {protocol.OWNER_VALUE: protocol.OWNER}}, True),             # NekoRadar's mark
+                 ({C: {"": "URL:NekoRadar"}}, True),                              # an early test build
+                 ({C: {protocol.OWNER_VALUE: "Someone"}}, False),
+                 ({C: {protocol.OWNER_VALUE: "nekoradar"}}, False),               # exact, not "close enough"
+                 ({C: {"": "URL:NekoRadar2"}}, False),
+                 ({C: {"": "URL:Other", "URL Protocol": ""}, CMD: {"": protocol.command()}}, False),
+                 ({C: {}}, False)]                                                # there, but no sign of us
+        for keys, want in cases:
+            self.assertIs(protocol._ours(FakeWinreg(keys)), want, keys)
 
     def test_a_moved_copy_takes_its_own_link_type_back(self):
         for ours in ({protocol.OWNER_VALUE: protocol.OWNER, "": "URL:NekoRadar"},
@@ -537,6 +609,11 @@ class ApiTest(unittest.TestCase):
                         last_scan=None, config_error=None, store=self.app.store)
         self.api = Api(ctl)
         self.deal = next(d for d in self.app.store.active_deals() if epic_owned.ids(d))
+        # state() looks for a Steam account on this PC: never read the real registry or loginusers.vdf
+        from nekoradar import local_steam
+        detect = mock.patch.object(local_steam, "detect", return_value=None)
+        detect.start()
+        self.addCleanup(detect.stop)
 
     def tearDown(self):
         self.app.store.close()
@@ -553,7 +630,23 @@ class ApiTest(unittest.TestCase):
         self.api.epic_set_owned(self.deal.key)
         self.assertEqual(self.api.epic_owned_clear(), {"removed": 1, "rev": 4})
         self.assertEqual(self.api.epic_owned_status()["manual"], [])
-        self.assertIn("清除了 1 筆 Epic 已擁有紀錄", [e["message"] for e in self.app.store.events()])
+        self.assertIn("清除了 1 款 Epic 遊戲的已擁有標記", [e["message"] for e in self.app.store.events()])
+
+    def test_a_marked_offer_matches_no_rule_on_the_deals_page_or_in_the_preview(self):
+        from nekoradar.rules import Rule
+        rule = {"name": "epic", "conditions": [{"field": "store", "op": "==", "value": "epic"}]}
+        rules = mock.patch.object(self.app.config, "rules", [Rule.from_config({**rule, "enabled": True})])
+        rules.start()
+        self.addCleanup(rules.stop)
+        row = lambda: next(r for r in self.api.deals()["deals"] if r["key"] == self.deal.key)  # noqa: E731
+        titles = lambda: [x["title"] for x in self.api.preview_rule(rule)["sample"]]  # noqa: E731
+        before = self.api.preview_rule(rule)["count"]
+        self.assertEqual(row()["matched_rules"], ["epic"])
+        self.assertIn(self.deal.title, titles())
+        self.api.epic_set_owned(self.deal.key)
+        self.assertEqual(row()["matched_rules"], [])
+        self.assertNotIn(self.deal.title, titles())
+        self.assertEqual(self.api.preview_rule(rule)["count"], before - 1)
 
     def test_one_mark_comes_off_from_the_settings_list(self):
         self.api.epic_set_owned(self.deal.key)
@@ -627,17 +720,17 @@ class LinkTest(unittest.TestCase):
         tell = lambda *a: self.told.append(a)  # noqa: E731
         broken = mock.Mock(deal=mock.Mock(side_effect=sqlite3.OperationalError("database is locked")))
         self.assertEqual(protocol.handle("nekoradar://epic-owned/abc123/def456", broken, tell), 1)
-        self.assertEqual(self.told, [("NekoRadar", protocol.FAILED)])
+        self.assertEqual(self.told, [("沒有標記成功", protocol.FAILED)])
         self.assertIn("請稍後再按", protocol.FAILED)
         self.assertIn("「特價」頁", protocol.FAILED)
         with mock.patch.object(protocol, "open_store", side_effect=FileNotFoundError("no database yet")):
             self.assertEqual(protocol.handle("nekoradar://epic-owned/abc123/def456", None, tell), 1)
-        self.assertEqual(self.told[-1], ("NekoRadar", protocol.FAILED))
+        self.assertEqual(self.told[-1], ("沒有標記成功", protocol.FAILED))
 
     def test_the_confirmation_says_where_to_take_it_off(self):
         protocol.handle("nekoradar://epic-owned/abc123/def456", self.store, lambda *a: self.told.append(a))
         self.assertIn("之後不再通知", self.told[0][1])
-        self.assertIn("「特價」頁或「設定 → Epic 已擁有紀錄」取消", self.told[0][1])
+        self.assertIn("「特價」頁或「設定」→「Epic 已擁有紀錄」取消", self.told[0][1])
 
     def test_tell_shows_a_plain_notification_and_never_raises(self):
         from nekoradar.notifiers import toast
@@ -714,7 +807,11 @@ class NotificationTest(unittest.TestCase):
         many = self.toast().build_batch([("free", items, "")])
         self.assertEqual([a["url"] for a in many[0]["actions"]], [f"nekoradar://epic-owned/ns/o{i}" for i in range(3)])
         self.assertTrue(all(a["label"].startswith("已有：A very long") and len(a["label"]) <= 17
-                            for a in many[0]["actions"]))
+                            and a["label"].endswith("…") for a in many[0]["actions"]))
+        from nekoradar.notifiers.toast import _short
+        self.assertEqual(_short("Short name"), "Short name")
+        self.assertEqual(_short("x" * 14), "x" * 14)                    # fits: nothing cut, no 「…」
+        self.assertEqual(_short("x" * 15), "x" * 13 + "…")
         self.assertTrue(many[0]["body"].endswith("\n其他的請在程式裡標記"))
         three = self.toast().build_batch([("free", [self.epic(i) for i in range(3)], "")])
         self.assertNotIn("其他的", three[0]["body"])
@@ -764,11 +861,135 @@ class WindowTest(unittest.TestCase):
             [{"store": "epic", "owned": True, "owned_source": "library"}]])
         self.assertEqual(out, ["✓ 已在收藏庫", "✓ 你標記了已擁有", "✓ 已在 Epic 收藏庫"])
 
-    def test_the_window_offers_mark_unmark_and_clear(self):
-        js = (ROOT / "nekoradar" / "gui" / "web" / "app.js").read_text(encoding="utf-8")
-        for needed in ('"epic_set_owned"', '"epic_owned_clear"', '"epic_owned_status"', "我已經有了", "取消標記",
-                       "清除 Epic 已擁有紀錄", "可能已擁有"):
-            self.assertIn(needed, js)
+    def test_quoted_does_not_wrap_a_title_that_has_its_own_brackets(self):
+        import jsrun
+        if not jsrun.NODE:
+            self.skipTest("Node.js is not installed")
+        out = jsrun.call([jsrun.function("quoted")], "quoted", [["Fun"], ["《魔物獵人》豪華版"], [None]])
+        self.assertEqual(out, ["《Fun》", "《魔物獵人》豪華版", "《》"])
+
+    def test_mark_unmark_remove_and_reload_behave(self):
+        """The window's Epic pieces run in Node against a tiny fake page and a fake backend."""
+        import jsrun
+        if not jsrun.NODE:
+            self.skipTest("Node.js is not installed")
+        src = jsrun.source()
+        pieces = [WINDOW_HARNESS] + [jsrun.function(n, src) for n in
+                                     ("h", "quoted", "keepEpicRev", "epicOwnedBox", "epicOwnedGroup", "refreshState")]
+        code = "\n".join([*pieces, "main().then((o) => process.stdout.write(JSON.stringify(o)));"])
+        run = subprocess.run([jsrun.NODE, "-e", code], capture_output=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr.decode("utf-8", "replace")[-800:])
+        out = json.loads(run.stdout)
+        # 特價 drawer: 我已經有了 → one call, the new rev kept, drawer closed, deals reloaded once
+        self.assertEqual(out["mark"]["calls"], [["epic_set_owned", "epic:ns:o", True]])
+        self.assertEqual(out["mark"]["rev"], 7)
+        self.assertEqual((out["mark"]["closed"], out["mark"]["reloads"]), (1, 1))
+        self.assertEqual(out["mark"]["toast"], "已標記《魔物獵人》豪華版為已擁有，之後不再通知")
+        # the next state poll sees the same rev: no second reload
+        self.assertEqual(out["afterMark"]["reloads"], 0)
+        # marked: the drawer offers 取消標記, which calls with false
+        self.assertEqual(out["unmark"]["label"], "取消標記")
+        self.assertEqual(out["unmark"]["calls"], [["epic_set_owned", "epic:ns:o", False]])
+        self.assertEqual(out["unmark"]["toast"], "已取消《魔物獵人》豪華版的已擁有標記")
+        # a failed call leaves the button usable again and reloads nothing
+        self.assertEqual((out["failed"]["disabled"], out["failed"]["reloads"]), (False, 0))
+        # the placeholder of an unannounced game and other stores get no box
+        self.assertEqual(out["none"], [True, True])
+        # 設定: every mark listed with 取消標記; taking one off removes its line in place, no redraw
+        self.assertEqual(out["group"]["before"], {"lines": ["A game", "《B》 game"], "buttons": ["取消標記", "取消標記"],
+                                                  "sub": "你標記了 2 款，之後不再通知。只存在這台電腦。", "clearDisabled": False})
+        self.assertEqual(out["group"]["removeCalls"], [["epic_owned_remove", "ns:a"]])
+        self.assertEqual(out["group"]["after"]["lines"], ["《B》 game"])
+        self.assertEqual(out["group"]["after"]["sub"], "你標記了 1 款，之後不再通知。只存在這台電腦。")
+        self.assertEqual((out["group"]["rerenders"], out["group"]["reloads"], out["group"]["rev"]), (0, 1, 9))
+        self.assertEqual(out["group"]["toast"], "已取消《A game》的已擁有標記")
+        # a notification's button changed the list: the next poll reloads the deals once
+        self.assertEqual((out["elsewhere"]["reloads"], out["elsewhere"]["again"]), (1, 0))
+
+
+WINDOW_HARNESS = r"""
+class Node {
+  constructor(tag) { this.tag = tag; this.kids = []; this.attrs = {}; this.on = {}; this.style = {};
+    this.className = ""; this._text = ""; this.disabled = false; this.hidden = false; this.parent = null; }
+  get textContent() { return this.tag === "#text" ? this._text : this._text + this.kids.map((k) => k.textContent).join(""); }
+  set textContent(t) { this._text = String(t); this.kids = []; }
+  append(...k) { for (const x of k) { x.parent = this; this.kids.push(x); } }
+  replaceChildren(...k) { this.kids = []; this.append(...k); }
+  remove() { if (this.parent) this.parent.kids = this.parent.kids.filter((x) => x !== this); this.parent = null; }
+  setAttribute(k, v) { this.attrs[k] = v; } addEventListener(k, f) { this.on[k] = f; }
+  find(fn) { if (fn(this)) return this; for (const k of this.kids) { const f = k.find?.(fn); if (f) return f; } return null; }
+  all(fn, out = []) { if (fn(this)) out.push(this); for (const k of this.kids) k.all?.(fn, out); return out; }
+  async click() { if (!this.disabled) await this.on.click?.({ currentTarget: this }); }
+}
+const document = { createElement: (t) => new Node(t), createTextNode: (t) => { const n = new Node("#text"); n._text = t; return n; } };
+const tick = () => new Promise((r) => setTimeout(r, 5));
+let calls = [], answers = {}, toasts = [], reloads = 0, closed = 0, rerenders = 0;
+async function call(name, ...args) {
+  calls.push([name, ...args]);
+  const a = answers[name];
+  if (a instanceof Error) throw a;
+  return typeof a === "function" ? a(...args) : a;
+}
+const toast = (t) => toasts.push(t);
+const closeDrawer = () => { closed++; };
+async function reloadDeals() { reloads++; }
+const rerender = () => { rerenders++; };
+const confirmBox = async () => true;
+const showProgress = () => {}; const setBusy = () => {}; const statusText = () => "";
+const banner = new Node("div"); const $ = () => banner; const editRawConfig = () => {};
+const S = { state: { epic_owned_rev: 6 } };
+const reset = () => { calls = []; toasts = []; reloads = 0; closed = 0; rerenders = 0; };
+const button = (el) => el.find((n) => n.tag === "button");
+
+async function main() {
+  const out = {};
+  const deal = { key: "epic:ns:o", store: "epic", title: "《魔物獵人》豪華版", epic_markable: true, owned: null };
+
+  answers.epic_set_owned = (key, owned) => ({ ok: true, owned, rev: 7 });
+  let box = epicOwnedBox(deal);
+  await button(box).click();
+  out.mark = { calls, rev: S.state.epic_owned_rev, closed, reloads, toast: toasts[0] };
+
+  reset(); answers.state = { epic_owned_rev: 7 };
+  await refreshState();
+  out.afterMark = { reloads };
+
+  reset(); answers.epic_set_owned = (key, owned) => ({ ok: true, owned, rev: 8 });
+  box = epicOwnedBox({ ...deal, owned: true, owned_source: "manual" });
+  await button(box).click();
+  out.unmark = { label: button(box).textContent, calls, toast: toasts[0] };
+
+  reset(); answers.epic_set_owned = new Error("找不到");
+  box = epicOwnedBox(deal);
+  await button(box).click();
+  out.failed = { disabled: button(box).disabled, reloads };
+
+  out.none = [epicOwnedBox({ ...deal, epic_markable: false }) === null, epicOwnedBox({ ...deal, store: "steam" }) === null];
+
+  reset(); S.state.epic_owned_rev = 8;
+  answers.epic_owned_status = { manual: [{ key: "ns:a", title: "A game", ts: 2 }, { key: "ns:b", title: "《B》 game", ts: 1 }] };
+  answers.epic_owned_remove = () => ({ ok: true, rev: 9 });
+  const group = (title, ...kids) => h("section", {}, title, ...kids);
+  const el = epicOwnedGroup(group, null);
+  await tick();
+  const list = el.find((n) => n.className === "ignore-list");
+  const look = () => ({ lines: list.kids.map((l) => l.kids[0].textContent), buttons: list.kids.map((l) => l.kids[1].textContent),
+                        sub: el.find((n) => n.tag === "small").textContent,
+                        clearDisabled: el.all((n) => n.tag === "button").pop().disabled });
+  const before = look();
+  reset();
+  await list.kids[0].kids[1].click();
+  out.group = { before, after: look(), removeCalls: calls, rerenders, reloads, rev: S.state.epic_owned_rev, toast: toasts[0] };
+
+  reset(); answers.state = { epic_owned_rev: 12 };
+  await refreshState();
+  const first = reloads;
+  reloads = 0;
+  await refreshState();
+  out.elsewhere = { reloads: first, again: reloads };
+  return out;
+}
+"""
 
 
 if __name__ == "__main__":

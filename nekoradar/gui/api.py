@@ -141,7 +141,8 @@ class Api:
             v = app.values(d)
             if q and q not in d.title.casefold() and not any(q in t.casefold() for t in d.tags):
                 continue
-            v["matched_rules"] = [r.name for r in rules if _matches(r, d, v)]
+            # an Epic offer the user marked as owned is never announced, so it matches no rule either
+            v["matched_rules"] = [] if App.silenced(v) else [r.name for r in rules if _matches(r, d, v)]
             v["notified_rules"] = notified.get(d.key, [])
             v["first_seen"] = meta.get(d.key, {}).get("first_seen")
             rows.append(v)
@@ -395,7 +396,7 @@ class Api:
             raise ValueError("這筆紀錄的格式不對")
         title = next((m["title"] for m in app.epic_owned.manual() if m["key"] == key), key)
         if app.epic_owned.unmark_ids(*pair):
-            app.store.log_event("info", "epic", f"《{title}》（Epic）：取消已擁有的標記")
+            app.store.log_event("info", "epic", f"{epic_owned.book_title(title)}（Epic）：取消已擁有的標記")
         return {"ok": True, "rev": app.epic_owned.rev()}
 
     @safe
@@ -404,7 +405,7 @@ class Api:
         app = self._c.require_app()
         n = app.epic_owned.clear_manual()
         if n:
-            app.store.log_event("info", "epic", f"清除了 {n} 筆 Epic 已擁有紀錄")
+            app.store.log_event("info", "epic", f"清除了 {n} 款 Epic 遊戲的已擁有標記")
         return {"removed": n, "rev": app.epic_owned.rev()}
 
     @safe
@@ -434,6 +435,8 @@ class Api:
             if app.ignored(d):
                 continue
             v = app.values(d)
+            if App.silenced(v):   # marked 「我已經有了」: never announced, whatever the rule says
+                continue
             if r.matches(d, v):  # errors here are shown to the person editing the rule
                 hits.append(v)
         hits = sort_values(hits, r.sort)

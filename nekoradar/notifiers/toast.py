@@ -100,6 +100,11 @@ def mark_link(v: dict) -> str | None:
     return url
 
 
+def _short(title: str, n: int = 14) -> str:
+    """At most n characters; a cut title ends in 「…」 so it doesn't look like the whole name."""
+    return title if len(title) <= n else title[:n - 1] + "…"
+
+
 def _with_actions(toast: dict, items: list[dict]) -> dict:
     """Add 「我已經有了」 buttons for the Epic giveaways in this notification. One game: the plain
     words; several: each button names its game, at most MAX_ACTIONS, and the text says the rest
@@ -108,7 +113,7 @@ def _with_actions(toast: dict, items: list[dict]) -> dict:
     if len(marks) == 1 and len(items) == 1:
         toast["actions"] = [{"label": "我已經有了", "url": marks[0][1]}]
     elif marks:
-        toast["actions"] = [{"label": f"已有：{title[:14]}", "url": url} for title, url in marks[:MAX_ACTIONS]]
+        toast["actions"] = [{"label": f"已有：{_short(title)}", "url": url} for title, url in marks[:MAX_ACTIONS]]
         if len(marks) > MAX_ACTIONS:
             toast["body"] = f"{toast['body']}\n{MORE_IN_APP}"
     return toast

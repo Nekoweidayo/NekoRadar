@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sqlite3
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -100,7 +101,12 @@ class EpicOwned:
 
     def __init__(self, store):
         self.store = store
-        self._migrate()
+        try:
+            self._migrate()
+        except sqlite3.OperationalError as e:
+            # e.g. the database stayed locked past the Store's timeout. The old list stays where
+            # it is and the next EpicOwned (next start, next button press) moves it.
+            log.warning("could not move the old Epic owned list yet: %s", type(e).__name__)
 
     # ------------------------------------------------ writing
     @contextmanager
@@ -223,6 +229,11 @@ class EpicOwned:
             if db.execute("DELETE FROM epic_owned_meta WHERE k='library_ts'").rowcount:
                 self._bump(db)
 
+    def has_library(self) -> bool:
+        """Has a source filled the library section? (Then what it doesn't list is not owned.)"""
+        with self.store.lock:
+            return self.store.db.execute("SELECT 1 FROM epic_owned_meta WHERE k='library_ts'").fetchone() is not None
+
     def library_info(self) -> dict[str, Any] | None:
         """{ts, count} of the library section, or None when no source filled it."""
         with self.store.lock:
@@ -260,6 +271,12 @@ class EpicOwned:
         return Owned()
 
 
+def book_title(title: Any) -> str:
+    """《title》, unless the title brings its own 《》 (many Chinese Epic titles do)."""
+    title = str(title or "")
+    return title if "《" in title else f"《{title}》"
+
+
 def _int(v: Any) -> int:
     try:
         return int(v)
@@ -274,6 +291,6 @@ def set_owned(store, deal: Deal, owned: bool = True, book: EpicOwned | None = No
     changed = book.mark(deal) if owned else book.unmark(deal)
     if changed:
         said = "標記為已擁有，之後不再通知" if owned else "取消已擁有的標記"
-        store.log_event("info", "epic", f"《{deal.title}》（Epic）：{said}",
+        store.log_event("info", "epic", f"{book_title(deal.title)}（Epic）：{said}",
                         [{"key": deal.key, "title": deal.title, "url": deal.url, "store": "epic"}])
     return changed

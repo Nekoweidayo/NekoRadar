@@ -133,6 +133,14 @@ class Api:
         data = getattr(self._c, "data", None)
         return data.endpoint() if data else {}
 
+    @safe
+    def data_fallback(self, reason: str = "") -> dict[str, Any]:
+        """The window asked through this bridge because the data server did not answer (it says
+        so once per window). Logged, because every such answer stays in WebView2's memory."""
+        why = " ".join(str(reason or "").split())[:200]
+        log.warning("視窗改走 bridge 取資料（本機資料服務沒有回應）：%s", why or "沒有說明原因")
+        return {}
+
     # ------------------------------------------------------------ deals
     @safe
     def deals(self, opts: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -574,6 +582,6 @@ def data_routes(api: Api) -> dict[str, Any]:
         except ValueError:
             limit = 200
         return api.events(max(1, min(limit, 1000)))
-    return {"deals": lambda q: api.deals({"sort": q.get("sort") or "-discount_pct"}),
+    return {"deals": lambda q: api.deals({"sort": q.get("sort") or "-discount_pct", "q": q.get("q") or ""}),
             "state": lambda q: api.state(),
             "events": events}

@@ -544,6 +544,8 @@ def _run(ctl: "Controller", api: Api, argv: list[str], webview) -> int:
         webview.start(gui="edgechromium", debug="--debug" in argv, private_mode=True,
                       icon=str(WEB / "icon.ico"))
         ctl.window = None
+        if ctl.data:
+            ctl.data.allow_origin(None)  # the window is gone: nobody until the next one is pinned
         if ctl.tray is None:
             break
         _trim_memory()

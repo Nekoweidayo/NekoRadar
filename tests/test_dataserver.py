@@ -1,13 +1,34 @@
 """The window's read-only data server (nekoradar/gui/dataserver.py): who it answers and who it refuses."""
 import http.client
 import json
+import logging
 import socket
+import sys
+import types
 import unittest
+from unittest import mock
 
 import helpers  # noqa: F401  (puts the repo on sys.path)
 from nekoradar.gui.dataserver import TOKEN_HEADER, DataServer
 
 PAGE = "http://127.0.0.1:51234"   # the window's own page (pywebview's server)
+
+
+def capture_log(case, name):
+    """The records `name` logs during the test (kept off the console)."""
+    records = []
+    handler = logging.Handler()
+    handler.emit = records.append
+    logger = logging.getLogger(name)
+    logger.addHandler(handler)
+    old = logger.propagate
+    logger.propagate = False
+
+    def undo():
+        logger.removeHandler(handler)
+        logger.propagate = old
+    case.addCleanup(undo)
+    return records
 
 
 class DataServerTest(unittest.TestCase):
@@ -21,6 +42,7 @@ class DataServerTest(unittest.TestCase):
         self.srv = DataServer({"deals": deals, "broken": lambda q: 1 / 0}).start()
         self.srv.allow_origin(PAGE)
         self.addCleanup(self.srv.stop)
+        self.logged = capture_log(self, "nekoradar.gui")
 
     def ask(self, method="GET", path="/deals", host=None, origin=PAGE, token=True, headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=5)
@@ -62,8 +84,8 @@ class DataServerTest(unittest.TestCase):
     def test_unknown_route_and_failing_route(self):
         r, _ = self.ask(path="/config")
         self.assertEqual(r.status, 404)
-        with self.assertLogs("nekoradar.gui", "ERROR"):
-            r, body = self.ask(path="/broken")
+        r, body = self.ask(path="/broken")
+        self.assertEqual([x.levelname for x in self.logged], ["ERROR"])
         self.assertEqual(r.status, 200)
         self.assertIn("ZeroDivisionError", json.loads(body)["error"])
 
@@ -95,9 +117,10 @@ class DataServerTest(unittest.TestCase):
 
     def test_only_get(self):
         for method in ("POST", "PUT", "DELETE", "PATCH", "HEAD", "TRACE"):
-            r, _ = self.ask(method)
+            r, body = self.ask(method)
             self.assertEqual(r.status, 405, method)
             self.assertEqual(r.getheader("Allow"), "GET")
+            self.assertEqual((body, r.getheader("Content-Length")), (b"", "0"))
         r, _ = self.ask("PROPFIND")
         self.assertEqual(r.status, 501)
         self.assertEqual(self.asked, [])
@@ -116,6 +139,23 @@ class DataServerTest(unittest.TestCase):
         r, _ = self.ask("OPTIONS", host="evil.example", token=False, headers={
             "Access-Control-Request-Method": "GET", "Access-Control-Request-Headers": TOKEN_HEADER})
         self.assertEqual(r.status, 403)
+
+    def test_refusals_are_logged_once_each_without_the_token(self):
+        for _ in range(3):
+            self.ask(token="wrong-" + self.srv.token)
+            self.ask(host="evil.example")
+            self.ask(origin="http://evil.example")
+            self.ask("POST")
+        self.srv.allow_origin(None)
+        self.ask()
+        self.ask(path="/deals?secret=" + self.srv.token)
+        lines = [r.getMessage() for r in self.logged]
+        self.assertEqual(len(lines), 5, lines)   # token, Host, Origin, method, page not ready: once each
+        self.assertTrue(all(r.levelname == "WARNING" for r in self.logged))
+        for words in ("token 不對", "Host 不對", "evil.example", "Origin 不對", "POST /deals", "視窗頁面還沒準備好"):
+            self.assertTrue(any(words in line for line in lines), words)
+        self.assertFalse(any(self.srv.token in line for line in lines))
+        self.assertFalse(any("secret" in line for line in lines))   # the query string is not logged
 
     # ------------------------------------------------------------ where and how long
     def test_listens_on_loopback_only_with_a_new_token_each_time(self):
@@ -160,8 +200,19 @@ class ApiDataTest(unittest.TestCase):
         routes["events"]({"limit": "x"})
         routes["events"]({})
         routes["deals"]({})
-        routes["deals"]({"sort": "-review_count"})
-        self.assertEqual(seen, [300, 1000, 200, 200, {"sort": "-discount_pct"}, {"sort": "-review_count"}])
+        routes["deals"]({"sort": "-review_count", "q": "rpg"})
+        self.assertEqual(seen, [300, 1000, 200, 200, {"sort": "-discount_pct", "q": ""},
+                                {"sort": "-review_count", "q": "rpg"}])
+
+    def test_window_reports_using_the_bridge(self):
+        from nekoradar.gui.api import Api
+        logged = capture_log(self, "nekoradar.gui")
+        Api(object()).data_fallback("deals:   HTTP 403\n" + "x" * 500)
+        self.assertEqual(len(logged), 1)
+        msg = logged[0].getMessage()
+        self.assertEqual(logged[0].levelname, "WARNING")
+        self.assertIn("deals: HTTP 403 x", msg)
+        self.assertLess(len(msg), 300)
 
     def test_new_window_resets_the_allowed_page(self):
         from nekoradar.gui import app as gapp
@@ -181,6 +232,133 @@ class ApiDataTest(unittest.TestCase):
         with self.assertLogs("nekoradar.gui", "ERROR"):
             gapp._window_guard(Ctl())(Window())
         self.assertEqual(calls, [None])
+
+
+
+class FakeEvent:
+    def __init__(self):
+        self.handlers = []
+
+    def __iadd__(self, fn):
+        self.handlers.append(fn)
+        return self
+
+
+class FakeWebView:
+    def __init__(self):
+        self.NavigationStarting = FakeEvent()
+        self.AllowExternalDrop = True
+
+    def navigate(self, uri):
+        args = types.SimpleNamespace(Uri=uri, Cancel=False)
+        for fn in self.NavigationStarting.handlers:
+            fn(self, args)
+        return args.Cancel
+
+
+def fake_window():
+    wv = FakeWebView()
+    return types.SimpleNamespace(native=types.SimpleNamespace(browser=types.SimpleNamespace(webview=wv))), wv
+
+
+class NavigationOriginTest(unittest.TestCase):
+    """_lock_navigation tells the data server the page's origin, once, and only for our page."""
+
+    def test_first_local_page_sets_the_origin(self):
+        from nekoradar.gui import app as gapp
+        seen = []
+        window, wv = fake_window()
+        blocked = capture_log(self, "nekoradar.gui")
+        with mock.patch.object(gapp.webbrowser, "open") as browser:
+            gapp._lock_navigation(window, seen.append)
+            self.assertFalse(wv.navigate("http://127.0.0.1:51234/index.html"))
+            self.assertFalse(wv.navigate("http://127.0.0.1:51234/index.html#deals"))   # same page again
+            self.assertTrue(wv.navigate("http://127.0.0.1:60000/index.html"))          # another local port
+            self.assertTrue(wv.navigate("https://evil.example/"))
+            self.assertTrue(wv.navigate("http://127.0.0.1.evil.example:51234/"))
+        self.assertEqual(seen, ["http://127.0.0.1:51234"])
+        self.assertEqual(len(blocked), 3)
+        self.assertFalse(wv.AllowExternalDrop)
+        self.assertEqual([c.args[0] for c in browser.call_args_list],
+                         ["http://127.0.0.1:60000/index.html", "https://evil.example/",
+                          "http://127.0.0.1.evil.example:51234/"])
+
+    def test_foreign_page_first_never_sets_the_origin(self):
+        from nekoradar.gui import app as gapp
+        seen = []
+        window, wv = fake_window()
+        blocked = capture_log(self, "nekoradar.gui")
+        with mock.patch.object(gapp.webbrowser, "open"):
+            gapp._lock_navigation(window, seen.append)
+            self.assertTrue(wv.navigate("https://evil.example/index.html"))
+            self.assertTrue(wv.navigate("javascript:alert(1)"))
+        self.assertEqual(seen, [])
+
+    def test_window_guard_wires_the_server(self):
+        from nekoradar.gui import app as gapp
+        srv = DataServer({})
+        self.addCleanup(srv.stop)
+        srv.allow_origin("http://127.0.0.1:1")   # left over from the previous window
+        ctl = types.SimpleNamespace(data=srv)
+        window, wv = fake_window()
+        gapp._window_guard(ctl)(window)
+        self.assertIsNone(srv.origin)
+        wv.navigate("http://127.0.0.1:52000/index.html")
+        self.assertEqual(srv.origin, "http://127.0.0.1:52000")
+
+
+class MainStopsServerTest(unittest.TestCase):
+    """main() stops the data server however the window loop ends."""
+
+    def run_main(self, run):
+        from nekoradar import autostart, protocol, selfupdate
+        from nekoradar.gui import app as gapp
+        stopped, started = [], []
+
+        class Server:
+            def __init__(self, routes):
+                self.routes = routes
+
+            def start(self):
+                started.append(self)
+                return self
+
+            def stop(self):
+                stopped.append(self)
+
+        ctl = types.SimpleNamespace(data=None)
+        with mock.patch.object(gapp, "_single_instance", return_value=True), \
+                mock.patch.object(gapp, "ctypes"), \
+                mock.patch.object(gapp, "_setup_logging"), \
+                mock.patch.object(selfupdate, "startup", return_value=None), \
+                mock.patch.object(autostart, "migrate"), \
+                mock.patch.object(protocol, "register"), \
+                mock.patch.object(gapp, "Controller", return_value=ctl), \
+                mock.patch.object(gapp, "Api"), \
+                mock.patch.object(gapp, "data_routes", return_value={}), \
+                mock.patch.object(gapp, "DataServer", Server), \
+                mock.patch.object(gapp, "_run", side_effect=run), \
+                mock.patch.dict(sys.modules, {"webview": types.ModuleType("webview")}):
+            try:
+                result = gapp.main([])
+            except Exception as e:
+                result = e
+        return result, ctl, started, stopped
+
+    def test_stopped_after_a_normal_end(self):
+        result, ctl, started, stopped = self.run_main(lambda *a: 0)
+        self.assertEqual(result, 0)
+        self.assertEqual(len(started), 1)
+        self.assertEqual(stopped, started)
+        self.assertIs(ctl.data, started[0])
+
+    def test_stopped_when_the_window_loop_fails(self):
+        def boom(*a):
+            raise RuntimeError("WebView2 went away")
+        result, _ctl, started, stopped = self.run_main(boom)
+        self.assertIsInstance(result, RuntimeError)
+        self.assertEqual(stopped, started)
+        self.assertEqual(len(stopped), 1)
 
 
 if __name__ == "__main__":

@@ -875,7 +875,7 @@ class WindowTest(unittest.TestCase):
             self.skipTest("Node.js is not installed")
         src = jsrun.source()
         # dataEndpoint = false: no data server here, so getData asks the fake bridge (call)
-        pieces = [WINDOW_HARNESS, "let dataEndpoint = false;"] + [jsrun.function(n, src) for n in
+        pieces = [WINDOW_HARNESS, "let dataEndpoint = false, dataFellBack = true;"] + [jsrun.function(n, src) for n in
                                      ("h", "quoted", "keepEpicRev", "epicOwnedBox", "epicOwnedGroup", "getData", "refreshState")]
         code = "\n".join([*pieces, "main().then((o) => process.stdout.write(JSON.stringify(o)));"])
         run = subprocess.run([jsrun.NODE, "-e", code], capture_output=True, timeout=60)

@@ -79,7 +79,15 @@ async function call(name, ...args) {
 // which keeps every script's source while the window is open, so a several-MB list left that much
 // behind on each reload. Without the server (or when it does not answer) `fallback` asks the bridge.
 let dataEndpoint = null;  // {url, token, header} once known; false: no server, use the bridge
+let dataFellBack = false; // told Python (its log) that this window asked through the bridge
 async function getData(name, params, fallback) {
+  const viaBridge = (why) => {
+    if (!dataFellBack) {  // once per window: each bridge answer stays in WebView2's memory
+      dataFellBack = true;
+      try { window.pywebview.api.data_fallback(`${name}: ${why}`).catch(() => {}); } catch {}
+    }
+    return fallback();
+  };
   if (dataEndpoint === null) {
     try {
       const ep = await window.pywebview.api.data_endpoint();
@@ -96,7 +104,7 @@ async function getData(name, params, fallback) {
       res = await r.json();
     } catch (e) {
       console.warn(`data server (${name}): ${e?.message || e}; asking through the bridge`);
-      return fallback();
+      return viaBridge(String(e?.message || e));
     }
     if (res && typeof res === "object" && !Array.isArray(res) && res.error) {
       toast(res.error, "error", 8000);
@@ -104,7 +112,7 @@ async function getData(name, params, fallback) {
     }
     return res;
   }
-  return fallback();
+  return viaBridge("沒有本機資料服務");
 }
 
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
@@ -192,6 +200,10 @@ async function saveConfig(raw, okMsg = "已儲存") {
 async function loadDeals() {
   const opts = { sort: S.f.sort };
   try { S.deals = (await getData("deals", opts, () => call("deals", opts))).deals; } catch { S.deals = []; }
+}
+// The 紀錄 page's lines, newest first.
+async function loadEvents(limit) {
+  return getData("events", { limit }, () => call("events", limit));
 }
 
 function filteredDeals() {
@@ -1339,7 +1351,7 @@ VIEWS.activity = () => {
   const box = h("div", { class: "log" }, h("div", { class: "muted" }, "讀取中…"));
   (async () => {
     let evs;
-    try { evs = await getData("events", { limit: 300 }, () => call("events", 300)); } catch { box.replaceChildren(h("div", { class: "muted" }, "讀不到紀錄")); return; }
+    try { evs = await loadEvents(300); } catch { box.replaceChildren(h("div", { class: "muted" }, "讀不到紀錄")); return; }
     box.replaceChildren(...(evs.length ? evs.map((e) => h("div", { class: `ev ${["error", "warn"].includes(e.level) ? e.level : ""}` },
       h("div", { class: "when", title: new Date(e.ts * 1000).toLocaleString() }, fmtTime(e.ts)),
       h("div", {}, h("div", { class: "msg", title: e.data?.detail ? `技術資訊：${e.data.detail}` : null }, e.message),

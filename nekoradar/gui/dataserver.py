@@ -39,6 +39,7 @@ class DataServer:
         self.token = secrets.token_urlsafe(32)
         self._origin: str | None = None
         self._lock = threading.Lock()
+        self._warned: set[str] = set()   # refusal reasons already written to the log
         self._thread: threading.Thread | None = None
         self.httpd = _Server(("127.0.0.1", 0), _Handler)
         self.httpd.owner = self
@@ -70,6 +71,15 @@ class DataServer:
     def origin(self) -> str | None:
         with self._lock:
             return self._origin
+
+    def warn_once(self, reason: str, detail: str) -> None:
+        """One log line per kind of refusal, so a page that keeps knocking cannot flood the log.
+        detail never holds the token (callers pass the method, path, Host and Origin only)."""
+        with self._lock:
+            if reason in self._warned:
+                return
+            self._warned.add(reason)
+        log.warning("本機資料服務拒絕了一個請求（%s）：%s", reason, detail)
 
     def endpoint(self) -> dict[str, str]:
         return {"url": f"http://{self.host}", "token": self.token, "header": TOKEN_HEADER}
@@ -118,18 +128,30 @@ class _Handler(BaseHTTPRequestHandler):
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
-        if body and self.command != "HEAD":
+        if body:
             self.wfile.write(body)
 
-    def _refuse(self, status: int) -> None:
+    def _refuse(self, status: int, reason: str) -> None:
+        path = urllib.parse.urlsplit(self.path).path[:100]
+        self.server.owner.warn_once(reason, f"{self.command} {path} Host={self.headers.get('Host', '')[:100]!r} "
+                                            f"Origin={self.headers.get('Origin', '')[:100]!r}")
         self.close_connection = True
         self._send(status, json.dumps({"error": "refused"}).encode())
+
+    def _why_not(self, origin: str | None) -> str:
+        """Why a request from outside the page is refused (Host first: that is DNS rebinding)."""
+        if not self._same_host():
+            return "Host 不對"
+        if not origin:
+            return "Origin 不對" if self.server.owner.origin else "視窗頁面還沒準備好"
+        return ""
 
     # ------------------------------------------------------------ methods
     def do_GET(self) -> None:
         origin = self._good_origin()
-        if not self._same_host() or not origin or not self._good_token():
-            self._refuse(403)
+        why = self._why_not(origin) or ("" if self._good_token() else "沒有 token 或 token 不對")
+        if why:
+            self._refuse(403, why)
             return
         url = urllib.parse.urlsplit(self.path)
         route = self.server.owner.routes.get(url.path.lstrip("/"))
@@ -150,15 +172,20 @@ class _Handler(BaseHTTPRequestHandler):
         origin = self._good_origin()
         method = self.headers.get("Access-Control-Request-Method", "")
         asked = {h.strip().lower() for h in self.headers.get("Access-Control-Request-Headers", "").split(",") if h.strip()}
-        if not self._same_host() or not origin or method != "GET" or not asked <= {TOKEN_HEADER.lower()}:
-            self._refuse(403)
+        why = self._why_not(origin) or ("" if method == "GET" and asked <= {TOKEN_HEADER.lower()}
+                                        else "預檢要求的方法或標頭不允許")
+        if why:
+            self._refuse(403, why)
             return
         self._send(204, origin=origin, extra={"Access-Control-Allow-Methods": "GET",
                                              "Access-Control-Allow-Headers": TOKEN_HEADER,
                                              "Access-Control-Max-Age": "600"})
 
     def _not_allowed(self) -> None:
+        """405 with no body (so a HEAD answer is right too)."""
+        path = urllib.parse.urlsplit(self.path).path[:100]
+        self.server.owner.warn_once("方法不允許", f"{self.command} {path}")
         self.close_connection = True
-        self._send(405, json.dumps({"error": "method not allowed"}).encode(), extra={"Allow": "GET"})
+        self._send(405, extra={"Allow": "GET"})
 
     do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_TRACE = do_CONNECT = _not_allowed

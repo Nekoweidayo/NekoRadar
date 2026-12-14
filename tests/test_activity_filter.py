@@ -131,7 +131,7 @@ class OldDatabase(unittest.TestCase):
         # what 0.1.1 does on the same database (a downgrade, or two versions sharing a folder)
         s.db.execute("INSERT INTO events VALUES (?,?,?,?,?)", (200, "error", "notify", "用「x」通知失敗", None))
         s.db.commit()
-        [line] = s.events(1)
+        line = s.events(1)[0]   # (with the rest of the check it is guessed to be in)
         self.assertEqual(line["tag"], "notify")                        # sorted when read
         self.assertEqual(s.event_counts()["notify"], 3)
         s.close()
@@ -204,8 +204,9 @@ class PageApi(unittest.TestCase):
 
     def test_events_with_filter_and_search(self):
         api = self.api()
-        self.assertEqual([e["kind"] for e in api.events(300, "error", "")], ["source"])
-        self.assertEqual([e["kind"] for e in api.events(300, "all", "hades")], ["notify"])
+        # the page gets the rest of the check too, marked as not found (hit: False)
+        self.assertEqual([(e["kind"], e["hit"]) for e in api.events(300, "error", "")], [("notify", False), ("source", True)])
+        self.assertEqual([(e["kind"], e["hit"]) for e in api.events(300, "all", "hades")], [("notify", True), ("source", False)])
         self.assertEqual(len(api.events(300, None, None)), 2)
         self.assertEqual(api.events(300, "all", "x" * 500), [])        # long searches are cut, not an error
 
@@ -640,7 +641,7 @@ class Page(unittest.TestCase):
         self.assertEqual([got[0]["status"], got[0]["quiet"], got[0]["cut"]], ["已領取：3 筆", True, ""])
         self.assertEqual([got[1]["status"], got[1]["quiet"], got[1]["cut"]],
                          ["全部：2524 筆（列出最近 300 筆）", False, "只顯示最近 300 筆，可以用搜尋或篩選縮小範圍。"])
-        self.assertEqual([got[2]["status"], got[2]["quiet"], got[2]["cut"]], ["檢查：0 筆", True, ""])
+        self.assertEqual([got[2]["status"], got[2]["quiet"], got[2]["cut"]], ["檢查：0 次", True, ""])
         self.assertEqual([got[3]["status"], got[3]["quiet"], got[3]["cut"]], ["", True, ""])
         self.assertEqual(got[4], {"failed": True, "status": "讀不到紀錄", "quiet": True, "cut": ""})  # read out, old note gone
         self.assertIsNone(got[5])

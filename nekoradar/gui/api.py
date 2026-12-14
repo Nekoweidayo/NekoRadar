@@ -462,7 +462,7 @@ class Api:
 
     @safe
     def events(self, limit: int = 200, show: str = "all", q: str = "") -> list[dict[str, Any]]:
-        return self._c.require_app().store.events(int(limit), str(show or "all"), str(q or "")[:100])
+        return self._c.require_app().store.events(int(limit), str(show or "all"), str(q or "")[:100], checks=True)
 
     @safe
     def event_counts(self, q: str = "") -> dict[str, Any]:

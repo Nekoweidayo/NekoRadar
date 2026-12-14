@@ -38,7 +38,7 @@ class WhereTheAccentGoes(unittest.TestCase):
         self.assertNotIn("color", body(".card .title"))                      # the card's own colour: --text
         self.assertFalse([s for s, _ in rules() if ".title" in s and ":hover" in s])   # and stays so under the mouse
         self.assertIn("color: var(--muted)", body(".game"))                  # a name in a 紀錄 list
-        self.assertIn("color: var(--text)", body("button.game:hover"))
+        self.assertIn("color: var(--text)", body("button.game:hover, button.game:focus-visible"))   # also from the keyboard
         names = jsrun.function("eventItems", jsrun.source()).split("return e.data.map", 1)[1]
         self.assertIn('class: "game"', names)
         self.assertNotIn("linkish", names)

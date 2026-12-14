@@ -223,29 +223,24 @@ function dealCard(d, compact) {
       h("div", { class: "info", title: d.ends_at ? `${d.ends_text} 結束` : null }, dealMeta(d))));
 }
 
+// One giveaway at the top of the deals page: its state on a tag (top left), the name and
+// 「Steam・剩 2 天」 at the bottom. Claiming is in its details (openDeal), like every card.
 function heroCard(d, main) {
   const title = d.extra?.mystery ? "神秘遊戲（還沒公布）" : d.title;
   const over = ended(d);
   const badge = d.owned ? h("span", { class: "badge owned" }, "✓ 已在收藏庫")
     : over ? h("span", { class: "badge soon" }, "已結束")
-    : d.upcoming ? h("span", { class: "badge soon" }, d.starts_at > now() ? `${later(d.starts_at)}開始免費` : "已開始")
+    : d.upcoming ? h("span", { class: "badge soon" }, d.starts_at > now() ? `${later(d.starts_at)}免費` : "已開始")
     : h("span", { class: "badge free" }, "限時免費");
   const when = over ? `${fmtTime(d.ends_at)} 已結束`
-    : d.upcoming ? `${fmtTime(d.starts_at)} 開始`
-    : d.ends_at ? `免費到 ${fmtTime(d.ends_at)}（${left(d.ends_at)}）` : "現在免費";
-  const act = d.owned || d.upcoming || over ? null
-    : canClaim(d) && S.steam?.logged_in && d.needs_base ? ["先加入主程式", () => openDeal(d)]
-    : canClaim(d) && S.steam?.logged_in ? ["一鍵領取", (b) => claimNow(d, b)]
-    : [d.store === "epic" ? "去 Epic 領取" : "去商店領取", () => call("open_url", d.url)];
+    : d.upcoming ? null
+    : d.ends_at ? left(d.ends_at) : null;
   return h("div", { class: `hero-card ${main ? "main" : ""}`, tabindex: 0, "data-click": "", onclick: () => openDeal(d),
-    style: { backgroundImage: heroImage(d, main) } },
-    h("div", { class: "hero-shade" }),
-    h("div", { class: "hero-txt" }, badge,
+    title: d.ends_at && !d.upcoming ? `免費到 ${fmtTime(d.ends_at)}` : null, style: { backgroundImage: heroImage(d, main) } },
+    h("div", { class: "hero-shade" }), badge,
+    h("div", { class: "hero-txt" },
       h("div", { class: "hero-title", title }, title),
-      h("div", { class: "hero-sub" }, [STORE[d.store] || d.store, d.kind !== "game" ? KIND[d.kind] : null,
-        d.price_original ? `原價 ${d.original_text}` : null, when].filter(Boolean).join(" · ")),
-      main && act ? h("div", { class: "hero-actions" }, h("button", { class: "btn primary",
-        onclick: (e) => { e.stopPropagation(); act[1](e.currentTarget); } }, act[0])) : null));
+      h("div", { class: "hero-sub" }, [STORE[d.store] || d.store, d.kind !== "game" ? KIND[d.kind] : null, when].filter(Boolean).join("・"))));
 }
 
 function heroImage(d, main) {
@@ -254,12 +249,12 @@ function heroImage(d, main) {
   return (big ? `url("${big}"), ` : "") + `url("${d.image}")`;
 }
 
+// The giveaways: cards of the same height, three to a row, the first a little wider. Every one is
+// shown (they are not in the list below).
 function heroSection(frees) {
-  const [first, ...rest] = frees;
-  if (!first) return null;
-  return [h("div", { class: "section-title" }, "限時免費", h("small", {}, "領取後永久保留")),
-    h("div", { class: `hero-grid ${rest.length ? "" : "single"}` }, heroCard(first, true),
-      rest.length ? h("div", { class: "hero-side" }, rest.slice(0, 3).map((d) => heroCard(d, false))) : null)];
+  if (!frees.length) return null;
+  return h("div", { class: `hero-grid n${Math.min(frees.length, 3)}`, role: "group", "aria-label": "限時免費" },
+    frees.map((d, i) => heroCard(d, i === 0)));
 }
 
 const SORTS = [["-discount_pct", "折扣最多"], ["price_final", "價格最低"], ["-review_pct", "好評率最高"],
@@ -287,14 +282,14 @@ const KIND_FILTERS = [["game", "只看遊戲"], ["dlc", "只看 DLC"], ["bundle"
 function filterCount(f, steamIn) {
   return (f.store !== "all") + (f.kind !== "game") + (f.min > 0) + !!f.matched + !!(f.hideOwned && steamIn);
 }
-// { btn, panel }. changed(resort): something was picked; resort: the order changed too.
+// { btn, panel }. changed(): something was picked (the order is not in here: it is beside the button).
 // f.panel remembers whether the panel is open while the page is redrawn.
 function filterPanel(f, steamIn, changed) {
   const badge = h("span", { class: "n" });
   const btn = h("button", { type: "button", class: "btn", id: "filter-btn", "aria-expanded": "false", "aria-controls": "filter-panel",
     onclick: () => { f.panel = !f.panel; show(); } }, icon("sliders"), "篩選", badge);
   const clear = h("button", { type: "button", class: "linkish muted", onclick: () => {
-    Object.assign(f, FILTER_DEFAULTS); build(); count(); changed(false); btn.focus(); } }, "清除篩選");
+    Object.assign(f, FILTER_DEFAULTS); build(); count(); changed(); btn.focus(); } }, "清除篩選");
   const body = h("div", { class: "fp-grid" });
   const foot = h("div", { class: "fp-foot" }, clear);
   const panel = h("div", { class: "filter-panel", id: "filter-panel", role: "group", "aria-label": "篩選特價", hidden: true }, body);
@@ -304,20 +299,19 @@ function filterPanel(f, steamIn, changed) {
     btn.setAttribute("aria-label", n ? `篩選，已套用 ${n} 項` : "篩選");
     foot.hidden = !n;
   };
-  const set = (k) => (v) => { f[k] = v; count(); changed(k === "sort"); };
+  const set = (k) => (v) => { f[k] = v; count(); changed(); };
   const row = (label, control) => h("div", { class: "fp-row" }, h("span", { class: "fp-label" }, label), control);
   const labelled = (label, el) => { el.setAttribute("aria-label", label); if (el.tagName === "DIV") el.setAttribute("role", "group"); return el; };
   function build() {
     const rules = h("button", { type: "button", class: `pill ${f.matched ? "on" : ""}`, "aria-pressed": String(!!f.matched), onclick: () => {
       f.matched = !f.matched;
       rules.classList.toggle("on", f.matched); rules.setAttribute("aria-pressed", String(f.matched));
-      count(); changed(false);
+      count(); changed();
     } }, "符合我的規則");
     body.replaceChildren(
       row("商店", labelled("商店", pills(f.store, [["all", "全部"], ["steam", "Steam"], ["epic", "Epic"]], set("store")))),
       row("折扣", labelled("折扣", pills(f.min, [[0, "所有折扣"], [50, "-50% 以上"], [75, "-75% 以上"], [90, "-90% 以上"]], (v) => set("min")(+v)))),
       row("類型", labelled("類型", select(f.kind, KIND_FILTERS, set("kind")))),
-      row("排序", labelled("排序", select(f.sort, SORTS, set("sort")))),
       row("只看", h("div", { class: "pills" }, rules,
         steamIn ? h("label", { class: "check" }, h("input", { type: "checkbox", checked: !!f.hideOwned,
           onchange: (e) => set("hideOwned")(e.target.checked) }), "隱藏已擁有") : null)),
@@ -347,16 +341,19 @@ VIEWS.deals = () => {
   const frees = S.deals.filter((d) => d.free_to_keep)
     .sort((a, b) => a.upcoming - b.upcoming || a.owned - b.owned || (a.ends_at || 0) - (b.ends_at || 0));
   const search = h("input", { type: "search", placeholder: "搜尋遊戲或標籤", value: f.q, "aria-label": "搜尋遊戲或標籤" });
-  search.addEventListener("input", debounce(() => { f.q = search.value; fillGrid(); }, 200));
+  // every change redraws this page's own list (not whatever #deal-grid the document has)
+  const redraw = () => fillGrid(grid, out);
+  search.addEventListener("input", debounce(() => { f.q = search.value; redraw(); }, 200));
   const grid = h("div", { class: "grid", id: "deal-grid" });
-  const filters = filterPanel(f, !!S.steam?.logged_in, (resort) => {
-    if (resort) S.deals = sortDeals(S.deals, f.sort);
-    fillGrid();
-  });
+  const filters = filterPanel(f, !!S.steam?.logged_in, redraw);
+  // the order is not a filter: it stays in the title bar, right of 「篩選」
+  const sort = select(f.sort, SORTS, (v) => { f.sort = v; S.deals = sortDeals(S.deals, v); redraw(); });
+  sort.setAttribute("aria-label", "排序");
+  sort.id = "deal-sort";
   const out = h("div", {},
     heroSection(frees),
     h("div", { class: "section-title" }, "特價中", h("small", { id: "deal-count" }), h("span", { class: "grow" }),
-      h("span", { class: "title-tools" }, h("div", { class: "search" }, icon("search"), search), filters.btn)),
+      h("span", { class: "title-tools" }, h("div", { class: "search" }, icon("search"), search), filters.btn, sort)),
     filters.panel,
     grid);
   fillGrid(grid, out);
@@ -1294,6 +1291,8 @@ VIEWS.notifiers = () => {
 // ------------------------------------------------------------------ activity
 // One claim, one line (App.log_claim, 0.1.1): the line names the game, every data item has a result.
 // 0.1.0's 「已自動領取 N 款」 lists its games in data without one: those still show their names.
+// A discount as a game in a 紀錄 line shows it: 「-90%」, and 「免費」 for 100%.
+function offText(pct) { return pct >= 100 ? "免費" : `-${pct}%`; }
 function isClaimLine(e) {
   return e?.kind === "claim" && Array.isArray(e.data) && e.data.length > 0 && e.data.every((d) => d && d.result);
 }
@@ -1304,7 +1303,7 @@ function eventItems(e) {
   if (isClaimLine(e)) return e.data.filter((d) => d.url).map((d) => h("button", { type: "button", class: "linkish",
     "aria-label": `打開《${d.title}》的商店頁面`, title: `打開《${d.title}》的商店頁面`, onclick: open(d) }, "打開商店頁面"));
   return e.data.map((d) => {
-    const text = `${d.title}${d.discount_pct ? ` -${d.discount_pct}%` : ""}`;
+    const text = `${d.title}${d.discount_pct ? ` ${offText(d.discount_pct)}` : ""}`;
     return d.url ? h("button", { type: "button", class: "game", onclick: open(d) }, text) : h("span", {}, text);
   });
 }
@@ -1347,10 +1346,15 @@ function logOptionLabel(k, label, n) {
 function logPaint(got, show) {
   if (!got) return null;
   if (got.failed) return { failed: true, status: "讀不到紀錄", quiet: true, cut: "" };
-  const n = got.counts[logFilter(show)], shown = got.evs.length, more = n > shown;
+  // lines sent only so a check's summary is whole (hit: false) are not what was asked for;
+  // 「檢查」 counts checks (one line per source each), the rest count lines
+  const hits = got.evs.filter((e) => e.hit !== false);
+  const checks = logFilter(show) === "scan", unit = checks ? "次" : "筆";
+  const shown = checks ? new Set(hits.map((e, i) => e.group ?? `line${i}`)).size : hits.length;
+  const n = got.counts[logFilter(show)], more = n > shown;
   return { evs: got.evs, counts: got.counts, quiet: !more,
-    status: n == null ? "" : `${logName(show)}：${n} 筆${more ? `（列出最近 ${shown} 筆）` : ""}`,
-    cut: more ? `只顯示最近 ${shown} 筆，可以用搜尋或篩選縮小範圍。` : "" };
+    status: n == null ? "" : `${logName(show)}：${n} ${unit}${more ? `（列出最近 ${shown} ${unit}）` : ""}`,
+    cut: more ? `只顯示最近 ${shown} ${unit}，可以用搜尋或篩選縮小範圍。` : "" };
 }
 // call() for the 紀錄 page, without the toast: when a read fails the page itself says 讀不到紀錄
 // (two asks go out at once, so call() would put up the same toast twice).
@@ -1411,47 +1415,41 @@ function refreshViewAfterScan() {
 // else is one line; days are headings. Which check a line belongs to comes from the database
 // (e.group, see store._group_events); these functions only arrange what was read.
 const nf = (n) => Number(n).toLocaleString("en-US");
-// 「檢查「Steam 特價」：找到 1000 款」 → 1000; null for any other line (a failed source, damaged text).
+// How many deals a source found: what the line saved (data.found); lines from before that was
+// saved only say it in the text 「檢查「Steam 特價」：找到 1000 款」. null for any other line.
 function logFound(e) {
-  const m = e.kind === "source" && e.level === "info" ? /找到 ([\d,]+) 款/.exec(e.message || "") : null;
+  if (e.kind !== "source" || e.level !== "info") return null;
+  if (Number.isFinite(e.data?.found)) return e.data.found;
+  const m = /找到 ([\d,]+) 款/.exec(e.message || "");
   return m ? +m[1].replace(/,/g, "") : null;
 }
 // The same line inside a card: 「Steam 特價 1,000 款」.
 function logSource(e) {
-  const m = /^檢查「(.+)」：找到 ([\d,]+) 款$/.exec(e.message || "");
-  return m ? `${m[1]} ${nf(m[2].replace(/,/g, ""))} 款` : e.message;
+  const found = logFound(e);
+  const name = typeof e.data?.source === "string" ? e.data.source : /^檢查「(.+)」：/.exec(e.message || "")?.[1];
+  return name && found != null ? `${name} ${nf(found)} 款` : e.message;
 }
-// The same thing said twice in one check becomes one line: Epic's 「結帳頁可能改版…改成手動領取」 and
-// 「《X》結帳頁沒有下訂單按鈕」 are also the reason on that game's 「需要手動」 claim line, which stays.
-// Where the screenshot was saved (only the first line says) moves onto it as e.note.
-function logMerge(evs) {
-  const claims = evs.filter((e) => e.tag === "manual" && isClaimLine(e));
-  const notes = new Map(), out = [];
-  for (const e of evs) {
-    const msg = String(e.message || "");
-    const twin = e.kind === "epic" && e.tag === "other" && ["warn", "error"].includes(e.level) ? claims.find((c) =>
-      (msg.startsWith("Epic 結帳頁可能改版") && String(c.message || "").includes("結帳頁可能改版"))
-      || msg.startsWith(`《${c.data[0].title}》`)) : null;
-    if (!twin) { out.push(e); continue; }
-    const saved = /(?:畫面截圖和摘要|畫面摘要)存在[^。]*/.exec(msg);
-    if (saved && !notes.has(twin)) notes.set(twin, saved[0]);
-  }
-  return out.map((e) => notes.has(e) ? { ...e, note: notes.get(e) } : e);
+// A claim line that only says the game was already in the library: nothing was done.
+function isOwnedLine(e) {
+  return isClaimLine(e) && e.data.every((d) => d.result === "owned");
 }
 // The dot in front of a line: bad (failed), warn (needs the user, or unsure), good (claimed), "" (nothing to act on).
 function logDot(e) {
   if (e.level === "error" || e.tag === "failed") return "bad";
   if (e.level === "warn" || e.tag === "manual") return "warn";
-  return e.tag === "claimed" ? "good" : "";
+  return e.tag === "claimed" && !isOwnedLine(e) ? "good" : "";
 }
 const DOT_SAYS = { bad: "失敗", warn: "需要注意", good: "完成" };
 // One check in one line. parts: [text, strong]; dot as logDot.
 // 「通知 10 款・找到 1,324 款」, 「領取 1 款・1 款要手動」, 「找到 1,298 款，沒有新的」.
+// evs: every line of the check, whatever the page is filtered by, so a check reads the same under
+// every filter (store.events sends them, marking the ones the filter is about).
 function runSummary(evs) {
-  let notified = 0, found = 0, sources = 0, claimed = 0, manual = 0, bad = 0, warn = 0;
+  let notified = 0, found = 0, sources = 0, claimed = 0, owned = 0, manual = 0, bad = 0, warn = 0;
   for (const e of evs) {
     const dot = logDot(e);
     if (dot === "bad") bad++;
+    else if (isOwnedLine(e)) owned += e.data.length;
     else if (e.tag === "manual") manual++;
     else if (dot === "warn") warn++;
     else if (e.tag === "notify" && Array.isArray(e.data)) notified += e.data.length;
@@ -1461,6 +1459,7 @@ function runSummary(evs) {
   const parts = [];
   if (notified) parts.push([`通知 ${nf(notified)} 款`, true]);
   if (claimed) parts.push([`領取 ${nf(claimed)} 款`, true]);
+  if (owned) parts.push([`${nf(owned)} 款已擁有`, false]);
   if (manual) parts.push([`${nf(manual)} 款要手動`, false]);
   if (bad) parts.push([`${nf(bad)} 項失敗`, false]);
   if (warn) parts.push([`${nf(warn)} 項要注意`, false]);
@@ -1469,8 +1468,9 @@ function runSummary(evs) {
   return { parts, dot: bad ? "bad" : manual || warn ? "warn" : notified || claimed ? "good" : "" };
 }
 // The lines read (newest first) as days of entries: [{ label: "今天" | "12/12", entries }], an entry
-// being a check { id, ts, evs, sum } or a single line { id: null, ts, ev }. A check sits where its
-// newest line is; nowTs: the current time in seconds.
+// being a check { id, ts, evs, shown, sum } or a single line { id: null, ts, ev }. A check sits where its
+// newest line is; nowTs: the current time in seconds. evs is all of the check (for its summary),
+// shown the lines a filter or search is about (e.hit false: there only for the summary).
 function logTimeline(evs, nowTs) {
   const dayOf = (ts) => { const d = new Date(ts * 1000); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
   const days = [], runs = new Map();
@@ -1483,7 +1483,7 @@ function logTimeline(evs, nowTs) {
     if (!day || day.key !== key) days.push(day = { key, label: key === dayOf(nowTs) ? "今天" : fmtDay(e.ts), entries: [] });
     day.entries.push(entry);
   }
-  for (const r of runs.values()) { r.evs = logMerge(r.evs); r.sum = runSummary(r.evs); }
+  for (const r of runs.values()) { r.shown = r.evs.filter((e) => e.hit !== false); r.sum = runSummary(r.evs); }
   return days;
 }
 // A check's lines, in the three parts its card shows: what needs a look or was done (claims,
@@ -1501,12 +1501,11 @@ function runParts(evs) {
 function statusDot(kind) {
   return h("span", { class: `st ${kind}`, role: kind ? "img" : null, "aria-label": DOT_SAYS[kind] || null, "aria-hidden": kind ? null : "true" });
 }
-// One line: its text, where a screenshot was saved, and under it the way to the store page
+// One line: its text, and under it the way to the store page
 // (or, for 0.1.0's 「已自動領取 N 款」, the games).
 function logLine(e) {
   return h("div", { class: "msg-box" },
     h("div", { class: "msg", title: e.data?.detail ? `技術資訊：${e.data.detail}` : null }, e.message),
-    e.note ? h("div", { class: "note-line" }, `${e.note}。`) : null,
     Array.isArray(e.data) && e.data.length ? h("div", { class: "items" }, eventItems(e)) : null);
 }
 // The games of one notification: name (opens the store page) and discount, two columns.
@@ -1514,7 +1513,7 @@ function gameRows(e) {
   return h("div", { class: "games" }, e.data.map((d) => h("div", {},
     d.url ? h("button", { type: "button", class: "game", title: `打開《${d.title}》的商店頁面`,
       onclick: () => call("open_url", d.url).catch(() => {}) }, d.title) : h("span", { class: "game" }, d.title),
-    d.discount_pct ? h("em", {}, `-${d.discount_pct}%`) : null)));
+    d.discount_pct ? h("em", {}, offText(d.discount_pct)) : null)));
 }
 function runBody(evs) {
   const { lines, notices, sources } = runParts(evs);
@@ -1535,7 +1534,7 @@ function runCard(r, open, onToggle) {
     h("span", { class: "sum" }, r.sum.parts.map(([text, strong], i) => [i ? "・" : null, strong ? h("b", {}, text) : text])),
     h("span", { class: "chev" }, icon("chev")));
   const set = (on) => {
-    if (on && !body.firstChild) body.append(...runBody(r.evs));
+    if (on && !body.firstChild) body.append(...runBody(r.shown));
     body.hidden = !on; head.setAttribute("aria-expanded", String(on));
   };
   set(open);
@@ -1711,7 +1710,7 @@ VIEWS.settings = () => {
         : `目前版本 ${S.info.version}・每天看一次，不會自動下載或安裝`,
         h("div", { class: "inline" },
           h("button", { class: S.update?.newer ? "btn primary" : "btn", onclick: (e) => S.update?.newer ? showUpdate() : checkUpdate(true, e.currentTarget) },
-            S.update?.newer ? "下載新版本" : "立即檢查"),
+            S.update?.newer ? "下載新版本" : "檢查更新"),
           switchEl(ui.check_updates !== false, (on) => saveUi({ check_updates: on }), "自動檢查新版本")))),
     group("不想看到的",
       row("名稱有這些字就不顯示", "用頓號或逗號隔開，不分大小寫", words),
@@ -1900,8 +1899,8 @@ function baseGameBox(d) {
   return box;
 }
 
-// The Steam and Epic groups are built the same way: the account (its state in one line, sign in /
-// out on the right), then the switch for claiming automatically. Every explanation is one line.
+// The account (its state in one line, sign in / out on the right), then the switch for claiming
+// automatically. Every explanation is one line.
 function steamGroup(group, row, raw, saveSetting) {
   const st = S.steam || {};
   const auto = !!raw.settings?.auto_claim_steam;
@@ -1924,7 +1923,7 @@ function steamGroup(group, row, raw, saveSetting) {
     : row("Steam 帳號", "還沒登入。登入後可以自動領取，也會標出已經擁有的遊戲", h("button", { class: "btn primary", onclick: steamLogin }, "登入 Steam"));
   return group("Steam 自動領取",
     account,
-    row("自動領取 Steam 限時免費遊戲", "只領免費的，不會購買任何東西；領到後通知你。Epic 結帳會跳人機驗證，沒辦法自動領，所以 Epic 只會通知你，請自己去領",
+    row("自動領取 Steam 限時免費遊戲", "只領免費的，不會購買；Epic 不能自動領，只會通知你",
       st.logged_in ? switchEl(auto, async (on) => { await saveSetting("auto_claim_steam", on, on ? "已開啟自動領取" : "已關閉自動領取"); rerender(); })
         : h("span", { class: "muted", style: { fontSize: "13px" } }, "需要先登入")));
 }

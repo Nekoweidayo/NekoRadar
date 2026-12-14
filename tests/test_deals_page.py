@@ -1,6 +1,7 @@
-"""The 特價 page: everything that narrows the list (2 dropdowns, 8 chips) sits in one panel behind
-「篩選」, whose button says how many filters are on; a card says the name, the price with its
-discount, the store and how long is left. Runs app.js's pieces in Node with a small fake document."""
+"""The 特價 page: everything that narrows the list (a dropdown, 8 chips) sits in one panel behind
+「篩選」, whose button says how many filters are on; the order is a dropdown right of it; a card says
+the name, the price with its discount, the store and how long is left; the giveaways are cards of
+one height at the top. Runs app.js's pieces in Node with a small fake document."""
 import json
 import unittest
 
@@ -15,7 +16,7 @@ STATE = """
 const S = { deals: [], f: { q: "", store: "all", kind: "game", min: 0, sort: "-discount_pct", matched: false, hideOwned: false } };
 const img = () => null; let shown = null; const openDeal = (d) => { shown = d.key; };
 const changes = [];
-const make = (steamIn = true) => filterPanel(S.f, steamIn, (resort) => changes.push(resort));
+const make = (steamIn = true) => filterPanel(S.f, steamIn, () => changes.push(true));
 const rows = (p) => cls(p.panel, "fp-row").map((r) => text(r.children[0]));
 const pick = (p, label) => p.panel.all((k) => k.tag === "button" && text(k) === label)[0];
 const sel = (p, label) => p.panel.all((k) => k.tag === "select" && k.attrs["aria-label"] === label)[0];
@@ -58,17 +59,17 @@ class FilterPanel(unittest.TestCase):
         self.assertEqual(got["before"], [True, "false", True, "篩選", ""])      # just 「篩選」, no number
         self.assertEqual(got["open"], [False, "true", True])
         self.assertEqual(got["after"], [True, "false"])
-        self.assertEqual(got["rows"], ["商店", "折扣", "類型", "排序", "只看"])   # every old chip and dropdown is in here
+        self.assertEqual(got["rows"], ["商店", "折扣", "類型", "只看"])   # every filter is in here; the order is not a filter
         self.assertEqual(got["label"], "篩選特價")
 
     def test_the_panel_holds_every_old_filter(self):
         got = page("""const p = make();
             done({ buttons: p.panel.all((k) => k.tag === "button").map(text),
-                   kinds: sel(p, "類型").children.map(text), sorts: sel(p, "排序").children.map(text),
+                   kinds: sel(p, "類型").children.map(text), sorts: sel(p, "排序") || null,
                    owned: text(cls(p.panel, "check")[0]) });""")
         self.assertEqual(got["buttons"], ["全部", "Steam", "Epic", "所有折扣", "-50% 以上", "-75% 以上", "-90% 以上", "符合我的規則", "清除篩選"])
         self.assertEqual(got["kinds"], ["只看遊戲", "只看 DLC", "只看組合包", "只看其他類型", "全部類型"])
-        self.assertEqual(got["sorts"], ["折扣最多", "價格最低"])
+        self.assertIsNone(got["sorts"])
         self.assertEqual(got["owned"], "隱藏已擁有")
 
     def test_picking_filters_shows_the_number_and_filters_the_list(self):
@@ -84,8 +85,7 @@ class FilterPanel(unittest.TestCase):
             pick(p, "符合我的規則").click(); note();
             cls(p.panel, "check")[0].children[0].on.change({{ target: {{ checked: true }} }}); note();
             const pressed = p.panel.all((k) => k.attrs["aria-pressed"] === "true").map(text);
-            sel(p, "排序").on.change({{ target: {{ value: "price_final" }} }});
-            done({{ seen, pressed, changes, sort: S.f.sort, foot: cls(p.panel, "fp-foot")[0].hidden }});""")
+            done({{ seen, pressed, changes, foot: cls(p.panel, "fp-foot")[0].hidden }});""")
         self.assertEqual(got["seen"], [
             ["", "篩選", ["Dying Light", "Epic Game"]],
             ["1", "篩選，已套用 1 項", ["Epic Game"]],
@@ -94,8 +94,7 @@ class FilterPanel(unittest.TestCase):
             ["3", "篩選，已套用 3 項", ["Dying Light", "A DLC"]],
             ["4", "篩選，已套用 4 項", ["Dying Light"]]])
         self.assertEqual(got["pressed"], ["全部", "-75% 以上", "符合我的規則"])     # read out as pressed, not only coloured
-        self.assertEqual(got["changes"], [False] * 6 + [True])                  # only sorting reorders the list
-        self.assertEqual(got["sort"], "price_final")
+        self.assertEqual(got["changes"], [True] * 6)                            # every pick redraws the list
         self.assertFalse(got["foot"])
 
     def test_clear_puts_everything_back(self):
@@ -111,7 +110,7 @@ class FilterPanel(unittest.TestCase):
         self.assertEqual((got["badge"], got["foot"]), ("", True))
         self.assertTrue(got["focus"])                                           # the button that vanished gives the focus to 「篩選」
         self.assertEqual(got["pressed"], ["全部", "所有折扣"])
-        self.assertEqual(got["changes"], [False])
+        self.assertEqual(got["changes"], [True])
 
     def test_hide_owned_needs_a_steam_sign_in(self):
         got = page("""S.f.hideOwned = true; const p = make(false); done([cls(p.panel, "check").length, badge(p)]);""")
@@ -121,12 +120,13 @@ class FilterPanel(unittest.TestCase):
         got = page("""const p = make(); pick(p, "Steam").click(); done([text(focused), focused.attrs["aria-pressed"], S.f.store]);""")
         self.assertEqual(got, ["Steam", "true", "steam"])
 
-    def test_the_page_shows_only_the_search_box_and_the_button(self):
+    def test_the_page_shows_the_search_box_the_button_and_the_order(self):
         view = jsrun.block("VIEWS.deals = () => {")
-        self.assertIn('h("span", { class: "title-tools" }, h("div", { class: "search" }, icon("search"), search), filters.btn)),', view)
+        self.assertIn('h("span", { class: "title-tools" }, h("div", { class: "search" }, icon("search"), search), filters.btn, sort)),', view)
         self.assertIn("filters.panel,", view)
-        self.assertNotIn("pills(", view)                 # the chips and dropdowns are inside the panel only
-        self.assertNotIn("select(", view)
+        self.assertNotIn("pills(", view)                 # the chips are inside the panel only
+        self.assertEqual(view.count("select("), 1)       # the one dropdown outside it: the order
+        self.assertIn("select(f.sort, SORTS,", view)
         self.assertIn('Object.assign(S.f, FILTER_DEFAULTS, { q: "" }); rerender();', jsrun.function("fillGrid"))
 
 
@@ -180,6 +180,76 @@ class Card(unittest.TestCase):
         css = (jsrun.APP_JS.parent / "style.css").read_text(encoding="utf-8")
         self.assertNotIn(".flag", css)
         self.assertNotIn(".info .good", css)
+
+
+DEALS_PAGE = ["h", "span", "select", "pills", "filterCount", "filterPanel", "filteredDeals", "sortDeals", "dealMeta", "dealCard",
+              "heroCard", "heroImage", "heroSection", "fillGrid", "debounce"]
+DEALS_STATE = """
+const S = { deals: [], f: { q: "", store: "all", kind: "game", min: 0, sort: "-discount_pct", matched: false, hideOwned: false },
+            ui: { card_size: "normal" }, steam: { logged_in: true }, shown: 0 };
+const PAGE = 60, img = () => null, openDeal = () => {}, rerender = () => {}, ended = () => false, later = () => "",
+      fmtTime = () => "", moreObserver = null, IntersectionObserver = undefined, debounce = (f) => f;
+let built = 0;
+const _dealCard = dealCard; dealCard = (d, c) => { built++; return _dealCard(d, c); };
+const elById = {}; const $ = (sel, root) => (root || document).all ? (root || document).all((k) => "#" + k.attrs.id === sel || "#" + k.id === sel)[0] : null;
+"""
+
+
+def deals_page(script):
+    src = jsrun.source()
+    pieces = [jsrun.function(n, src) for n in DEALS_PAGE if n != "debounce"]
+    view = jsrun.block("VIEWS.deals = () => {", src)
+    return jsrun.run("\n".join([FAKE_DOM, "const VIEWS = {};", *[jsrun.const(c, src) for c in CONSTS], SORTS,
+                                *[p.replace("function dealCard(", "let dealCard = function dealCard(", 1) if p.startswith("function dealCard(") else p for p in pieces],
+                                DEALS_STATE, view, script]))
+
+
+@unittest.skipUnless(jsrun.NODE, "Node.js is not installed")
+class DealsPage(unittest.TestCase):
+    def deals(self, n=5, frees=0):
+        return ([deal(key=f"steam:{i}", title=f"Game {i}", discount_pct=90 - i % 50) for i in range(n)]
+                + [deal(key=f"steam:f{i}", title=f"Free {i}", price_final=0, discount_pct=100, free_to_keep=True,
+                        ends_at=4102444800 + i) for i in range(frees)])
+
+    def test_changing_a_filter_redraws_the_list(self):
+        got = page_titles = deals_page(f"""S.deals = {json.dumps(self.deals(), ensure_ascii=False)};
+            const root = VIEWS.deals();
+            const grid = root.all((k) => k.attrs.id === "deal-grid" || k.id === "deal-grid")[0];
+            const titles = () => cls(grid, "title").map(text);
+            const before = titles();
+            const panel = root.all((k) => k.attrs.id === "filter-panel" || k.id === "filter-panel")[0];
+            panel.all((k) => k.tag === "button" && text(k) === "-90% 以上")[0].click();
+            const after = titles();
+            const sort = root.all((k) => k.tag === "select" && k.attrs["aria-label"] === "排序")[0];
+            sort.on.change({{ target: {{ value: "price_final" }} }});
+            done({{ before, after, sorted: S.f.sort }});""")
+        self.assertEqual(got["before"], ["Game 0", "Game 1", "Game 2", "Game 3", "Game 4"])
+        self.assertEqual(got["after"], ["Game 0"])                              # the list was drawn again, filtered
+        self.assertEqual(got["sorted"], "price_final")
+
+    def test_the_small_cards_setting_reaches_every_card(self):
+        got = deals_page(f"""S.deals = {json.dumps(self.deals(3), ensure_ascii=False)};
+            const draw = () => VIEWS.deals().all((k) => k.className.split(" ").includes("card")).map((c) => c.className.trim());
+            const normal = draw(); S.ui.card_size = "compact"; const small = draw();
+            done({{ normal, small }});""")
+        self.assertEqual(got["normal"], ["card"] * 3)
+        self.assertEqual(got["small"], ["card compact"] * 3)
+
+    def test_giveaways_are_cards_of_one_height_three_to_a_row(self):
+        for n, cls_ in ((1, "hero-grid n1"), (2, "hero-grid n2"), (3, "hero-grid n3"), (5, "hero-grid n3")):
+            got = deals_page(f"""S.deals = {json.dumps(self.deals(2, frees=n), ensure_ascii=False)};
+                const root = VIEWS.deals(); const g = cls(root, "hero-grid")[0];
+                done({{ cls: g.className, cards: cls(g, "hero-card").map((c) => [cls(c, "hero-title").map(text)[0], c.children.some((k) => k.className.startsWith("badge"))]),
+                        buttons: g.all((k) => k.tag === "button").length }});""")
+            self.assertEqual(got["cls"], cls_)
+            self.assertEqual([c[0] for c in got["cards"]], [f"Free {i}" for i in range(n)])   # every giveaway is shown
+            self.assertTrue(all(c[1] for c in got["cards"]))                    # the tag sits on the card itself
+            self.assertEqual(got["buttons"], 0)                                 # claiming is in the details
+
+    def test_css_gives_them_one_height(self):
+        from test_tiles import rule
+        self.assertIn("grid-auto-rows: 150px", rule(".hero-grid"))
+        self.assertIn("1.5fr 1fr 1fr", rule(".hero-grid"))
 
 
 if __name__ == "__main__":

@@ -278,6 +278,7 @@ class App:
         self._owned = (0.0, None)
         return ok
 
+    CLAIM_TRIES = 3   # per giveaway, then again after 12 hours (attention.py lists it meanwhile)
     CLAIM_RESULTS = {"claimed": ("info", "成功，已加入 Steam 收藏庫"), "owned": ("info", "已經擁有，不用領取"),
                      "skipped": ("warn", "略過。"), "failed": ("error", "失敗。")}
 
@@ -305,9 +306,12 @@ class App:
         level, said = self.CLAIM_RESULTS[result]
         store = {"steam": "Steam", "epic": "Epic"}.get(deal.store, deal.store)
         how = "手動" if manual else "自動"
-        text = f"{how}領取《{deal.title}》（{store}）：{said}{reason if result in ('skipped', 'failed') else ''}"
+        why = reason if result in ("skipped", "failed") else ""
+        text = f"{how}領取《{deal.title}》（{store}）：{said}{why}"
+        # the reason also on its own, so what reads the line doesn't have to take the text apart
         self.store.log_event(level, "claim", text, [{"key": deal.key, "title": deal.title, "url": deal.url,
-                                                    "store": deal.store, "result": result, "how": how}],
+                                                    "store": deal.store, "result": result, "how": how,
+                                                    **({"reason": why} if why else {})}],
                              tag=CLAIM_RESULT_TAGS[result])
 
     def _auto_claim(self) -> bool:
@@ -353,7 +357,7 @@ class App:
                     mark = {}
                 elif not mark.get("done"):  # retry after 12 h, but keep "waiting for the base game"
                     mark = {k: mark[k] for k in ("wait_base", "told", "ends_at") if k in mark}
-            if mark.get("done") or mark.get("tries", 0) >= 3:
+            if mark.get("done") or mark.get("tries", 0) >= self.CLAIM_TRIES:
                 continue
             wait = mark.get("wait_base")
             # What the user was told about the base game: free / paid / unknown. A record from 0.1.0
@@ -519,7 +523,9 @@ class App:
                 report.fetched[name] = len(deals)
                 fresh += deals
                 log.info("來源 %s：%d 筆", name, len(deals))
-                self.store.log_event("info", "source", f"檢查「{name}」：找到 {len(deals)} 款")
+                # the number also on its own, for the 紀錄 page's summary of the check
+                self.store.log_event("info", "source", f"檢查「{name}」：找到 {len(deals)} 款",
+                                     {"found": len(deals), "source": name})
             except Exception as e:
                 fail = self.store.get(f"fail:{name}") or {}
                 self.store.put(f"fail:{name}", {"ts": now, "count": int(fail.get("count", 0)) + 1})

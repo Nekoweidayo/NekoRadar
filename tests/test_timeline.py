@@ -1,7 +1,7 @@
 """The 紀錄 page as a timeline: which check a line belongs to is recorded (Store.check_run) and
 guessed by time for lines from before that (older databases open with nothing lost), 「需要你處理」
 lists what only the user can do and remembers 「知道了」 (nekoradar/attention.py), and the page's
-pure pieces (app.js logTimeline / runSummary / logMerge / timelineView / attentionBox) arrange it."""
+pure pieces (app.js logTimeline / runSummary / timelineView / attentionBox) arrange it."""
 import json
 import os
 import shutil
@@ -23,8 +23,9 @@ from nekoradar.models import Deal
 from nekoradar.store import GUESS_GAP, Store
 
 from test_activity_filter import EXPECTED, OLD_LINES, OLD_SCHEMA
-from test_engine import CONFIG
-from test_epic_claim import FakeDriver, Harness, giveaway, NOW
+from test_engine import CONFIG, FakeAccount
+
+NOW = 1797000000
 
 # what PR #6's builds made: the filters' table, no table of checks yet
 TAGS_SCHEMA = OLD_SCHEMA + "CREATE TABLE event_tags (id INTEGER PRIMARY KEY, ts INTEGER, tag TEXT);"
@@ -83,7 +84,7 @@ class CheckRuns(unittest.TestCase):
         s = self.store()
         with s.check_run():
             s.log_event("info", "source", "檢查「A」：找到 1 款")
-            t = threading.Thread(target=lambda: s.log_event("info", "epic", "已登入 Epic", tag="login"))
+            t = threading.Thread(target=lambda: s.log_event("info", "steam", "已登入 Steam：someone"))
             t.start()
             t.join()
         scan, login = groups(s)
@@ -96,9 +97,11 @@ class CheckRuns(unittest.TestCase):
             s.log_event("info", "source", "檢查「A」：找到 1 款")
             s.log_event("info", "notify", "「免費」通知了 1 款", [{"key": "epic:1", "title": "Hades"}])
         [all_scan, all_notify] = groups(s)
-        self.assertEqual(groups(s, show="notify"), [all_notify])
-        self.assertEqual(groups(s, q="hades"), [all_notify])
         self.assertEqual(all_scan, all_notify)
+        for kw in ({"show": "notify"}, {"q": "hades"}):
+            got = [(e["kind"], e["group"], e["hit"]) for e in reversed(s.events(500, **kw, checks=True))]
+            # the line found, and the rest of its check (only for the card's summary)
+            self.assertEqual(got, [("source", all_scan, False), ("notify", all_notify, True)], kw)
 
     def test_old_lines_are_dropped_with_their_checks(self):
         s = self.store()
@@ -126,12 +129,12 @@ class CheckRuns(unittest.TestCase):
         app.scan()
         self.assertEqual(len({e["group"] for e in app.store.events(500)}), 2)   # the next scan is its own card
 
-    def test_an_epic_claim_during_a_scan_is_in_its_check(self):
-        h = Harness(self, driver=FakeDriver())
-        with h.store.check_run():
-            h.store.log_event("info", "source", "檢查「Epic 免費遊戲」：找到 1 款")
-            h.claimer.run([giveaway()], NOW)
-        evs = h.store.events()
+    def test_a_claim_during_a_scan_is_in_its_check(self):
+        app = steam_app(self)
+        with app.store.check_run():
+            app.store.log_event("info", "source", "檢查「Steam 限時免費」：找到 1 款", {"found": 1})
+            app.log_claim(steam_deal(), "claimed")
+        evs = app.store.events()
         self.assertIn("claim", {e["kind"] for e in evs})
         self.assertEqual(len({e["group"] for e in evs}), 1)
 
@@ -273,22 +276,47 @@ class OldDatabases(unittest.TestCase):
 
 
 # ---------------------------------------------------------------- 需要你處理
-def free_deal(**kw):
-    d = Deal(store="epic", id="skull", title="Skull and Bones", url="https://store.epicgames.com/p/skull",
-             price_final=0, price_original=1790, discount_pct=100, free_to_keep=True, ends_at=NOW + 4 * 86400)
+def steam_deal(**kw):
+    d = Deal(store="steam", id="3", title="Skull DLC", url="https://store.steampowered.com/app/3/", price_final=0,
+             price_original=1790, discount_pct=100, free_to_keep=True, ends_at=NOW + 4 * 86400,
+             extra={"steam_appid": 3, "steam_packageid": 103})
     for k, v in kw.items():
         setattr(d, k, v)
     return d
 
 
-def claim_line(store, deal, result, text, ts, url=None, level="warn"):
+def steam_app(test, auto=True):
+    from helpers import FakeHttp
+    from nekoradar.engine import App
+    tmp = tempfile.mkdtemp()
+    test.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+    text = CONFIG.replace('quiet_hours = ""', "auto_claim_steam = true") if auto else CONFIG
+    (Path(tmp) / "config.toml").write_text(text, encoding="utf-8")
+    app = App(load(Path(tmp) / "config.toml"), http=FakeHttp(), store=Store(Path(tmp) / "nekoradar.db"))
+    test.addCleanup(app.store.close)
+    app.steam = FakeAccount()
+    return app
+
+
+def claim_line(store, deal, result, text, ts, url=None, level="warn", reason=None):
+    item = {"key": deal.key, "title": deal.title, "url": url or deal.url, "store": deal.store, "result": result, "how": "自動"}
+    if reason is not None:
+        item["reason"] = reason
     with at(store, ts):
-        store.log_event(level, "claim", text, [{"key": deal.key, "title": deal.title, "url": url or deal.url,
-                                               "store": deal.store, "result": result, "how": "自動"}],
-                        tag=store_mod.CLAIM_RESULT_TAGS[result])
+        store.log_event(level, "claim", text, [item], tag=store_mod.CLAIM_RESULT_TAGS[result])
 
 
-MANUAL = "自動領取《Skull and Bones》（Epic）：改成手動領取。Epic 結帳頁可能改版了（找不到下訂單按鈕）"
+SKIPPED = "自動領取《Skull DLC》（Steam）：略過。需要先擁有主程式《Skull》"
+# what Epic auto-claim wrote until it was removed (PR #9); such lines stay for 60 days
+EPIC_MANUAL = "自動領取《Skull and Bones》（Epic）：改成手動領取。Epic 結帳頁可能改版了（找不到下訂單按鈕）"
+
+
+def epic_deal(**kw):
+    d = Deal(store="epic", id="skull", title="Skull and Bones", url="https://store.epicgames.com/p/skull",
+             price_final=0, price_original=1790, discount_pct=100, free_to_keep=True, ends_at=NOW + 4 * 86400)
+    for k, v in kw.items():
+        setattr(d, k, v)
+    return d
 
 
 class FakeSteam:
@@ -314,28 +342,44 @@ class Attention(unittest.TestCase):
         self.addCleanup(s.close)
         return s
 
-    def manual(self, deal=None, ts=NOW - 600, text=MANUAL, **kw):
-        deal = deal or free_deal()
-        self.s.save_deals("Epic 免費遊戲", [deal], NOW - 900)
-        claim_line(self.s, deal, "manual", text, ts, **kw)
+    def manual(self, deal=None, ts=NOW - 600, text=SKIPPED, **kw):
+        deal = deal or steam_deal()
+        self.s.save_deals("Steam 限時免費", [deal], NOW - 900)
+        claim_line(self.s, deal, "skipped", text, ts, **kw)
+        return deal
+
+    def out_of_tries(self, deal=None, tries=3, ts=NOW - 60, reason="Steam 拒絕了這次領取"):
+        deal = deal or steam_deal()
+        self.s.save_deals("Steam 限時免費", [deal], NOW - 900)
+        self.s.put(f"claim:{deal.key}", {"done": False, "tries": tries, "ts": NOW - 3000, "ends_at": deal.ends_at})
+        claim_line(self.s, deal, "failed", f"自動領取《{deal.title}》（Steam）：失敗。{reason}", ts, level="error", reason=reason)
         return deal
 
     def ids(self, s=None, steam=None, now=NOW):
         return [i["id"] for i in attention.pending(s or self.s, steam, now)]
 
     def test_a_giveaway_to_claim_by_hand(self):
-        self.manual(url="https://store.epicgames.com/purchase?offers=1-x-y")
-        [item] = attention.pending(self.s, None, NOW)
-        self.assertEqual(item["id"], "claim:epic:skull")
-        self.assertEqual(item["title"], "《Skull and Bones》要你自己領")
-        self.assertEqual(item["detail"], "Epic 結帳頁可能改版了（找不到下訂單按鈕）")   # the reason, not the whole line again
-        self.assertEqual(item["ends_at"], NOW + 4 * 86400)
-        self.assertEqual((item["action"], item["url"]), ("open_url", "https://store.epicgames.com/purchase?offers=1-x-y"))
-        self.assertEqual(item["action_label"], "打開領取頁面")                     # the checkout page, not the store page
-
-    def test_the_store_page_is_called_that(self):
         self.manual()
-        self.assertEqual(attention.pending(self.s, None, NOW)[0]["action_label"], "打開商店頁面")
+        [item] = attention.pending(self.s, None, NOW)
+        self.assertEqual(item["id"], "claim:steam:3")
+        self.assertEqual(item["title"], "《Skull DLC》要你自己領")
+        self.assertEqual(item["detail"], "需要先擁有主程式《Skull》")       # the reason, not the whole line again
+        self.assertEqual(item["ends_at"], NOW + 4 * 86400)
+        self.assertEqual((item["action"], item["url"]), ("open_url", "https://store.steampowered.com/app/3/"))
+        self.assertEqual(item["action_label"], "打開商店頁面")
+
+    def test_the_saved_reason_is_used_not_the_text(self):
+        self.manual(text="隨便寫的一行字", reason="需要先擁有主程式《Skull》")
+        self.assertEqual(attention.pending(self.s, None, NOW)[0]["detail"], "需要先擁有主程式《Skull》")
+
+    def test_an_old_epic_line_still_works(self):
+        # written by a build from before Epic auto-claim was removed, while the giveaway is still on
+        d = epic_deal()
+        self.s.save_deals("Epic 免費遊戲", [d], NOW - 900)
+        claim_line(self.s, d, "manual", EPIC_MANUAL, NOW - 600, url="https://store.epicgames.com/purchase?offers=1-x-y")
+        [item] = attention.pending(self.s, None, NOW)
+        self.assertEqual(item["detail"], "Epic 結帳頁可能改版了（找不到下訂單按鈕）")
+        self.assertEqual(item["action_label"], "打開領取頁面")                     # the checkout page, not the store page
 
     def test_nothing_to_do(self):
         self.assertEqual(attention.pending(self.s, None, NOW), [])
@@ -343,45 +387,91 @@ class Attention(unittest.TestCase):
 
     def test_gone_once_claimed(self):
         d = self.manual()
-        claim_line(self.s, d, "claimed", "手動領取《Skull and Bones》（Epic）：成功", NOW - 60, level="info")
+        claim_line(self.s, d, "claimed", "手動領取《Skull DLC》（Steam）：成功，已加入 Steam 收藏庫", NOW - 60, level="info")
         self.assertEqual(self.ids(), [])
 
     def test_gone_once_the_giveaway_is_over(self):
         self.manual()
         self.assertEqual(self.ids(now=NOW + 5 * 86400), [])                # past its end
-        self.s.save_deals("Epic 免費遊戲", [], NOW)                          # or no longer listed
+        self.s.save_deals("Steam 限時免費", [], NOW)                        # or no longer listed
         self.assertEqual(self.ids(), [])
 
     def test_a_game_that_was_never_a_deal_here_is_not_listed(self):
-        claim_line(self.s, free_deal(id="ghost"), "manual", MANUAL, NOW - 60)
+        claim_line(self.s, steam_deal(id="ghost"), "skipped", SKIPPED, NOW - 60)
         self.assertEqual(self.ids(), [])
 
     def test_only_the_newest_line_of_a_game_counts(self):
         d = self.manual(ts=NOW - 5000)
-        claim_line(self.s, d, "manual", "自動領取《Skull and Bones》（Epic）：改成手動領取。需要登入 Epic（或輸入二步驟驗證碼）", NOW - 100)
+        claim_line(self.s, d, "skipped", "自動領取《Skull DLC》（Steam）：略過。主程式要付費", NOW - 100)
         [item] = attention.pending(self.s, None, NOW)
-        self.assertEqual(item["detail"], "需要登入 Epic（或輸入二步驟驗證碼）")
+        self.assertEqual(item["detail"], "主程式要付費")
         self.assertEqual(item["ts"], NOW - 100)
 
-    def test_an_unsure_claim_says_so(self):
-        d = free_deal()
-        self.s.save_deals("Epic 免費遊戲", [d], NOW - 900)
-        claim_line(self.s, d, "unsure", "自動領取《Skull and Bones》（Epic）：結果不確定。請到 Epic 收藏庫確認", NOW - 60)
+    # ---- tried as often as it will: 「沒有自動領到」
+    def test_out_of_tries(self):
+        self.out_of_tries()
         [item] = attention.pending(self.s, None, NOW)
-        self.assertEqual(item["title"], "《Skull and Bones》不確定有沒有領到")
-        self.assertEqual(item["detail"], "請到 Epic 收藏庫確認")
+        self.assertEqual(item["id"], "claim:steam:3")
+        self.assertEqual(item["title"], "《Skull DLC》沒有自動領到")
+        self.assertEqual(item["detail"], "Steam 拒絕了這次領取")
+        self.assertEqual((item["action"], item["url"], item["action_label"]),
+                         ("open_url", "https://store.steampowered.com/app/3/", "打開商店頁面"))
 
-    def test_a_skipped_steam_claim(self):
-        d = Deal(store="steam", id="3", title="DLC", url="https://store.steampowered.com/app/3/", free_to_keep=True,
-                 price_final=0, ends_at=NOW + 86400)
-        self.s.save_deals("Steam 限時免費", [d], NOW - 900)
-        claim_line(self.s, d, "skipped", "自動領取《DLC》（Steam）：略過。需要先擁有主程式", NOW - 60)
-        [item] = attention.pending(self.s, None, NOW)
-        self.assertEqual((item["title"], item["detail"]), ("《DLC》要你自己領", "需要先擁有主程式"))
+    def test_a_failed_try_with_tries_left_is_not_listed(self):
+        self.out_of_tries(tries=2)
+        self.assertEqual(self.ids(), [])
 
+    def test_out_of_tries_and_then_claimed_or_over(self):
+        d = self.out_of_tries()
+        self.assertEqual(self.ids(now=NOW + 5 * 86400), [])                # the giveaway is over
+        claim_line(self.s, d, "claimed", "手動領取《Skull DLC》（Steam）：成功，已加入 Steam 收藏庫", NOW - 10, level="info")
+        self.assertEqual(self.ids(), [])
+
+    def test_tries_for_an_earlier_giveaway_of_the_game_do_not_count(self):
+        d = self.out_of_tries()
+        self.s.put(f"claim:{d.key}", {"done": False, "tries": 3, "ts": 1, "ends_at": NOW - 86400})
+        self.assertEqual(self.ids(), [])
+
+    def test_damaged_record_of_tries(self):
+        d = self.out_of_tries()
+        for bad in ("x", {"tries": "3"}, {"tries": None}, {"done": True, "tries": 3}, []):
+            self.s.put(f"claim:{d.key}", bad)
+            self.assertEqual(self.ids(), [], bad)
+
+    def test_through_the_real_auto_claim(self):
+        # what engine.auto_claim writes is what the box reads: three failed tries, then it is listed
+        from nekoradar.engine import ScanReport
+        from nekoradar.steam_account import SteamError
+        app = steam_app(self)
+        d = steam_deal()
+        app.store.save_deals("Steam 限時免費", [d], NOW - 900)
+        app.claimable = lambda: [d]
+
+        def refuse(packageid, appid=None):
+            raise SteamError("Steam 拒絕了這次領取")
+        app.steam.claim = refuse
+        for i in range(3):
+            self.assertEqual(attention.pending(app.store, None, NOW + i), [])
+            with at(app.store, NOW + i):
+                app.auto_claim(ScanReport(), held=False, now=NOW + i)
+        [item] = attention.pending(app.store, None, NOW + 5)
+        self.assertEqual((item["title"], item["detail"]), ("《Skull DLC》沒有自動領到", "Steam 拒絕了這次領取"))
+        self.assertEqual(item["url"], d.url)
+        self.assertTrue(attention.dismiss(app.store, None, item["id"], NOW + 6))
+        self.assertEqual(attention.pending(app.store, None, NOW + 7), [])
+
+    def test_a_skipped_claim_through_the_real_engine_saves_its_reason(self):
+        app = steam_app(self)
+        app.log_claim(steam_deal(), "skipped", "需要先擁有主程式《Skull》")
+        app.log_claim(steam_deal(), "failed", "Steam 沒有說明原因")
+        app.log_claim(steam_deal(), "claimed", "不會存")
+        self.assertEqual([e["data"][0].get("reason") for e in reversed(app.store.events())],
+                         ["需要先擁有主程式《Skull》", "Steam 沒有說明原因", None])
+
+    # ---- 知道了
     def test_known_is_remembered_after_a_restart(self):
         self.manual()
-        self.assertTrue(attention.dismiss(self.s, None, "claim:epic:skull", NOW))
+        self.assertTrue(attention.dismiss(self.s, None, "claim:steam:3", NOW))
         self.assertEqual(self.ids(), [])
         self.s.close()
         again = self.open()                                                # the program was closed and opened
@@ -390,18 +480,31 @@ class Attention(unittest.TestCase):
 
     def test_a_newer_line_shows_again(self):
         d = self.manual()
-        attention.dismiss(self.s, None, "claim:epic:skull", NOW)
-        claim_line(self.s, d, "manual", MANUAL, NOW + 86400)               # tomorrow's try needs the user again
-        self.assertEqual(self.ids(now=NOW + 86400 + 5), ["claim:epic:skull"])
+        attention.dismiss(self.s, None, "claim:steam:3", NOW)
+        claim_line(self.s, d, "skipped", SKIPPED, NOW + 86400)              # tomorrow's try needs the user again
+        self.assertEqual(self.ids(now=NOW + 86400 + 5), ["claim:steam:3"])
 
     def test_known_about_one_keeps_the_other(self):
         self.manual()
-        other = free_deal(id="other", title="Other", ends_at=NOW + 86400)
-        self.s.save_deals("Epic 免費遊戲", [free_deal(), other], NOW - 900)
-        claim_line(self.s, other, "manual", "自動領取《Other》（Epic）：改成手動領取。Epic 要求人機驗證", NOW - 30)
-        self.assertEqual(self.ids(), ["claim:epic:other", "claim:epic:skull"])   # the one that ends first comes first
-        attention.dismiss(self.s, None, "claim:epic:other", NOW)
-        self.assertEqual(self.ids(), ["claim:epic:skull"])
+        other = steam_deal(id="4", title="Other", ends_at=NOW + 86400)
+        self.s.save_deals("Steam 限時免費", [steam_deal(), other], NOW - 900)
+        claim_line(self.s, other, "skipped", "自動領取《Other》（Steam）：略過。需要先擁有主程式", NOW - 30)
+        self.assertEqual(self.ids(), ["claim:steam:4", "claim:steam:3"])   # the one that ends first comes first
+        attention.dismiss(self.s, None, "claim:steam:4", NOW)
+        self.assertEqual(self.ids(), ["claim:steam:3"])
+
+    def test_the_order(self):
+        # the sign-in first, then by when the giveaway ends (soonest first), one without an end last,
+        # and of two that end together the newer line first
+        steam = FakeSteam({"account_name": "", "reason": "憑證過期", "ts": NOW - 50})
+        a = steam_deal(id="10", title="A", ends_at=NOW + 3 * 86400)
+        b = steam_deal(id="11", title="B", ends_at=NOW + 86400)
+        c = steam_deal(id="12", title="C", ends_at=None)
+        d = steam_deal(id="13", title="D", ends_at=NOW + 86400)
+        self.s.save_deals("Steam 限時免費", [a, b, c, d], NOW - 900)
+        for deal, ts in ((a, NOW - 40), (b, NOW - 30), (c, NOW - 20), (d, NOW - 10)):
+            claim_line(self.s, deal, "skipped", SKIPPED, ts)
+        self.assertEqual(self.ids(steam=steam), ["steam:lost", "claim:steam:13", "claim:steam:11", "claim:steam:10", "claim:steam:12"])
 
     def test_what_cannot_be_dismissed(self):
         self.assertFalse(attention.dismiss(self.s, None, "", NOW))
@@ -410,20 +513,30 @@ class Attention(unittest.TestCase):
         self.assertIsNone(self.s.get(attention.DISMISSED_KEY))
 
     def test_old_known_marks_are_forgotten(self):
-        self.s.put(attention.DISMISSED_KEY, {"claim:epic:old": NOW - 61 * 86400, "claim:epic:new": NOW - 86400,
-                                             "claim:epic:bad": "x"})
-        attention.dismiss(self.s, None, "claim:epic:skull", NOW)
-        self.assertEqual(self.s.get(attention.DISMISSED_KEY), {"claim:epic:new": NOW - 86400, "claim:epic:skull": NOW})
+        self.s.put(attention.DISMISSED_KEY, {"claim:steam:old": NOW - 61 * 86400, "claim:steam:new": NOW - 86400,
+                                             "claim:steam:bad": "x"})
+        attention.dismiss(self.s, None, "claim:steam:3", NOW)
+        self.assertEqual(self.s.get(attention.DISMISSED_KEY), {"claim:steam:new": NOW - 86400, "claim:steam:3": NOW})
+
+    def test_saved_marks_that_are_not_a_dict(self):
+        self.manual()
+        for bad in (["claim:steam:3"], "claim:steam:3", 5, None, True):
+            with self.subTest(bad=bad):
+                self.s.put(attention.DISMISSED_KEY, bad)
+                self.assertEqual(self.ids(), ["claim:steam:3"])            # as if nothing was ever dismissed
+                self.assertTrue(attention.dismiss(self.s, None, "claim:steam:3", NOW))
+                self.assertEqual(self.s.get(attention.DISMISSED_KEY), {"claim:steam:3": NOW})
+                self.assertEqual(self.ids(), [])
 
     def test_damaged_saved_state_and_lines(self):
         self.manual()
-        self.s.put(attention.DISMISSED_KEY, {"claim:epic:skull": "yesterday"})   # not a time: as if never pressed
+        self.s.put(attention.DISMISSED_KEY, {"claim:steam:3": "yesterday"})   # not a time: as if never pressed
         with at(self.s, NOW - 10):
             self.s.log_event("warn", "claim", "壞掉", {"not": "a list"}, tag="manual")
             self.s.log_event("warn", "claim", "壞掉", [{"key": 5}], tag="manual")
         self.s.db.execute("INSERT INTO events VALUES (?,?,?,?,?)", (NOW - 5, "warn", "claim", "壞掉", "{not json"))
         self.s.db.commit()
-        self.assertEqual(self.ids(), ["claim:epic:skull"])
+        self.assertEqual(self.ids(), ["claim:steam:3"])
 
     def test_steam_sign_in_lost(self):
         steam = FakeSteam({"account_name": "someone", "reason": "憑證過期", "ts": NOW - 50})
@@ -433,10 +546,10 @@ class Attention(unittest.TestCase):
         self.assertEqual(first["title"], "Steam 登入已失效：someone")
         self.assertEqual(first["detail"], "憑證過期。重新登入前不會自動領取")
         self.assertEqual((first["action"], first["action_label"]), ("steam_login", "重新登入"))
-        self.assertEqual(second["id"], "claim:epic:skull")
+        self.assertEqual(second["id"], "claim:steam:3")
         self.assertTrue(attention.dismiss(self.s, steam, attention.STEAM_LOST, NOW))
         self.assertEqual(steam.dismissed, 1)                               # the same state the Settings page clears
-        self.assertEqual(self.ids(steam=steam), ["claim:epic:skull"])
+        self.assertEqual(self.ids(steam=steam), ["claim:steam:3"])
 
     def test_a_working_sign_in_is_not_listed(self):
         self.assertEqual(self.ids(steam=FakeSteam({"reason": "x", "ts": 1}, logged_in=True)), [])
@@ -451,20 +564,12 @@ class Attention(unittest.TestCase):
         self.assertEqual(attention.pending(self.s, steam, NOW), [])
         self.assertIsNone(steam.lost())
 
-    def test_an_epic_claim_that_needs_the_user(self):
-        # through the real claimer: what it writes is what the box reads
-        from nekoradar.epic_claim import driver as drv
-        h = Harness(self, driver=FakeDriver(after=drv.CAPTCHA))
-        deal = giveaway()
-        h.store.save_deals("Epic 免費遊戲", [deal], NOW - 60)
-        with mock.patch.object(store_mod.time, "time", lambda: NOW):
-            h.claimer.run([deal], NOW)
-        [item] = attention.pending(h.store, None, NOW + 1)
-        self.assertEqual(item["title"], "《Free Game》要你自己領")
-        self.assertEqual(item["action"], "open_url")
-        self.assertTrue(item["url"].startswith("https://"))
-        self.assertTrue(attention.dismiss(h.store, None, item["id"], NOW + 2))
-        self.assertEqual(attention.pending(h.store, None, NOW + 3), [])
+    def test_works_without_the_side_tables(self):
+        # a database where neither event_tags nor event_runs could be made, not even in memory
+        self.manual()
+        self.s.side = set()
+        self.s.tagged = store_mod.tagged_sql(set())
+        self.assertEqual(self.ids(), ["claim:steam:3"])
 
 
 class AttentionApi(unittest.TestCase):
@@ -474,17 +579,17 @@ class AttentionApi(unittest.TestCase):
         from nekoradar.gui.api import Api
         s = Store(":memory:")
         self.addCleanup(s.close)
-        d = free_deal(ends_at=None)
-        s.save_deals("Epic 免費遊戲", [d])
-        s.log_event("warn", "claim", MANUAL, [{"key": d.key, "title": d.title, "url": d.url, "store": "epic", "result": "manual"}],
+        d = steam_deal(ends_at=None)
+        s.save_deals("Steam 限時免費", [d])
+        s.log_event("warn", "claim", SKIPPED, [{"key": d.key, "title": d.title, "url": d.url, "store": "steam", "result": "skipped"}],
                     tag="manual")
         self.steam = FakeSteam({"account_name": "", "reason": "憑證過期", "ts": 5})
         return Api(SimpleNamespace(require_app=lambda: SimpleNamespace(store=s), steam=lambda: self.steam))
 
     def test_list_and_dismiss(self):
         api = self.api()
-        self.assertEqual([i["id"] for i in api.attention()["items"]], ["steam:lost", "claim:epic:skull"])
-        self.assertEqual(api.attention_dismiss("claim:epic:skull"), {"ok": True})
+        self.assertEqual([i["id"] for i in api.attention()["items"]], ["steam:lost", "claim:steam:3"])
+        self.assertEqual(api.attention_dismiss("claim:steam:3"), {"ok": True})
         self.assertEqual(api.attention_dismiss("steam:lost"), {"ok": True})
         self.assertEqual(api.attention(), {"items": []})
         self.assertEqual(api.attention_dismiss(None), {"ok": False})      # nothing like that: not an error toast
@@ -521,7 +626,7 @@ const opened = [], toasts = [];
 const call = async (name, ...a) => { opened.push([name, ...a]); return true; };
 const toast = (m) => toasts.push(m);
 """
-PIECES = ["h", "fmtTime", "fmtDay", "isClaimLine", "eventItems", "logFound", "logSource", "logMerge", "logDot", "runSummary",
+PIECES = ["h", "fmtTime", "fmtDay", "offText", "isClaimLine", "eventItems", "logFound", "logSource", "isOwnedLine", "logDot", "runSummary",
           "logTimeline", "runParts", "statusDot", "logLine", "gameRows", "runBody", "runCard", "lineRow", "timelineView",
           "attentionDetail", "attentionBox"]
 CONSTS = ["pad", "nf", "DOT_SAYS"]
@@ -550,12 +655,16 @@ def claimed(title="Free"):
 
 def manual(title="Skull"):
     return {"ts": 0, "level": "warn", "kind": "claim", "tag": "manual",
-            "message": f"自動領取《{title}》（Epic）：改成手動領取。Epic 結帳頁可能改版了（找不到下訂單按鈕）",
-            "data": [{"key": "epic:1", "title": title, "url": "https://store.epicgames.com/p/x", "result": "manual"}]}
+            "message": f"自動領取《{title}》（Steam）：略過。需要先擁有主程式",
+            "data": [{"key": "steam:1", "title": title, "url": "https://store.steampowered.com/app/1/", "result": "skipped",
+                      "reason": "需要先擁有主程式"}]}
 
 
-REDESIGN = {"ts": 0, "level": "error", "kind": "epic", "tag": "other", "data": None,
-            "message": "Epic 結帳頁可能改版：找不到下訂單按鈕，改成手動領取。畫面截圖和摘要存在 NekoRadar 資料夾的 epic-diagnostics\\a.png，只在這台電腦"}
+def owned(title="Had"):
+    return {"ts": 0, "level": "info", "kind": "claim", "tag": "claimed", "message": f"自動領取《{title}》（Steam）：已經擁有，不用領取",
+            "data": [{"key": "steam:8", "title": title, "url": "https://store.steampowered.com/app/8/", "result": "owned"}]}
+
+
 LOGIN = {"ts": 0, "level": "info", "kind": "steam", "tag": "login", "message": "已登入 Steam：someone", "data": None, "group": None}
 FIVE = [source("Epic 免費遊戲", 2), source("Steam 限時免費", 1), source("Steam 特價", 1000), source("Steam 願望清單", 312),
         source("Steam 指定遊戲", 9)]
@@ -567,7 +676,7 @@ def run_of(group, ts, lines):
 
 
 def summary(lines):
-    got = page(f"const s = runSummary(logMerge({json.dumps(lines, ensure_ascii=False)})); done([s.parts.map((p) => p[0]).join('・'), s.parts.filter((p) => p[1]).map((p) => p[0]), s.dot]);")
+    got = page(f"const s = runSummary({json.dumps(lines, ensure_ascii=False)}); done([s.parts.map((p) => p[0]).join('・'), s.parts.filter((p) => p[1]).map((p) => p[0]), s.dot]);")
     return got
 
 
@@ -585,8 +694,8 @@ class Summary(unittest.TestCase):
         self.assertEqual(summary([source("Steam 特價", 1298)]), ["找到 1,298 款，沒有新的", [], ""])
 
     def test_claims_and_a_manual_one(self):
-        text, strong, dot = summary(FIVE + [claimed(), REDESIGN, manual(), notify("免費", ["A", "B"]), notify("大折扣", ["C"] * 13)])
-        self.assertEqual(text, "通知 15 款・領取 1 款・1 款要手動・找到 1,324 款")   # the redesign line is the manual claim's reason
+        text, strong, dot = summary(FIVE + [claimed(), manual(), notify("免費", ["A", "B"]), notify("大折扣", ["C"] * 13)])
+        self.assertEqual(text, "通知 15 款・領取 1 款・1 款要手動・找到 1,324 款")
         self.assertEqual(strong, ["通知 15 款", "領取 1 款"])
         self.assertEqual(dot, "warn")
 
@@ -605,32 +714,6 @@ class Summary(unittest.TestCase):
     def test_a_check_with_nothing_countable_shows_its_line(self):
         odd = {"ts": 0, "level": "info", "kind": "source", "tag": "scan", "message": "壞掉的資料", "data": None}
         self.assertEqual(summary([odd]), ["壞掉的資料", [], ""])
-
-
-@unittest.skipUnless(jsrun.NODE, "Node.js is not installed")
-class Merge(unittest.TestCase):
-    """The same thing is not said twice."""
-
-    def merged(self, lines):
-        return page(f"done(logMerge({json.dumps(lines, ensure_ascii=False)}).map((e) => [e.kind, e.level, e.note || '']));")
-
-    def test_the_redesign_line_folds_into_the_manual_claim(self):
-        got = self.merged([manual(), REDESIGN, source("Steam 特價", 5)])
-        self.assertEqual(got, [["claim", "warn", "畫面截圖和摘要存在 NekoRadar 資料夾的 epic-diagnostics\\a.png，只在這台電腦"],
-                               ["source", "info", ""]])
-
-    def test_the_no_button_line_folds_into_its_game(self):
-        no_button = {"ts": 0, "level": "warn", "kind": "epic", "tag": "other", "data": None, "message": "《Skull》結帳頁沒有下訂單按鈕"}
-        self.assertEqual(self.merged([manual("Skull"), no_button]), [["claim", "warn", ""]])
-        self.assertEqual(len(self.merged([manual("Other"), no_button])), 2)        # another game's line stays
-
-    def test_without_a_claim_line_nothing_is_hidden(self):
-        self.assertEqual(self.merged([REDESIGN]), [["epic", "error", ""]])          # e.g. under 「失敗或錯誤」 it is the only line
-        self.assertEqual(len(self.merged([REDESIGN, claimed()])), 2)                # a finished claim is not its twin
-
-    def test_login_lines_are_never_folded(self):
-        login = {"ts": 0, "level": "error", "kind": "epic", "tag": "login", "data": None, "message": "Epic 登入資料沒有完全刪除"}
-        self.assertEqual(len(self.merged([manual(), login])), 2)
 
 
 @unittest.skipUnless(jsrun.NODE, "Node.js is not installed")
@@ -663,7 +746,7 @@ class Timeline(unittest.TestCase):
 
     def test_parts_of_a_card(self):
         lines = run_of("r1", 0, FIVE[:2] + [claimed(), manual(), notify("免費", ["A"])])
-        got = page(f"""const p = runParts(logMerge({json.dumps(lines, ensure_ascii=False)}));
+        got = page(f"""const p = runParts({json.dumps(lines, ensure_ascii=False)});
             done([p.lines.map((e) => e.tag), p.notices.map((e) => e.message), p.sources.map(logSource)]);""")
         self.assertEqual(got, [["claimed", "manual"], ["「免費」通知了 1 款"], ["Epic 免費遊戲 2 款", "Steam 限時免費 1 款"]])
 
@@ -672,7 +755,7 @@ class Timeline(unittest.TestCase):
 class TimelinePage(unittest.TestCase):
     """What is drawn, with a small fake document."""
 
-    EVS = (run_of("r2", 0, FIVE + [claimed("Free A"), REDESIGN, manual("Skull"), notify("好評", ["Dying Light", "INSIDE"])])
+    EVS = (run_of("r2", 0, FIVE + [claimed("Free A"), manual("Skull"), notify("好評", ["Dying Light", "INSIDE"])])
            + [LOGIN] + run_of("r1", 0, [source("Steam 特價", 998)]))
 
     def draw(self, script, narrowed="false", open_ids="[]"):
@@ -699,18 +782,16 @@ class TimelinePage(unittest.TestCase):
             const b = bodies[0];
             const first = { expanded: heads[0].attrs["aria-expanded"], hidden: b.hidden, open: [...open],
               lines: cls(b, "rl").map((l) => [l.children[0].className, l.children[0].attrs["aria-label"] || "", text(cls(l, "msg")[0])]),
-              note: cls(b, "note-line").map(text), links: cls(b, "linkish").map((x) => [text(x), x.attrs["aria-label"]]),
+              links: cls(b, "linkish").map((x) => [text(x), x.attrs["aria-label"]]),
               grp: cls(b, "grp").map(text), games: cls(b, "games")[0].children.map(text),
               names: cls(b, "game").map((g) => [g.tag, g.className]), srcs: cls(b, "srcs").map(text) };
             cls(b, "game")[0].click();
             heads[0].click();
             done({ ...first, opened, after: [heads[0].attrs["aria-expanded"], b.hidden, [...open]] });""")
         self.assertEqual((got["expanded"], got["hidden"], got["open"]), ("true", False, ["r2"]))
-        # the claim and the one to do by hand, each once: the redesign line is the second one's reason
         self.assertEqual(got["lines"], [
             ["st good", "完成", "自動領取《Free A》（Steam）：成功，已加入 Steam 收藏庫"],
-            ["st warn", "需要注意", "自動領取《Skull》（Epic）：改成手動領取。Epic 結帳頁可能改版了（找不到下訂單按鈕）"]])
-        self.assertEqual(got["note"], ["畫面截圖和摘要存在 NekoRadar 資料夾的 epic-diagnostics\\a.png，只在這台電腦。"])
+            ["st warn", "需要注意", "自動領取《Skull》（Steam）：略過。需要先擁有主程式"]])
         self.assertEqual(got["links"], [["打開商店頁面", "打開《Free A》的商店頁面"], ["打開商店頁面", "打開《Skull》的商店頁面"]])
         self.assertEqual(got["grp"], ["「好評」通知了 2 款"])
         self.assertEqual(got["games"], ["Dying Light-90%", "INSIDE-89%"])

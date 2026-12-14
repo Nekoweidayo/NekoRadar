@@ -332,11 +332,11 @@ const call = () => Promise.resolve();
 const show = (n) => ({ tag: n.tag, text: n.kids.map((k) => k.text).join(""), label: n.attrs["aria-label"] || "" });
 const drawn = (e) => eventItems(e).map(show);
 """
-        pieces = [fake_dom, jsrun.function("h"), jsrun.function("isClaimLine"), jsrun.function("eventItems")]
+        pieces = [fake_dom, jsrun.function("h"), jsrun.function("isClaimLine"), jsrun.function("offText"), jsrun.function("eventItems")]
         new_items, old_items = jsrun.call(pieces, "drawn", [[new], [old]])
         self.assertEqual(new_items, [{"tag": "button", "text": "打開商店頁面", "label": "打開《Free A》的商店頁面"}])
-        self.assertEqual(old_items, [{"tag": "button", "text": "A -100%", "label": ""},       # 0.1.0: names, as before
-                                     {"tag": "button", "text": "B -100%", "label": ""}])
+        self.assertEqual(old_items, [{"tag": "button", "text": "A 免費", "label": ""},       # 0.1.0: names, as before
+                                     {"tag": "button", "text": "B 免費", "label": ""}])   # 100% off reads 免費
         self.assertIn('h("div", { class: "items" }, eventItems(e))', jsrun.function("eventItems") + jsrun.source())
 
     def test_dlc_needs_the_base_game(self):

@@ -1,4 +1,4 @@
-"""The 規則 and 來源 cards: every icon is the same quiet colour, and the cards in a grid are one height."""
+"""The 規則 and 來源 cards: every icon is the same quiet colour, cards side by side are one height."""
 import re
 import unittest
 from pathlib import Path
@@ -36,8 +36,10 @@ class OneColourIcons(unittest.TestCase):
 
 
 class OneHeight(unittest.TestCase):
-    def test_every_card_in_the_grid_is_as_tall_as_the_tallest(self):
-        self.assertIn("grid-auto-rows: 1fr", rule(".tiles"))
+    def test_cards_side_by_side_are_one_height_without_stretching_every_row(self):
+        # grid rows already stretch the cards in them; 1fr rows would make a short row as tall as the tallest
+        self.assertNotIn("grid-auto-rows", rule(".tiles"))
+        self.assertIn("margin-top: auto", rule(".tile .foot"))               # the bottom line sits at the bottom
 
     def test_the_bottom_line_keeps_its_height_with_or_without_a_control(self):
         self.assertIn("min-height", rule(".tile .foot"))

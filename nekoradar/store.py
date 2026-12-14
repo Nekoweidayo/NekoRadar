@@ -32,9 +32,14 @@ CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, ts INTEGER);
 CREATE TABLE IF NOT EXISTS deal_sources (key TEXT, source TEXT, PRIMARY KEY (key, source));
 CREATE TABLE IF NOT EXISTS events (ts INTEGER, level TEXT, kind TEXT, message TEXT, data TEXT);
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
-CREATE TABLE IF NOT EXISTS event_tags (id INTEGER PRIMARY KEY, ts INTEGER, tag TEXT);
 """
-EVENT_RUNS = "event_runs (id INTEGER PRIMARY KEY, ts INTEGER, run INTEGER)"
+# Tables beside events, keyed by a line's rowid and ts, so versions that only know events can still
+# write to it: which filter a line belongs to (event_tags) and which check it was written in
+# (event_runs). Both are made the same way (Store._add_side_table), not in SCHEMA: a database that
+# can't be written to (read-only, or another program holding the write lock) still opens without them.
+SIDE_TABLES = {"event_tags": "(id INTEGER PRIMARY KEY, ts INTEGER, tag TEXT)",
+               "event_runs": "(id INTEGER PRIMARY KEY, ts INTEGER, run INTEGER)"}
+KEEP_EVENTS = 60 * 86400
 
 
 def locked(fn):
@@ -55,9 +60,12 @@ class Store:
         self.db = sqlite3.connect(str(path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        self.db.create_function("neko_event_tag", 4, _sql_event_tag, deterministic=True)
         self._add_deal_sources()
+        # the side tables this connection can read and write (in the file, or only in this connection)
+        self.side = {name for name in SIDE_TABLES if self._add_side_table(name)}
+        self.tagged = tagged_sql(self.side)
         self._add_event_tags()
-        self._add_event_runs()
 
     def _add_deal_sources(self) -> None:
         """Databases from before deal_sources existed: every active deal gets the source it was
@@ -82,45 +90,57 @@ class Store:
         finally:
             self.db.execute("PRAGMA busy_timeout = 5000")  # sqlite3.connect's default
 
-    def _add_event_tags(self) -> None:
-        """Which 紀錄 filter each line belongs to lives in its own table (event_tags, keyed by the
-        line's rowid and ts), so versions from before filters can still write to events. Lines
-        without a tag (saved before, or written by such a version) get one now; until then, and
-        whenever this can't write (a read-only file, another program holding the write lock),
-        TAGGED works it out when read. Never stops the database from opening.
+    def _add_side_table(self, name: str) -> bool:
+        """Make one of SIDE_TABLES when the database is from before it. False when there is no
+        table of that name to use: then the lines are read without it (tagged_sql) and nothing is
+        written to it. Never stops the database from opening.
 
-        Don't VACUUM this database: it may renumber the rowids event_tags points at. If it ever
-        has to be done, empty event_tags afterwards (DELETE FROM event_tags) so they are sorted again."""
-        self.db.create_function("neko_event_tag", 4, _sql_event_tag, deterministic=True)
-        stale = ("FROM event_tags WHERE NOT EXISTS (SELECT 1 FROM events e "
-                 "WHERE e.rowid = event_tags.id AND e.ts = event_tags.ts)")
+        When the file can't be written to, a table of the same name that lives only in this
+        connection stands in (what is written there is gone when the program closes); the next
+        start makes the real one."""
+        cols = SIDE_TABLES[name]
+        try:
+            if self.db.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=?", (name,)).fetchone():
+                return True  # already there: no write, so a read-only or busy database opens as it is
+            with self._brief_wait(), self.db:
+                self.db.execute(f"CREATE TABLE IF NOT EXISTS main.{name} {cols}")
+            return True
+        except sqlite3.Error as e:
+            log.warning("沒辦法在資料庫加上 %s，這次先在記憶體裡代替：%s", name, e)
+        try:
+            self.db.execute(f"CREATE TEMP TABLE IF NOT EXISTS {name} {cols}")
+            return True
+        except sqlite3.Error as e:
+            log.warning("%s 這次不能用，紀錄改成讀取時判斷：%s", name, e)
+            return False
+
+    def _add_event_tags(self) -> None:
+        """Lines without a tag (saved before filters, or written by a version from before them) get
+        one now, and entries of event_tags / event_runs whose line is gone are removed. Until then,
+        and whenever this can't write (a read-only file, another program holding the write lock),
+        tagged_sql works the tag out when read; a stale entry never matches (it is keyed by the
+        line's rowid and ts). Never stops the database from opening.
+
+        Don't VACUUM this database: it may renumber the rowids event_tags and event_runs point at.
+        If it ever has to be done, empty both afterwards (DELETE FROM event_tags; DELETE FROM
+        event_runs): the tags are worked out again, and the lines are grouped by time instead."""
+        if "event_tags" not in self.side:
+            return
+        stale = {t: (f"FROM {t} WHERE NOT EXISTS (SELECT 1 FROM events e "
+                     f"WHERE e.rowid = {t}.id AND e.ts = {t}.ts)") for t in self.side}
         untagged = ("FROM events e WHERE NOT EXISTS "
                     "(SELECT 1 FROM event_tags t WHERE t.id = e.rowid AND t.ts = e.ts)")
         try:
-            if (self.db.execute(f"SELECT 1 {stale} LIMIT 1").fetchone() is None
+            if (all(self.db.execute(f"SELECT 1 {q} LIMIT 1").fetchone() is None for q in stale.values())
                     and self.db.execute(f"SELECT 1 {untagged} LIMIT 1").fetchone() is None):
                 return  # nothing to do: no write, so a read-only or busy database opens as it is
             with self._brief_wait(), self.db:
-                self.db.execute(f"DELETE {stale}")
+                for q in stale.values():
+                    self.db.execute(f"DELETE {q}")
                 self.db.execute("INSERT OR REPLACE INTO event_tags SELECT e.rowid, e.ts, "
                                 f"neko_event_tag(e.level, e.kind, e.message, e.data) {untagged}")
         except sqlite3.Error as e:
             log.warning("紀錄分類沒有存起來，先在讀取時判斷：%s", e)
-
-    def _add_event_runs(self) -> None:
-        """The table that says which check a line was written in (check_run). A database from
-        before it existed gets it now; nothing in events or event_tags is touched. When it cannot
-        be made (a read-only file, another program holding the write lock) the lines are still
-        read, grouped by time: a table of the same name that lives only in this connection stands
-        in. Never stops the database from opening."""
-        try:
-            if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_runs'").fetchone():
-                return  # already there: no write, so a read-only or busy database opens as it is
-            with self._brief_wait(), self.db:
-                self.db.execute(f"CREATE TABLE IF NOT EXISTS {EVENT_RUNS}")
-        except sqlite3.Error as e:
-            log.warning("這次不會記下紀錄屬於哪一次檢查，先照時間分組：%s", e)
-            self.db.execute(f"CREATE TEMP TABLE IF NOT EXISTS {EVENT_RUNS}")
 
     @locked
     def close(self) -> None:
@@ -301,39 +321,87 @@ class Store:
             cur = self.db.execute("INSERT INTO events(ts, level, kind, message, data) VALUES (?,?,?,?,?)",
                                   (now, level, kind, message,
                                    json.dumps(data, ensure_ascii=False, default=str) if data is not None else None))
-            self.db.execute("INSERT OR REPLACE INTO event_tags VALUES (?,?,?)",
-                            (cur.lastrowid, now, tag if tag in EVENT_TAGS else event_tag(level, kind, message, data)))
+            if "event_tags" in self.side:
+                self.db.execute("INSERT OR REPLACE INTO event_tags VALUES (?,?,?)",
+                                (cur.lastrowid, now, tag if tag in EVENT_TAGS else event_tag(level, kind, message, data)))
             run = getattr(self._local, "run", None)
-            if run is not None:
-                self.db.execute("INSERT OR REPLACE INTO event_runs VALUES (?,?,?)", (cur.lastrowid, now, run))
-            else:  # the rowid may be one an older version's line had: its check is not this line's
-                self.db.execute("DELETE FROM event_runs WHERE id=?", (cur.lastrowid,))
-            self.db.execute("DELETE FROM events WHERE ts < ?", (now - 60 * 86400,))
-            self.db.execute("DELETE FROM event_tags WHERE ts < ?", (now - 60 * 86400,))
-            self.db.execute("DELETE FROM event_runs WHERE ts < ?", (now - 60 * 86400,))
+            if "event_runs" in self.side:
+                if run is not None:
+                    self.db.execute("INSERT OR REPLACE INTO event_runs VALUES (?,?,?)", (cur.lastrowid, now, run))
+                else:  # the rowid may be one an older version's line had: its check is not this line's
+                    self.db.execute("DELETE FROM event_runs WHERE id=?", (cur.lastrowid,))
+            # past KEEP_EVENTS: the lines and what the side tables say about them
+            for table in ("events", *sorted(self.side)):
+                self.db.execute(f"DELETE FROM {table} WHERE ts < ?", (now - KEEP_EVENTS,))
 
     @locked
-    def events(self, limit: int = 200, show: str = "all", q: str = "") -> list[dict[str, Any]]:
+    def events(self, limit: int = 200, show: str = "all", q: str = "", checks: bool = False) -> list[dict[str, Any]]:
         """The newest lines first. show: one of EVENT_FILTERS; q: words the message or a game
         name in it must contain (any case). Each line says which check it was part of: group is
-        the same text for every line of one check, None for a line on its own (see _group_events)."""
+        the same text for every line of one check, None for a line on its own (see _group_events).
+        checks (the 紀錄 page): with a filter or a search, the other lines of the checks found come
+        too (hit: False), so a check is summed up the same under every filter."""
         where, args = _event_where(show, q)
-        rows = self.db.execute(f"SELECT ts, level, kind, message, data, tag, run FROM {TAGGED} {where} "
-                               "ORDER BY ts DESC, id DESC LIMIT ?", (*args, limit)).fetchall()
-        return _group_events([{**dict(r), "data": _json(r["data"])} for r in rows])
+        if where and checks:
+            return self._narrowed_events(limit, where, args)
+        if where:
+            rows = self.db.execute(f"SELECT ts, level, kind, message, data, tag, run FROM {self.tagged} {where} "
+                                   "ORDER BY ts DESC, id DESC LIMIT ?", (*args, limit)).fetchall()
+            return _group_events([{**dict(r), "data": _json(r["data"])} for r in rows])
+        # Unfiltered, the list is a timeline of checks: read a little past the limit so the oldest
+        # check is not cut in half (see _finish_last_check).
+        ask = limit + self.FINISH_CHECK if limit > 0 else limit
+        rows = self.db.execute(f"SELECT ts, level, kind, message, data, tag, run FROM {self.tagged} "
+                               "ORDER BY ts DESC, id DESC LIMIT ?", (ask,)).fetchall()
+        evs = _group_events([{**dict(r), "data": _json(r["data"])} for r in rows])
+        return _finish_last_check(evs, limit, ask)
+
+    FINISH_CHECK = 200   # lines read past the limit to finish the oldest check
+    AROUND = 3600        # seconds around what a filter found that are read to see the checks it is in
+
+    def _narrowed_events(self, limit: int, where: str, args: tuple) -> list[dict[str, Any]]:
+        """events() with a filter or a search: the lines it finds (hit: True), and the other lines of
+        the checks they are in (hit: False), so a check is grouped and summed up from all of it,
+        the same as without the filter. Which check an old line (no recorded run) is in is guessed
+        from the lines around it, never from the filtered ones alone. A check lasts minutes:
+        AROUND is far more than enough to see all of it."""
+        hits = self.db.execute(f"SELECT id, ts FROM {self.tagged} {where} ORDER BY ts DESC, id DESC LIMIT ?",
+                               (*args, limit)).fetchall()
+        if not hits:
+            return []
+        found = {r["id"] for r in hits}
+        rows = self.db.execute(f"SELECT id, ts, level, kind, message, data, tag, run FROM {self.tagged} "
+                               "WHERE ts BETWEEN ? AND ? ORDER BY ts DESC, id DESC",
+                               (hits[-1]["ts"] - self.AROUND, hits[0]["ts"] + self.AROUND)).fetchall()
+        evs = _group_events([{**dict(r), "data": _json(r["data"]), "hit": r["id"] in found} for r in rows])
+        checks = {e["group"] for e in evs if e["hit"] and e["group"] is not None}
+        return [e for e in evs if e["hit"] or e["group"] in checks]
 
     @locked
     def event_counts(self, q: str = "") -> dict[str, int]:
         """How many lines each filter shows, for the chips."""
         where, args = _event_where("all", q)
         out = dict.fromkeys(EVENT_FILTERS, 0)
-        for r in self.db.execute(f"SELECT tag, (level = 'error' OR tag = 'failed') AS bad, COUNT(*) AS n FROM {TAGGED} {where} "
+        for r in self.db.execute(f"SELECT tag, (level = 'error' OR tag = 'failed') AS bad, COUNT(*) AS n FROM {self.tagged} {where} "
                                  "GROUP BY tag, bad", args):
             out["all"] += r["n"]
             out["error"] += r["n"] if r["bad"] else 0  # same as EVENT_FILTERS["error"]
-            if r["tag"] in out and r["tag"] not in ("all", "error"):
+            if r["tag"] in out and r["tag"] not in ("all", "error", "scan"):
                 out[r["tag"]] += r["n"]
+        out["scan"] = self._count_checks(where, args)
         return out
+
+    def _count_checks(self, where: str, args: tuple) -> int:
+        """How many checks the 「檢查」 filter shows (a check writes one line per source): the
+        recorded ones, plus the older lines grouped by time the way _group_events does."""
+        cond = f"{where} AND tag = 'scan'" if where else "WHERE tag = 'scan'"
+        n = self.db.execute(f"SELECT COUNT(DISTINCT run) FROM {self.tagged} {cond}", args).fetchone()[0]
+        last = None
+        for (ts,) in self.db.execute(f"SELECT ts FROM {self.tagged} {cond} AND run IS NULL ORDER BY ts DESC", args):
+            if last is None or last - ts > GUESS_GAP:
+                n += 1
+            last = ts
+        return n
 
     @locked
     def notified_keys(self) -> dict[str, list[str]]:
@@ -378,12 +446,23 @@ EVENT_TAGS = ("claimed", "manual", "failed", "notify", "login", "scan", "other")
 EVENT_FILTERS = {"all": ("", ()), "claimed": ("tag=?", ("claimed",)), "manual": ("tag=?", ("manual",)),
                  "error": ("(level=? OR tag=?)", ("error", "failed")), "notify": ("tag=?", ("notify",)),
                  "login": ("tag=?", ("login",)), "scan": ("tag=?", ("scan",))}
-# every line with its tag; a line some other version wrote since the database was opened is sorted on the fly
-# ... and the check it was written in (run), when one was recorded for it
-TAGGED = ("(SELECT e.rowid AS id, e.ts, e.level, e.kind, e.message, e.data, "
-          "COALESCE(t.tag, neko_event_tag(e.level, e.kind, e.message, e.data)) AS tag, r.run AS run "
-          "FROM events e LEFT JOIN event_tags t ON t.id = e.rowid AND t.ts = e.ts "
-          "LEFT JOIN event_runs r ON r.id = e.rowid AND r.ts = e.ts)")
+
+
+def tagged_sql(side: Iterable[str] = SIDE_TABLES) -> str:
+    """Every line with its tag (a line some other version wrote since the database was opened is
+    sorted on the fly) and the check it was written in (run), when one was recorded for it.
+    side: the side tables there are; without one, every tag is worked out / no line has a run."""
+    side = set(side)
+    tag = ("COALESCE(t.tag, neko_event_tag(e.level, e.kind, e.message, e.data))" if "event_tags" in side
+           else "neko_event_tag(e.level, e.kind, e.message, e.data)")
+    run = "r.run" if "event_runs" in side else "NULL"
+    return (f"(SELECT e.rowid AS id, e.ts, e.level, e.kind, e.message, e.data, {tag} AS tag, {run} AS run "
+            "FROM events e"
+            + (" LEFT JOIN event_tags t ON t.id = e.rowid AND t.ts = e.ts" if "event_tags" in side else "")
+            + (" LEFT JOIN event_runs r ON r.id = e.rowid AND r.ts = e.ts" if "event_runs" in side else "") + ")")
+
+
+TAGGED = tagged_sql()   # with both side tables (Store.tagged is what one database has)
 # manual / unsure / aborted, and the kind "epic" in event_tag: what Epic auto-claim and its sign-in
 # wrote until they were removed. Nothing writes them now, but the lines stay for 60 days.
 CLAIM_RESULT_TAGS = {"claimed": "claimed", "owned": "claimed", "skipped": "manual", "manual": "manual",
@@ -444,6 +523,24 @@ def _group_events(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         last_ts = e["ts"]
         e["group"] = group
     return rows
+
+
+def _finish_last_check(evs: list[dict[str, Any]], limit: int, asked: int) -> list[dict[str, Any]]:
+    """The first `limit` lines (newest first), plus the rest of the check the last of them is in,
+    so its card is whole. When the check goes on past what was read (more than `asked` lines),
+    it is left out instead: a card that says less than happened would be wrong. Lines on their
+    own in between (a sign-in during the check) stay; nothing is reordered."""
+    if len(evs) <= limit:
+        return evs
+    last = evs[limit - 1].get("group")
+    if last is None:
+        return evs[:limit]
+    end = max(i for i, e in enumerate(evs) if e.get("group") == last)
+    if end < len(evs) - 1 or len(evs) < asked:
+        # lines on their own in between stay where they are; another check's would be a part of it
+        return evs[:limit] + [e for e in evs[limit:end + 1] if e.get("group") in (last, None)]
+    kept = [e for e in evs[:limit] if e.get("group") != last]
+    return kept or evs[:limit]   # one check longer than everything read: show what there is
 
 
 def _sql_event_tag(level: Any, kind: Any, message: Any, data: Any) -> str:

@@ -13,9 +13,10 @@ from typing import Any, Iterable
 
 from .. import local_steam
 from ..models import Deal
+from ..net import HttpError
 from ..registry import source
 from ..rules import KIND_RULES_ONLY
-from . import Source
+from . import Context, Source
 
 SEARCH = "https://store.steampowered.com/search/results/"
 GET_ITEMS = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/"
@@ -37,6 +38,15 @@ _FINAL = re.compile(r'data-price-final="(\d+)"')
 _TITLE = re.compile(r'<span class="title">(.*?)</span>', re.S)
 
 
+def _answer(data: Any, url: str) -> dict[str, Any]:
+    """A Steam answer must be a JSON object. Valid JSON that is something else (null, a list: seen
+    when Steam is busy) is as unusable as an empty answer, so it is the same HttpError ("bad_body"):
+    the source fails like on any temporary error, or skips the request with skip_failed_pages."""
+    if not isinstance(data, dict):
+        raise HttpError(url, None, f"回應不是 JSON 物件（{type(data).__name__}）", kind="bad_body")
+    return data
+
+
 class SteamSource(Source):
     hosts = {"steampowered.com": "Steam", "steamcommunity.com": "Steam"}
     defaults = {"cc": "tw", "language": "tchinese", "review_scope": "all", "only_discounted": True,
@@ -53,6 +63,30 @@ class SteamSource(Source):
         {"key": "interval_minutes", "label": "檢查間隔（分鐘）", "type": "number", "help": "留空＝用「設定」裡的預設值"},
     ]
 
+    # skip_failed_pages (not in the settings page; the price collector uses it): a request that
+    # still fails after the retries (an HttpError) is skipped instead of failing the whole fetch:
+    # a search page goes to failed_pages (SteamSearch.targets), a GetItems batch to failed_batches
+    # (_details). After this many failures in a row Steam is down: the rest count as failed too,
+    # without being asked for, and pages_stopped / batches_stopped says so (see stopped).
+    # Any other exception is a bug and is raised as always.
+    MAX_FAILED_IN_A_ROW = 5
+    pages_stopped = False   # set by SteamSearch.targets; the other sources read no pages
+
+    def __init__(self, name: str, cfg: dict[str, Any], ctx: Context):
+        super().__init__(name, cfg, ctx)
+        self._reset_batches()
+
+    def _reset_batches(self) -> None:
+        self.failed_batches: list[int] = []   # with skip_failed_pages: GetItems batches given up on
+        self.batches_done = 0                 # batches read or given up on
+        self.batches_stopped = False          # MAX_FAILED_IN_A_ROW batches in a row failed: the rest were not asked for
+
+    @property
+    def stopped(self) -> bool:
+        """With skip_failed_pages: this fetch gave up early, on the search pages or the GetItems
+        batches, because MAX_FAILED_IN_A_ROW requests in a row failed."""
+        return self.pages_stopped or self.batches_stopped
+
     def app_ids(self) -> list[int]:
         raise NotImplementedError
 
@@ -63,6 +97,7 @@ class SteamSource(Source):
 
     def fetch(self) -> list[Deal]:
         # Progress: the search pages are the first 30 % of the work, game details most of the rest.
+        self._reset_batches()
         self.step("搜尋特價", 0.0)
         ids, others = self.targets()
         bundles = self.cfg.get("bundles", True)
@@ -108,6 +143,7 @@ class SteamSource(Source):
         deals: list[Deal] = []
         found: dict[int, int] = {}  # bundle id -> best combined discount seen
         batches = (len(ids) + 49) // 50
+        in_a_row = 0
         for i in range(0, len(ids), 50):
             chunk = ids[i:i + 50]
             if label:
@@ -120,8 +156,28 @@ class SteamSource(Source):
                                  "include_reviews": True, "include_assets": True,
                                  "include_all_purchase_options": True, "include_included_items": True},
             }
-            data = self.ctx.http.get_json(GET_ITEMS, {"input_json": json.dumps(payload)})
-            for item in (data.get("response") or {}).get("store_items") or []:
+            try:
+                data = _answer(self.ctx.http.get_json(GET_ITEMS, {"input_json": json.dumps(payload)}), GET_ITEMS)
+                store_items = (data.get("response") or {}).get("store_items") or []
+            except HttpError as e:
+                if not self.cfg.get("skip_failed_pages"):
+                    raise
+                n = i // 50
+                self.failed_batches.append(n)
+                self.batches_done += 1
+                in_a_row += 1
+                self.log.warning("store item batch %d/%d (%d items) failed, skipped: %s", n + 1, batches, len(chunk), e)
+                if in_a_row >= self.MAX_FAILED_IN_A_ROW:
+                    self.failed_batches += range(n + 1, batches)
+                    self.batches_done += batches - n - 1
+                    self.batches_stopped = True
+                    self.log.error("%d store item batches in a row failed; not trying the other %d",
+                                   in_a_row, batches - n - 1)
+                    break
+                continue
+            in_a_row = 0
+            self.batches_done += 1
+            for item in store_items:
                 try:
                     deal = item_to_deal(item, tags, self.name, self.cfg["review_scope"])
                 except (KeyError, TypeError, ValueError) as e:  # one odd item must not fail the whole scan
@@ -297,12 +353,37 @@ class SteamSearch(SteamSource):
         others: list[tuple[str, int]] = []
         size = int(self.cfg["page_size"])
         pages = int(self.cfg["pages"])
+        skip = bool(self.cfg.get("skip_failed_pages"))
+        self.failed_pages: list[int] = []   # 0-based
+        self.pages_done = 0                 # pages read or given up on
+        self.pages_stopped = False          # MAX_FAILED_IN_A_ROW pages in a row failed: the rest were not asked for
+        in_a_row = 0
         for page in range(pages):
+            if page >= pages:  # shrunk to the real count below, and the last page was skipped
+                break
             self.step(f"搜尋特價，第 {page + 1}/{pages} 頁", 0.3 * page / pages)
             params = {**self.cfg["params"], "cc": self.cfg["cc"], "l": self.cfg["language"],
                       "infinite": 1, "json": 1, "start": page * size, "count": size}
-            data = self.ctx.http.get_json(SEARCH, params)
-            rows = parse_search_html(data.get("results_html", ""))
+            try:
+                data = _answer(self.ctx.http.get_json(SEARCH, params), SEARCH)
+                rows = parse_search_html(data.get("results_html", ""))
+            except HttpError as e:  # skip_failed_pages: see SteamSource.MAX_FAILED_IN_A_ROW
+                if not skip:
+                    raise
+                self.failed_pages.append(page)
+                self.pages_done += 1
+                in_a_row += 1
+                self.log.warning("search page %d/%d failed, skipped: %s", page + 1, pages, e)
+                if in_a_row >= self.MAX_FAILED_IN_A_ROW:
+                    self.failed_pages += range(page + 1, pages)
+                    self.pages_done = pages
+                    self.pages_stopped = True
+                    self.log.error("%d search pages in a row failed; not trying the other %d",
+                                   in_a_row, pages - page - 1)
+                    break
+                continue
+            in_a_row = 0
+            self.pages_done += 1
             ids += [r["appid"] for r in rows]
             others += parse_search_others(data.get("results_html", ""))
             if (page + 1) * size >= int(data.get("total_count") or 0) or not rows:
@@ -333,7 +414,7 @@ class SteamTerms(SteamSource):
             self.step(f"搜尋「{term}」（第 {n + 1}/{len(terms)} 個關鍵字）", 0.3 * n / len(terms))
             params = {"term": term, "specials": 1, "cc": self.cfg["cc"], "l": self.cfg["language"],
                       "infinite": 1, "json": 1, "start": 0, "count": int(self.cfg["per_term"])}
-            data = self.ctx.http.get_json(SEARCH, params)
+            data = _answer(self.ctx.http.get_json(SEARCH, params), SEARCH)
             ids += [r["appid"] for r in parse_search_html(data.get("results_html", ""))]
             others += parse_search_others(data.get("results_html", ""))
         return ids, others
@@ -376,7 +457,7 @@ class SteamWishlist(SteamSource):
         steamid = who["steamid"]
         if who["via"] == "invalid":
             raise ValueError("steam_wishlist 需要 17 位數的 steamid")
-        data = self.ctx.http.get_json(WISHLIST, {"steamid": steamid})
+        data = _answer(self.ctx.http.get_json(WISHLIST, {"steamid": steamid}), WISHLIST)
         items = (data.get("response") or {}).get("items") or []
         if not items:
             self.log.warning("願望清單是空的，或個人檔案的遊戲詳細資料不是公開")

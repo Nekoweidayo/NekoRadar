@@ -121,26 +121,31 @@ async function main() {
                   "const banner = { hidden: true, replaceChildren() {} };",
                   "const $ = () => banner; const h = () => ({});",
                   "function showProgress() {} function setBusy() {} function statusText() { return ''; }",
-                  "function editRawConfig() {} async function reloadDeals() {}",
-                  jsrun.function("loadDeals", src), jsrun.function("loadEvents", src),
+                  "function editRawConfig() {} async function reloadDeals() {} function bootRecovered() {}",
+                  "const callQuiet = call, caller = () => call, LOG_LIMIT = 300;",
+                  jsrun.function("loadDeals", src), jsrun.function("logAsk", src),
                   jsrun.function("refreshState", src)]
         r = run("\n".join(pieces) + """
 async function main() {
   const answers = { "/deals": { deals: [{ title: "遊戲" }], count: 1 },
                     "/state": { scanning: false, sources: [], config_error: null },
-                    "/events": [{ ts: 1, message: "檢查完成" }] };
+                    "/events": [{ ts: 1, message: "檢查完成" }],
+                    "/event_counts": { counts: { all: 1 } } };
   globalThis.fetch = async (url, opts) => {
     const u = new URL(url);
     fetched.push({ path: u.pathname, query: u.search, token: opts.headers["X-NekoRadar-Token"] });
     return { ok: true, status: 200, json: async () => answers[u.pathname] };
   };
-  await loadDeals();
+  const ok = await loadDeals();
   await refreshState();
-  const evs = await loadEvents(300);
-  return { deals: S.deals, state: S.state, evs, fetched, bridgeCalls, bridge, reported };
+  const evs = await logAsk("events", LOG_LIMIT, "scan", "steam");
+  const counts = await logAsk("event_counts", "steam");
+  return { ok, deals: S.deals, state: S.state, evs, counts, fetched, bridgeCalls, bridge, reported };
 }""")
-        self.assertEqual([f["path"] for f in r["fetched"]], ["/deals", "/state", "/events"])
-        self.assertEqual([f["query"] for f in r["fetched"]], ["?sort=-discount_pct", "", "?limit=300"])
+        self.assertEqual([f["path"] for f in r["fetched"]], ["/deals", "/state", "/events", "/event_counts"])
+        self.assertEqual([f["query"] for f in r["fetched"]], ["?sort=-discount_pct", "", "?limit=300&show=scan&q=steam", "?q=steam"])
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["counts"], {"counts": {"all": 1}})
         self.assertEqual({f["token"] for f in r["fetched"]}, {"T0KEN"})
         self.assertEqual(r["deals"], [{"title": "遊戲"}])
         self.assertEqual(r["state"]["sources"], [])

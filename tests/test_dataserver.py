@@ -190,18 +190,22 @@ class ApiDataTest(unittest.TestCase):
         self.assertEqual(api.data_endpoint()["token"], srv.token)
 
         seen = []
-        api.events = lambda limit: seen.append(limit) or []
+        api.events = lambda limit, show, q: seen.append((limit, show, q)) or []
+        api.event_counts = lambda q: seen.append(q) or {"counts": {}}
         api.deals = lambda opts: seen.append(opts) or {"deals": []}
         routes = data_routes(api)
         self.assertFalse(hasattr(api, "data_routes"))  # not reachable from the page
-        self.assertEqual(set(routes), {"deals", "state", "events"})
-        routes["events"]({"limit": "300"})
+        self.assertEqual(set(routes), {"deals", "state", "events", "event_counts"})
+        routes["events"]({"limit": "300", "show": "scan", "q": "steam"})
         routes["events"]({"limit": "999999"})
         routes["events"]({"limit": "x"})
         routes["events"]({})
+        routes["event_counts"]({})
+        routes["event_counts"]({"q": "steam"})
         routes["deals"]({})
         routes["deals"]({"sort": "-review_count", "q": "rpg"})
-        self.assertEqual(seen, [300, 1000, 200, 200, {"sort": "-discount_pct", "q": ""},
+        self.assertEqual(seen, [(300, "scan", "steam"), (1000, "all", ""), (200, "all", ""), (200, "all", ""), "", "steam",
+                                {"sort": "-discount_pct", "q": ""},
                                 {"sort": "-review_count", "q": "rpg"}])
 
     def test_window_reports_using_the_bridge(self):

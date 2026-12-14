@@ -71,11 +71,16 @@ class Store:
         self.db.executescript(SCHEMA)
         self.db.create_function("neko_event_tag", 4, _sql_event_tag, deterministic=True)
         self._add_deal_sources()
+        try:   # the tables the file has, read once
+            have = {r[0] for r in self.db.execute("SELECT name FROM main.sqlite_master WHERE type='table'")}
+        except sqlite3.Error:
+            have = set()
         for name, cols in NEWER_TABLES.items():
-            self._add_table(name, cols)
+            self._add_table(name, cols, have)
         # the side tables this connection can read and write (in the file, or only in this connection)
-        self.side = {name for name, cols in SIDE_TABLES.items() if self._add_table(name, cols)}
+        self.side = {name for name, cols in SIDE_TABLES.items() if self._add_table(name, cols, have)}
         self.tagged = tagged_sql(self.side)
+        self.by_run = tagged_sql(self.side, by_run=True)
         self._add_event_tags()
 
     def _add_deal_sources(self) -> None:
@@ -101,17 +106,17 @@ class Store:
         finally:
             self.db.execute(f"PRAGMA busy_timeout = {self._wait_ms}")
 
-    def _add_table(self, name: str, cols: str) -> bool:
+    def _add_table(self, name: str, cols: str, have: set[str]) -> bool:
         """Make a table of NEWER_TABLES or SIDE_TABLES when the database is from before it. False
         when there is no table of that name to use (for a side table: the lines are then read
         without it, see tagged_sql). Never stops the database from opening.
 
         When the file can't be written to, a table of the same name that lives only in this
         connection stands in (what is written there is gone when the program closes); the next
-        start makes the real one."""
+        start makes the real one. have: the tables the file has."""
+        if name in have:
+            return True  # already there: no write, so a read-only or busy database opens as it is
         try:
-            if self.db.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=?", (name,)).fetchone():
-                return True  # already there: no write, so a read-only or busy database opens as it is
             with self._brief_wait(), self.db:
                 self.db.execute(f"CREATE TABLE IF NOT EXISTS main.{name} {cols}")
             return True
@@ -126,27 +131,32 @@ class Store:
 
     def _add_event_tags(self) -> None:
         """Lines without a tag (saved before filters, or written by a version from before them) get
-        one now, and entries of event_tags / event_runs whose line is gone are removed. Until then,
-        and whenever this can't write (a read-only file, another program holding the write lock),
-        tagged_sql works the tag out when read; a stale entry never matches (it is keyed by the
-        line's rowid and ts). Never stops the database from opening.
+        one now. Until then, and whenever this can't write (a read-only file, another program
+        holding the write lock), tagged_sql works the tag out when read. Never stops the database
+        from opening.
+
+        An entry of event_tags / event_runs whose line is gone (an older version removed it) is
+        left alone: it is keyed by the line's rowid and ts, so it never matches another line (a
+        reused rowid gets its own tag here, INSERT OR REPLACE), and log_event drops it with the
+        lines past KEEP_EVENTS. Looking for them would read both tables at every start.
+
+        Lines are only looked for past the newest tagged one: an older version adds its lines at
+        the end (it never deletes the newest). One it wrote while this version was running, in
+        between, is still tagged when read, and stored here (every untagged line is) the next time
+        one past it is found.
 
         Don't VACUUM this database: it may renumber the rowids event_tags and event_runs point at.
         If it ever has to be done, empty both afterwards (DELETE FROM event_tags; DELETE FROM
         event_runs): the tags are worked out again, and the lines are grouped by time instead."""
         if "event_tags" not in self.side:
             return
-        stale = {t: (f"FROM {t} WHERE NOT EXISTS (SELECT 1 FROM events e "
-                     f"WHERE e.rowid = {t}.id AND e.ts = {t}.ts)") for t in self.side}
         untagged = ("FROM events e WHERE NOT EXISTS "
                     "(SELECT 1 FROM event_tags t WHERE t.id = e.rowid AND t.ts = e.ts)")
+        past = "AND e.rowid > (SELECT COALESCE(MAX(id), 0) FROM event_tags)"
         try:
-            if (all(self.db.execute(f"SELECT 1 {q} LIMIT 1").fetchone() is None for q in stale.values())
-                    and self.db.execute(f"SELECT 1 {untagged} LIMIT 1").fetchone() is None):
+            if self.db.execute(f"SELECT 1 {untagged} {past} LIMIT 1").fetchone() is None:
                 return  # nothing to do: no write, so a read-only or busy database opens as it is
             with self._brief_wait(), self.db:
-                for q in stale.values():
-                    self.db.execute(f"DELETE {q}")
                 self.db.execute("INSERT OR REPLACE INTO event_tags SELECT e.rowid, e.ts, "
                                 f"neko_event_tag(e.level, e.kind, e.message, e.data) {untagged}")
         except sqlite3.Error as e:
@@ -357,35 +367,48 @@ class Store:
         if where:
             rows = self.db.execute(f"SELECT ts, level, kind, message, data, tag, run FROM {self.tagged} {where} "
                                    "ORDER BY ts DESC, id DESC LIMIT ?", (*args, limit)).fetchall()
-            return _group_events([{**dict(r), "data": _json(r["data"])} for r in rows])
+            return _with_data(_group_events([dict(r) for r in rows]))
         # Unfiltered, the list is a timeline of checks: read a little past the limit so the oldest
-        # check is not cut in half (see _finish_last_check).
-        ask = limit + self.FINISH_CHECK if limit > 0 else limit
-        rows = self.db.execute(f"SELECT ts, level, kind, message, data, tag, run FROM {self.tagged} "
-                               "ORDER BY ts DESC, id DESC LIMIT ?", (ask,)).fetchall()
-        evs = _group_events([{**dict(r), "data": _json(r["data"])} for r in rows])
-        return _finish_last_check(evs, limit, ask)
+        # check is not cut in half (see _finish_last_check); a long one, up to FINISH_CHECK more.
+        # The data of a line is read (JSON) only when it is sent.
+        for extra in (self.FINISH_SOON, self.FINISH_CHECK):
+            ask = limit + extra if limit > 0 else limit
+            rows = self.db.execute(f"SELECT ts, level, kind, message, data, tag, run FROM {self.tagged} "
+                                   "ORDER BY ts DESC, id DESC LIMIT ?", (ask,)).fetchall()
+            evs = _group_events([dict(r) for r in rows])
+            if not _check_goes_on(evs, limit, ask):
+                break
+        return _with_data(_finish_last_check(evs, limit, ask))
 
-    FINISH_CHECK = 200   # lines read past the limit to finish the oldest check
-    AROUND = 3600        # seconds around what a filter found that are read to see the checks it is in
+    FINISH_SOON = 20     # lines read past the limit to finish the oldest check (a check writes about 6)
+    FINISH_CHECK = 200   # ... when that was not enough
+    AROUND = 900         # seconds around an old line a filter found that are read to see the check it is in
 
     def _narrowed_events(self, limit: int, where: str, args: tuple) -> list[dict[str, Any]]:
         """events() with a filter or a search: the lines it finds (hit: True), and the other lines of
         the checks they are in (hit: False), so a check is grouped and summed up from all of it,
-        the same as without the filter. Which check an old line (no recorded run) is in is guessed
-        from the lines around it, never from the filtered ones alone. A check lasts minutes:
-        AROUND is far more than enough to see all of it."""
-        hits = self.db.execute(f"SELECT id, ts FROM {self.tagged} {where} ORDER BY ts DESC, id DESC LIMIT ?",
+        the same as without the filter. Only those checks are read: a recorded one by its run, an
+        old line's (no recorded run, grouped by time) from the lines around it, never from the
+        filtered ones alone. A check lasts minutes: AROUND is far more than enough to see all of it."""
+        hits = self.db.execute(f"SELECT id, ts, run FROM {self.tagged} {where} ORDER BY ts DESC, id DESC LIMIT ?",
                                (*args, limit)).fetchall()
         if not hits:
             return []
         found = {r["id"] for r in hits}
-        rows = self.db.execute(f"SELECT id, ts, level, kind, message, data, tag, run FROM {self.tagged} "
-                               "WHERE ts BETWEEN ? AND ? ORDER BY ts DESC, id DESC",
-                               (hits[-1]["ts"] - self.AROUND, hits[0]["ts"] + self.AROUND)).fetchall()
-        evs = _group_events([{**dict(r), "data": _json(r["data"]), "hit": r["id"] in found} for r in rows])
+        cols = "id, ts, level, kind, message, data, tag, run"
+        rows: dict[int, Any] = {}
+        runs = sorted({r["run"] for r in hits if r["run"] is not None})
+        for i in range(0, len(runs), 500):   # (SQLite takes a limited number of ? at once)
+            part = runs[i:i + 500]
+            for r in self.db.execute(f"SELECT {cols} FROM {self.by_run} WHERE run IN ({','.join('?' * len(part))})", part):
+                rows[r["id"]] = r
+        for lo, hi in _spans([r["ts"] for r in hits if r["run"] is None], self.AROUND):
+            for r in self.db.execute(f"SELECT {cols} FROM {self.tagged} WHERE ts BETWEEN ? AND ?", (lo, hi)):
+                rows[r["id"]] = r
+        ordered = sorted(rows.values(), key=lambda r: (r["ts"], r["id"]), reverse=True)
+        evs = _group_events([{**dict(r), "hit": r["id"] in found} for r in ordered])
         checks = {e["group"] for e in evs if e["hit"] and e["group"] is not None}
-        return [e for e in evs if e["hit"] or e["group"] in checks]
+        return _with_data([e for e in evs if e["hit"] or e["group"] in checks])
 
     @locked
     def event_counts(self, q: str = "") -> dict[str, int]:
@@ -405,13 +428,15 @@ class Store:
         """How many checks the 「檢查」 filter shows (a check writes one line per source): the
         recorded ones, plus the older lines grouped by time the way _group_events does."""
         cond = f"{where} AND tag = 'scan'" if where else "WHERE tag = 'scan'"
-        n = self.db.execute(f"SELECT COUNT(DISTINCT run) FROM {self.tagged} {cond}", args).fetchone()[0]
-        last = None
-        for (ts,) in self.db.execute(f"SELECT ts FROM {self.tagged} {cond} AND run IS NULL ORDER BY ts DESC", args):
+        runs, n, last = set(), 0, None   # one read of the lines (newest first), both kinds counted
+        for run, ts in self.db.execute(f"SELECT run, ts FROM {self.tagged} {cond} ORDER BY ts DESC", args):
+            if run is not None:
+                runs.add(run)
+                continue
             if last is None or last - ts > GUESS_GAP:
                 n += 1
             last = ts
-        return n
+        return n + len(runs)
 
     @locked
     def notified_keys(self) -> dict[str, list[str]]:
@@ -458,17 +483,22 @@ EVENT_FILTERS = {"all": ("", ()), "claimed": ("tag=?", ("claimed",)), "manual": 
                  "login": ("tag=?", ("login",)), "scan": ("tag=?", ("scan",))}
 
 
-def tagged_sql(side: Iterable[str] = SIDE_TABLES) -> str:
+def tagged_sql(side: Iterable[str] = SIDE_TABLES, by_run: bool = False) -> str:
     """Every line with its tag (a line some other version wrote since the database was opened is
     sorted on the fly) and the check it was written in (run), when one was recorded for it.
-    side: the side tables there are; without one, every tag is worked out / no line has a run."""
+    side: the side tables there are; without one, every tag is worked out / no line has a run.
+    by_run: only the lines with a recorded check, read from event_runs (for WHERE run IN ...)."""
     side = set(side)
     tag = ("COALESCE(t.tag, neko_event_tag(e.level, e.kind, e.message, e.data))" if "event_tags" in side
            else "neko_event_tag(e.level, e.kind, e.message, e.data)")
+    tags = " LEFT JOIN event_tags t ON t.id = e.rowid AND t.ts = e.ts" if "event_tags" in side else ""
+    cols = f"SELECT e.rowid AS id, e.ts, e.level, e.kind, e.message, e.data, {tag} AS tag"
+    if by_run:
+        if "event_runs" not in side:
+            return f"({cols}, NULL AS run FROM events e{tags} WHERE 0)"
+        return f"({cols}, r.run AS run FROM event_runs r JOIN events e ON e.rowid = r.id AND e.ts = r.ts{tags})"
     run = "r.run" if "event_runs" in side else "NULL"
-    return (f"(SELECT e.rowid AS id, e.ts, e.level, e.kind, e.message, e.data, {tag} AS tag, {run} AS run "
-            "FROM events e"
-            + (" LEFT JOIN event_tags t ON t.id = e.rowid AND t.ts = e.ts" if "event_tags" in side else "")
+    return (f"({cols}, {run} AS run FROM events e{tags}"
             + (" LEFT JOIN event_runs r ON r.id = e.rowid AND r.ts = e.ts" if "event_runs" in side else "") + ")")
 
 
@@ -533,6 +563,32 @@ def _group_events(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         last_ts = e["ts"]
         e["group"] = group
     return rows
+
+
+def _with_data(evs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The lines to send, their data read from its JSON text (only theirs: the others are never parsed)."""
+    for e in evs:
+        e["data"] = _json(e["data"])
+    return evs
+
+
+def _spans(stamps: list[int], around: int) -> list[tuple[int, int]]:
+    """The times within `around` seconds of any of these, as few spans as possible."""
+    out: list[list[int]] = []
+    for ts in sorted(stamps):
+        if out and ts - around <= out[-1][1]:
+            out[-1][1] = ts + around
+        else:
+            out.append([ts - around, ts + around])
+    return [(a, b) for a, b in out]
+
+
+def _check_goes_on(evs: list[dict[str, Any]], limit: int, asked: int) -> bool:
+    """The check the limit cuts runs on to the last line read, and there may be more of it."""
+    if limit <= 0 or len(evs) < asked or len(evs) <= limit:
+        return False
+    last = evs[limit - 1].get("group")
+    return last is not None and evs[-1].get("group") == last
 
 
 def _finish_last_check(evs: list[dict[str, Any]], limit: int, asked: int) -> list[dict[str, Any]]:

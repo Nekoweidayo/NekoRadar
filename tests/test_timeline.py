@@ -126,8 +126,10 @@ class CheckRuns(unittest.TestCase):
         evs = s.events(7)                                                # 5 of the newest check, 2 of the older one ...
         self.assertEqual([e["ts"] for e in evs], [2000] * 5 + [1000] * 5)   # ... which comes whole
         self.assertEqual(len({e["group"] for e in evs}), 2)
-        with mock.patch.object(Store, "FINISH_CHECK", 2):                # it goes on past what is read:
-            self.assertEqual([e["ts"] for e in s.events(7)], [2000] * 5)  # left out, not shown in part
+        with mock.patch.object(Store, "FINISH_SOON", 1), mock.patch.object(Store, "FINISH_CHECK", 10):
+            self.assertEqual(len(s.events(7)), 10)                       # a few lines were not enough: read on
+        with mock.patch.object(Store, "FINISH_SOON", 1), mock.patch.object(Store, "FINISH_CHECK", 2):
+            self.assertEqual([e["ts"] for e in s.events(7)], [2000] * 5)  # it goes on past what is read: left out, not shown in part
         self.assertEqual(len(s.events(7, show="scan")), 7)               # a filter reads lines, not checks
 
     def test_a_line_on_its_own_inside_the_oldest_check_stays(self):

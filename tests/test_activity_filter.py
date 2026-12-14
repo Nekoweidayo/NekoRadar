@@ -146,6 +146,11 @@ class OldDatabase(unittest.TestCase):
         s.db.commit()
         self.assertEqual(s.events(1)[0]["tag"], "scan")                # the claim tag on rowid 4 was for ts 103
         s.close()
+        s = self.open()                                                # opening again: still told apart
+        self.assertEqual([e["tag"] for e in s.events(500) if e["ts"] == 300], ["scan"])
+        s.db.execute("INSERT INTO events VALUES (400, 'info', 'steam', '已登入 Steam', NULL)")   # ... and stored
+        s.db.commit()                                                  # once the older version adds one at the end
+        s.close()
         s = self.open()
         self.assertEqual(tuple(s.db.execute("SELECT ts, tag FROM event_tags WHERE id=4").fetchone()), (300, "scan"))
 

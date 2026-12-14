@@ -19,7 +19,6 @@ from __future__ import annotations
 import logging
 import re
 import sys
-from pathlib import Path
 
 from . import paths
 
@@ -28,6 +27,10 @@ log = logging.getLogger("nekoradar.protocol")
 SCHEME = "nekoradar"
 CLASS_KEY = rf"Software\Classes\{SCHEME}"
 _MARK = re.compile(r"nekoradar://epic-owned/([A-Za-z0-9_-]{1,64})/([A-Za-z0-9_-]{1,64})/?", re.IGNORECASE)
+COMMAND_KEY = r"\shell\open\command"
+DESCRIPTION = "URL:NekoRadar"
+OWNER_VALUE, OWNER = "NekoRadar.Owner", "NekoRadar"   # marks the key as written by NekoRadar
+LOCK_WAIT = 30.0   # seconds to wait for the app's database while it writes
 _registered: bool | None = None
 
 
@@ -46,79 +49,99 @@ def is_link(arg: str) -> bool:
 
 
 def command() -> str:
-    """What Windows runs for a nekoradar: link ("%1" is the link)."""
-    if paths.FROZEN:
-        return f'"{sys.executable}" "%1"'
-    exe = Path(sys.executable)
-    pythonw = exe.with_name("pythonw.exe")
-    launcher = paths.CODE_ROOT / "NekoRadar.pyw"
-    return f'"{pythonw if pythonw.exists() else exe}" "{launcher}" "%1"'
+    """What Windows runs for a nekoradar: link ("%1" is the link): the installed NekoRadar.exe."""
+    return f'"{sys.executable}" "%1"'
 
 
-def register() -> bool:
-    """Point the link type at this copy of NekoRadar. Called when the desktop app starts."""
+def _read(winreg, sub: str, name: str = "") -> str | None:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, CLASS_KEY + sub) as k:
+            value = winreg.QueryValueEx(k, name)[0]
+    except OSError:
+        return None
+    return value if isinstance(value, str) else None
+
+
+def _ours(winreg) -> bool | None:
+    """Who owns HKCU\\Software\\Classes\\nekoradar: True = NekoRadar wrote it, False = something
+    else did, None = nobody (the key is not there)."""
+    try:
+        winreg.OpenKey(winreg.HKEY_CURRENT_USER, CLASS_KEY).Close()
+    except OSError:
+        return None
+    # Test builds before the owner mark wrote only the description; nothing else writes that.
+    return _read(winreg, "", OWNER_VALUE) == OWNER or _read(winreg, "") == DESCRIPTION
+
+
+def register(winreg=None) -> bool:
+    """Point the link type at this copy of NekoRadar. Called when the desktop app starts.
+
+    Only the packaged app registers: run from the source code there is no NekoRadar.exe to point
+    at, and a link to a Python file in some working folder is not something to leave behind.
+    A nekoradar key that some other program wrote is left alone."""
     global _registered
-    if sys.platform != "win32":
-        _registered = False
+    _registered = False
+    if not paths.FROZEN or (winreg is None and sys.platform != "win32"):
         return False
     try:
-        import winreg
+        if winreg is None:
+            import winreg
+        owner = _ours(winreg)
+        if owner is False:
+            log.info("the nekoradar: link type belongs to another program; left alone")
+            return False
+        if owner and _read(winreg, COMMAND_KEY) == command():
+            _registered = True
+            return True
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, CLASS_KEY) as k:
-            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "URL:NekoRadar")
+            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, DESCRIPTION)
             winreg.SetValueEx(k, "URL Protocol", 0, winreg.REG_SZ, "")
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, CLASS_KEY + r"\shell\open\command") as k:
+            winreg.SetValueEx(k, OWNER_VALUE, 0, winreg.REG_SZ, OWNER)
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, CLASS_KEY + COMMAND_KEY) as k:
             winreg.SetValueEx(k, "", 0, winreg.REG_SZ, command())
         _registered = True
     except (OSError, ImportError) as e:
-        log.info("could not register the nekoradar: link type: %s", e)
-        _registered = False
+        log.info("could not register the nekoradar: link type: %s", type(e).__name__)
     return _registered
 
 
-def registered() -> bool:
-    """Is the link type registered for this user? (Then notifications may carry the button.)"""
+def registered(winreg=None) -> bool:
+    """Does a nekoradar: link start this copy of NekoRadar? (Then notifications may carry the
+    button.) Not just "is something registered": the command must be exactly ours."""
     global _registered
-    if _registered is None:
+    if _registered is None or winreg is not None:
         _registered = False
-        if sys.platform == "win32":
+        if paths.FROZEN and (winreg is not None or sys.platform == "win32"):
             try:
-                import winreg
-                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, CLASS_KEY + r"\shell\open\command") as k:
-                    _registered = bool(winreg.QueryValueEx(k, "")[0])
-            except (OSError, ImportError):
+                if winreg is None:
+                    import winreg
+                _registered = _ours(winreg) is True and _read(winreg, COMMAND_KEY) == command()
+            except ImportError:
                 pass
     return _registered
 
 
-def unregister() -> None:
-    global _registered
-    _registered = False
-    if sys.platform != "win32":
-        return
-    import winreg
-    for sub in (r"\shell\open\command", r"\shell\open", r"\shell", ""):
-        try:
-            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, CLASS_KEY + sub)
-        except OSError:
-            pass
-
-
-def _open_store():
-    """The database the desktop app uses. A config that can't be read falls back to the default place."""
+def open_store():
+    """The database the desktop app uses, for the short-lived process a link starts.
+    Raises when the settings can't be read or there is no database yet: then there is nothing
+    to mark, and making an empty database in some default place would only hide that."""
+    from .config import db_path, load
     from .store import Store
-    data = paths.home() / "data"
-    try:
-        from .config import load
-        cfg = load(paths.config_path())
-        data = cfg.resolve(cfg.settings["data_dir"])
-    except Exception as e:
-        log.info("config not readable, using the default data folder: %s", type(e).__name__)
-    return Store(paths.db_file(Path(data)))
+    path = db_path(load(paths.config_path()))
+    if not path.exists():
+        raise FileNotFoundError("no database yet")
+    # The app may be in the middle of a scan: wait for it rather than give up after 5 s.
+    return Store(path, timeout=LOCK_WAIT)
+
+
+FAILED = "沒有標記成功，請稍後再按，或到 NekoRadar 的「特價」頁標記。"
+UNDO = "標錯了可以在「特價」頁或「設定 → Epic 已擁有紀錄」取消。"
 
 
 def handle(url: str, store=None, tell=None) -> int:
     """Do what a nekoradar: link asks. Returns the process exit code (0 = done or nothing to do).
-    tell(title, body): how to answer the user; by default a Windows notification."""
+    tell(title, body): how to answer the user; by default a Windows notification.
+    Whatever goes wrong, the user hears about it: the button gave no other feedback."""
     from . import epic_owned
     tell = tell or _tell
     pair = parse(url)
@@ -126,25 +149,29 @@ def handle(url: str, store=None, tell=None) -> int:
         log.warning("ignored a nekoradar: link that is not a known action")
         return 2
     own = store is None
-    store = store or _open_store()
     try:
+        if own:
+            store = open_store()
         deal = store.deal(f"epic:{pair[0]}:{pair[1]}")
         if deal is None or epic_owned.ids(deal) != pair:
             log.warning("ignored a nekoradar: link for an offer that is not in the list")
             tell("NekoRadar", "找不到這款遊戲，沒有標記。請打開 NekoRadar，在「特價」頁標記。")
             return 3
         changed = epic_owned.set_owned(store, deal, True)
-        tell(f"已標記：{deal.title}" if changed else f"之前就標記過了：{deal.title}",
-             "之後不再通知這一款。標錯了可以在 NekoRadar 的「特價」頁點這款取消。")
-        return 0
+    except Exception as e:   # database locked or damaged, settings unreadable, ...
+        log.warning("could not mark from a nekoradar: link: %s", type(e).__name__)
+        tell("NekoRadar", FAILED)
+        return 1
     finally:
-        if own:
+        if own and store is not None:
             store.close()
+    tell(f"已標記：{deal.title}" if changed else f"之前就標記過了：{deal.title}", "之後不再通知這一款。" + UNDO)
+    return 0
 
 
 def _tell(title: str, body: str) -> None:
     try:
         from .notifiers.toast import WindowsToast
         WindowsToast("mark", {"type": "windows_toast"}, None).show_plain(title, body)
-    except Exception as e:  # the mark is saved either way
-        log.info("could not show the confirmation: %s", e)
+    except Exception as e:  # nothing else to tell the user with
+        log.info("could not show the confirmation: %s", type(e).__name__)

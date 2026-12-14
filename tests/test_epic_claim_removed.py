@@ -95,7 +95,7 @@ class OldSettingsTest(Base):
         self.assertFalse(hasattr(app, "epic"))
         # What Epic methods there are only keep the local 「我已經有了」 list; none signs in or claims.
         self.assertFalse([n for n in dir(Api) if n.startswith("epic")
-                          and n not in ("epic_set_owned", "epic_owned_status", "epic_owned_clear")])
+                          and n not in ("epic_set_owned", "epic_owned_status", "epic_owned_clear", "epic_owned_remove")])
         self.assertFalse((ROOT / "nekoradar" / "epic_claim").exists())
         js = (ROOT / "nekoradar" / "gui" / "web" / "app.js").read_text(encoding="utf-8")
         for gone in ("epic_login", "epic_logout", "epic_consent", "epic_status", "epic_tag_options", "auto_claim_epic"):

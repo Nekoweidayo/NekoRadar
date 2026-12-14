@@ -10,8 +10,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable
 
-from . import epic_owned, paths, protocol, registry, steam_dlc
-from .config import Config, parse_quiet_hours
+from . import epic_owned, registry, steam_dlc
+from .config import Config, db_path, parse_quiet_hours
 from .history import History
 from .models import Deal
 from . import net
@@ -139,7 +139,7 @@ class App:
         self.config = config
         s = config.settings
         self.http = http or Http(min_interval=float(s["request_interval_seconds"]))
-        self.store = store or Store(paths.db_file(config.resolve(s["data_dir"])))
+        self.store = store or Store(db_path(config))
         self.ctx = Context(self.http, self.store, s)
         self.sources: dict[str, Source] = {
             name: registry.SOURCES[c["type"]](name, c, self.ctx)
@@ -211,17 +211,25 @@ class App:
         return v
 
     def _epic_owned(self, deal: Deal, v: dict[str, Any]) -> None:
-        """Epic has no library to ask, so "owned" comes from this PC's own list (epic_owned.py):
-        the same field Steam fills, so the same rules leave owned games out. The same product in
-        another offer is only owned_maybe: shown, never a reason to stay silent."""
+        """Epic "owned" comes from this PC's own list (epic_owned.py): the user's 「我已經有了」
+        marks, and the library a sign-in read, if any. It fills the same field Steam fills. Not
+        marked and no library known: owned stays None ("don't know"), like Steam signed out.
+        The same product in another offer is only owned_maybe: shown, still announced.
+        epic_markable (with epic_namespace and epic_offer_id, which every Epic deal carries)
+        is all a notifier needs to offer the 「我已經有了」 button."""
         v["epic_markable"] = epic_owned.ids(deal) is not None
         if not v["epic_markable"]:
             return   # e.g. the placeholder of an unannounced game: "owned" stays unknown (None)
         found = self.epic_owned.lookup(deal)
-        v["owned"], v["owned_maybe"], v["owned_source"] = found.owned, found.maybe, found.source
-        if deal.free_to_keep and not found.owned and protocol.registered():
-            v["mark_owned_url"] = protocol.mark_url(*epic_owned.ids(deal))   # the notification's 「我已經有了」
+        known = found.owned or self.epic_owned.library_info() is not None
+        v["owned"] = True if found.owned else (False if known else None)
+        v["owned_maybe"], v["owned_source"] = found.maybe, found.source
 
+    @staticmethod
+    def silenced(v: dict[str, Any]) -> bool:
+        """An Epic offer the user marked as owned, or the library read says is owned: never
+        announced, whatever the rules say (the user asked for that by marking it)."""
+        return v.get("store") == "epic" and v.get("owned") is True
 
     def owned_apps(self) -> set[int] | None:
         """Steam apps in the signed-in library (cached; None when not signed in)."""
@@ -532,7 +540,7 @@ class App:
                 continue
             hits, bad, first_err = [], 0, None
             for d in fresh:
-                if d.key in claimed:
+                if d.key in claimed or self.silenced(cache[d.key]):
                     continue
                 try:
                     if rule.matches(d, cache[d.key]):

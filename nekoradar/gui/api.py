@@ -122,7 +122,7 @@ class Api:
         return {"scanning": c.scanning, "progress": c.progress, "last_scan": c.last_scan,
                 "config_error": c.config_error, "sources": sources, "now": now,
                 # changes when a notification's 「我已經有了」 button marked something meanwhile
-                "epic_owned_rev": app.epic_owned.rev() if app else "",
+                "epic_owned_rev": app.epic_owned.rev() if app else None,
                 "next_scan": (now + app.next_due_in(now)) if app and app.sources else None}
 
     # ------------------------------------------------------------ deals
@@ -372,18 +372,31 @@ class Api:
     @safe
     def epic_set_owned(self, key: str, owned: bool = True) -> dict[str, Any]:
         """Mark an Epic offer as already owned, or take the mark off. Which offer comes from the
-        saved deal, never from the page."""
+        saved deal, never from the page. rev: the list's new revision, for the window to keep."""
         app = self._c.require_app()
         deal = app.store.deal(str(key))
         if deal is None or deal.store != "epic":
             raise ValueError("找不到這款 Epic 遊戲，請重新檢查特價")
-        epic_owned.set_owned(app.store, deal, bool(owned))
-        return {"ok": True, "owned": bool(owned)}
+        epic_owned.set_owned(app.store, deal, bool(owned), app.epic_owned)
+        return {"ok": True, "owned": bool(owned), "rev": app.epic_owned.rev()}
 
     @safe
     def epic_owned_status(self) -> dict[str, Any]:
         book = self._c.require_app().epic_owned
-        return {"manual": book.manual(), "library": book.library_info()}
+        return {"manual": book.manual(), "library": book.library_info(), "rev": book.rev()}
+
+    @safe
+    def epic_owned_remove(self, key: str) -> dict[str, Any]:
+        """Take one mark off from the 設定 page's list ("<namespace>:<offer id>"); the deal it
+        was made on may be gone by now."""
+        app = self._c.require_app()
+        pair = epic_owned.split_key(key)
+        if pair is None:
+            raise ValueError("這筆紀錄的格式不對")
+        title = next((m["title"] for m in app.epic_owned.manual() if m["key"] == key), key)
+        if app.epic_owned.unmark_ids(*pair):
+            app.store.log_event("info", "epic", f"《{title}》（Epic）：取消已擁有的標記")
+        return {"ok": True, "rev": app.epic_owned.rev()}
 
     @safe
     def epic_owned_clear(self) -> dict[str, Any]:
@@ -392,7 +405,7 @@ class Api:
         n = app.epic_owned.clear_manual()
         if n:
             app.store.log_event("info", "epic", f"清除了 {n} 筆 Epic 已擁有紀錄")
-        return {"removed": n}
+        return {"removed": n, "rev": app.epic_owned.rev()}
 
     @safe
     def rename_rule(self, old: str, new: str) -> bool:

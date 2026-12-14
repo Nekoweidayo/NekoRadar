@@ -195,7 +195,7 @@ class ApiDataTest(unittest.TestCase):
         api.deals = lambda opts: seen.append(opts) or {"deals": []}
         routes = data_routes(api)
         self.assertFalse(hasattr(api, "data_routes"))  # not reachable from the page
-        self.assertEqual(set(routes), {"deals", "state", "events", "event_counts"})
+        self.assertEqual(set(routes), {"deals", "state", "events", "event_counts", "background"})
         routes["events"]({"limit": "300", "show": "scan", "q": "steam"})
         routes["events"]({"limit": "999999"})
         routes["events"]({"limit": "x"})

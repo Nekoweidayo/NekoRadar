@@ -33,6 +33,14 @@ TOKEN_HEADER = "X-NekoRadar-Token"
 Route = Callable[[dict[str, str]], Any]
 
 
+class Raw:
+    """A route's answer sent as it is (not as JSON), e.g. the background picture."""
+
+    def __init__(self, body: bytes, content_type: str):
+        self.body = body
+        self.content_type = content_type
+
+
 class DataServer:
     def __init__(self, routes: dict[str, Route]):
         self.routes = dict(routes)
@@ -115,10 +123,10 @@ class _Handler(BaseHTTPRequestHandler):
         return hmac.compare_digest(sent.encode("utf-8", "replace"), self.server.owner.token.encode())
 
     def _send(self, status: int, body: bytes = b"", origin: str | None = None,
-              extra: dict[str, str] | None = None) -> None:
+              extra: dict[str, str] | None = None, content_type: str = "application/json; charset=utf-8") -> None:
         self.send_response(status)
         if body:
-            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -161,6 +169,12 @@ class _Handler(BaseHTTPRequestHandler):
         query = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}
         try:
             data = route(query)
+            if isinstance(data, Raw):
+                self._send(200, data.body, origin, content_type=data.content_type)
+                return
+            if data is None:  # nothing to give (e.g. no background picture)
+                self._send(404, json.dumps({"error": "not found"}).encode(), origin)
+                return
             body = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
         except Exception as e:  # the routes are Api methods that already turn errors into {"error"}
             log.exception("data server %s", url.path)

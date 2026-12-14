@@ -1,5 +1,5 @@
 /* NekoRadar UI
-   A game-store layout: big artwork, a hero for giveaways, tiles instead of forms.
+   A game-store layout: big artwork, the giveaways in a list on top, tiles instead of forms.
    Spacing scale 4/8/12/16/24/32, radii 8/12/16. Plain CSS (no blur, no filters)
    so it stays cheap to render without the GPU. */
 :root {
@@ -14,6 +14,9 @@
 }
 [data-theme="dark"] {
   --bg: #0f0e17; --bg-glow: rgba(169,139,255,.10);
+  --star: rgba(255,255,255,.9); --star-2: rgba(205,195,255,.6); --star-3: rgba(255,255,255,.28);
+  --nebula: rgba(169,139,255,.30); --nebula-2: rgba(76,157,255,.20);
+  --bg-dim: rgba(15,14,23,.74);
   --side: #0b0a12; --panel: #17161f; --panel-2: #1d1b27; --panel-3: #272435; --raise: #2d2a3c;
   --line: #25222f; --line-strong: #34303f; --edge: rgba(255,255,255,.05);
   --text: #eef1f6; --muted: #a2aab9; --faint: #6c7486;
@@ -24,6 +27,9 @@
 }
 [data-theme="light"] {
   --bg: #f5f4f9; --bg-glow: rgba(169,139,255,.12);
+  --star: rgba(110,90,200,.38); --star-2: rgba(76,157,255,.30); --star-3: rgba(110,90,200,.16);
+  --nebula: rgba(169,139,255,.22); --nebula-2: rgba(255,138,180,.14);
+  --bg-dim: rgba(245,244,249,.80);
   --side: #eceef3; --panel: #ffffff; --panel-2: #f7f8fa; --panel-3: #eef0f4; --raise: #ffffff;
   --line: #e3e6ec; --line-strong: #d2d6de; --edge: rgba(255,255,255,.6);
   --text: #171a21; --muted: #5b6372; --faint: #8b93a3;
@@ -47,7 +53,37 @@ a { color: inherit; text-decoration: none; }
 .grow, .spacer { flex: 1; }
 .num { font-variant-numeric: tabular-nums; }
 
-#app { display: flex; height: 100vh; }
+#app { position: relative; z-index: 1; display: flex; height: 100vh; }
+
+/* ---------- background, behind everything (data-bg on <html>: stars | plain | custom) ----------
+   One fixed layer, painted once: scrolling the page moves only what is on top of it. The stars are
+   a few small gradients repeated at sizes that do not line up, so no pattern shows; no image file. */
+#backdrop { position: fixed; inset: 0; z-index: 0; pointer-events: none; contain: strict; background: var(--bg); }
+[data-bg="stars"] #backdrop {
+  background:
+    radial-gradient(900px 520px at 78% -8%, var(--nebula), transparent 70%),
+    radial-gradient(760px 480px at 12% 108%, var(--nebula-2), transparent 70%),
+    radial-gradient(3.0px 3.0px at 37px 51px, var(--star) 50%, transparent 52%),
+    radial-gradient(2.0px 2.0px at 151px 19px, var(--star) 50%, transparent 52%),
+    radial-gradient(2.3px 2.3px at 89px 163px, var(--star-2) 50%, transparent 52%),
+    radial-gradient(2.0px 2.0px at 201px 121px, var(--star-2) 50%, transparent 52%),
+    radial-gradient(3.6px 3.6px at 263px 287px, var(--star) 50%, transparent 52%),
+    radial-gradient(2.0px 2.0px at 61px 241px, var(--star-2) 50%, transparent 52%),
+    radial-gradient(2.6px 2.6px at 311px 77px, var(--star-2) 50%, transparent 52%),
+    radial-gradient(2.0px 2.0px at 173px 331px, var(--star) 50%, transparent 52%),
+    radial-gradient(4.2px 4.2px at 419px 199px, var(--star) 50%, transparent 52%),
+    radial-gradient(2.0px 2.0px at 97px 401px, var(--star-2) 50%, transparent 52%),
+    radial-gradient(2.0px 2.0px at 23px 97px, var(--star-3) 50%, transparent 52%),
+    radial-gradient(2.0px 2.0px at 131px 41px, var(--star-3) 50%, transparent 52%),
+    radial-gradient(2.0px 2.0px at 79px 139px, var(--star-3) 50%, transparent 52%),
+    radial-gradient(2.0px 2.0px at 149px 151px, var(--star-3) 50%, transparent 52%),
+    var(--bg);
+  background-size: auto, auto, 233px 211px, 233px 211px, 233px 211px, 233px 211px,
+    347px 353px, 347px 353px, 347px 353px, 347px 353px, 521px 457px, 521px 457px,
+    157px 173px, 157px 173px, 157px 173px, 157px 173px, auto;
+}
+/* the user's own picture (app.js sets --bg-image), dimmed so the text on it stays readable */
+[data-bg="custom"] #backdrop { background: linear-gradient(var(--bg-dim), var(--bg-dim)), var(--bg-image) center / cover no-repeat, var(--bg); }
 
 /* ---------- sidebar ---------- */
 #side { width: 212px; flex: none; display: flex; flex-direction: column; gap: 2px; padding: 18px 10px 14px; background: var(--side);
@@ -66,8 +102,8 @@ a { color: inherit; text-decoration: none; }
 svg.ic { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 
 /* ---------- main ---------- */
-main { flex: 1; display: flex; flex-direction: column; min-width: 0;
-  background: radial-gradient(1100px 420px at 70% -160px, var(--bg-glow), transparent 70%), var(--bg); }
+main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+[data-bg="plain"] main { background: radial-gradient(1100px 420px at 70% -160px, var(--bg-glow), transparent 70%); }
 #top { display: flex; align-items: center; gap: 14px; padding: 18px 44px 6px 32px; max-width: calc(var(--content-max) + 76px) !important; }
 #top h1 { margin: 0; font: 700 22px/1.25 var(--display); letter-spacing: -.2px; }
 #scan-status { font-size: 12.5px; }
@@ -76,7 +112,7 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0;
 #scan-progress[hidden] { display: none; }
 #scan-progress .bar { height: 4px; border-radius: 2px; overflow: hidden;
   background: var(--panel-3); }
-#scan-progress .bar i { display: block; height: 100%; width: 0; background: var(--muted); transition: width .4s ease; }
+#scan-progress .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 60%, #fff)); transition: width .4s ease; }
 #scan-progress .line { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 6px; min-width: 0; }
 #scan-progress .what { min-width: 0; overflow-wrap: anywhere; }  /* "why it waits" wraps at every width, never cut off */
 #scan-progress .what.waiting { color: var(--warn); }
@@ -134,7 +170,7 @@ textarea.code, input.code { font-family: var(--mono); font-size: 12.5px; line-he
 select { cursor: pointer; padding-right: 8px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 input:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; }
-.card:focus-visible, .hero-card:focus-visible, .tile:focus-visible, .scard:focus-visible, .nav:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.card:focus-visible, .free-row:focus-visible, .tile:focus-visible, .scard:focus-visible, .nav:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 input[type=checkbox] { accent-color: var(--text); width: 18px; height: 18px; margin: 0; cursor: pointer; flex: none; }
 label.check { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; }
@@ -153,28 +189,29 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
 .seg button:hover { color: var(--text); }
 .seg button.on { background: var(--raise); color: var(--text); box-shadow: var(--shadow-s); }
 
-/* ---------- deals: giveaway hero ---------- */
-/* up to three cards to a row, all the same height; the first a little wider (n1..n3: how many) */
-.hero-grid { display: grid; grid-template-columns: 1.5fr 1fr 1fr; grid-auto-rows: 150px; gap: 12px; margin-bottom: 26px; }
-.hero-grid.n1 { grid-template-columns: 1fr; }
-.hero-grid.n2 { grid-template-columns: 1.5fr 1fr; }
-.hero-grid.more { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.hero-card { position: relative; border-radius: var(--r-m); overflow: hidden; cursor: pointer; min-width: 0;
-  background: var(--panel-3) center / cover no-repeat; box-shadow: var(--shadow-s); }
-.hero-card::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); pointer-events: none; }
-.hero-shade { position: absolute; inset: 0; transition: opacity .2s;
-  background: linear-gradient(0deg, rgba(8,10,14,.92) 0%, rgba(8,10,14,.55) 45%, rgba(8,10,14,.15) 100%); }
-.hero-card:hover .hero-shade { opacity: .9; }
-.hero-card > .badge { position: absolute; top: 12px; left: 14px; padding: 5px 9px; font-size: 11px; }
-.hero-txt { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; gap: 2px; padding: 14px 16px; color: #fff; }
-.hero-title { font: 700 16px/1.25 var(--display); text-shadow: 0 2px 12px rgba(0,0,0,.4);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hero-sub { font-size: 12px; color: rgba(255,255,255,.78); }
+/* ---------- deals: the giveaways, a panel of rows (picture, name and time, price, state) ---------- */
+.free-list { margin: 0 0 28px; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-top: 3px solid var(--gold);
+  border-radius: var(--r-l); }
+.free-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px 10px; font: 700 16px/1.3 var(--display); }
+.free-head svg.ic { color: var(--gold); }
+.free-head small { font: 400 13px/1 var(--font); color: var(--muted); }
+.free-row { display: flex; align-items: center; gap: 16px; padding: 8px 10px; border-radius: var(--r-m); cursor: pointer; transition: background .12s; }
+.free-row + .free-row { border-top: 1px solid var(--line); }
+.free-row:hover { background: var(--hover); }
+.free-row.done .free-thumb, .free-row.done .free-main { opacity: .6; }
+.free-thumb { flex: none; width: 168px; aspect-ratio: 460 / 215; border-radius: var(--r-s); overflow: hidden; background: var(--panel-3); }
+.free-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.free-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.free-title { font: 600 15px/1.3 var(--font); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.free-sub { color: var(--muted); font-size: 12.5px; }
+.free-price { flex: none; display: flex; align-items: baseline; gap: 8px; }
+.free-price s { color: var(--faint); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.free-price b { color: var(--gold); font: 700 16px/1 var(--display); }
+.free-row > .badge { flex: none; align-self: center; min-width: 84px; justify-content: center; }
 .badge { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; font: 700 11.5px/1 var(--font); letter-spacing: .4px;
   padding: 6px 10px; border-radius: 999px; }
 .badge.free { background: var(--gold); color: #2b1d00; }
-.badge.soon { background: rgba(255,255,255,.16); color: #fff; }
-.badge.owned { background: rgba(255,255,255,.16); color: #fff; }
+.badge.soon, .badge.owned { background: var(--panel-3); color: var(--muted); }
 
 /* ---------- deals: section + filters ---------- */
 .section-title { display: flex; align-items: baseline; gap: 10px; margin: 0 0 12px; font: 700 17px/1.3 var(--display); }
@@ -222,6 +259,31 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
 .orig { color: var(--faint); text-decoration: line-through; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .pct { background: var(--sale); color: var(--on-sale); font-weight: 800; font-size: 12px; padding: 0 7px; border-radius: 6px; line-height: 22px; }
 .card.compact .thumb { display: none; }
+/* a card's first three Steam tags: pressing one filters by it */
+.card-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.ctag { height: 22px; padding: 0 8px; border-radius: 6px; border: 1px solid transparent; cursor: pointer;
+  background: var(--panel-3); color: var(--muted); font: 500 11.5px/1 var(--font); transition: color .12s, border-color .12s; }
+.ctag:hover { color: var(--text); border-color: var(--line-strong); }
+.ctag.on { background: var(--accent); color: var(--on-accent); }
+
+/* ---------- deals: the Steam tags column left of the list (several can be picked) ---------- */
+.deal-body { display: grid; grid-template-columns: 208px minmax(0, 1fr); gap: 20px; align-items: start; }
+.deal-body.no-tags { grid-template-columns: minmax(0, 1fr); }
+.deal-body.no-tags .tagbar-box { display: none; }
+.tagbar-box { position: sticky; top: 0; min-width: 0; }
+.tagbar { display: flex; flex-direction: column; gap: 8px; padding: 14px 10px 12px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: var(--r-m); max-height: calc(100vh - 150px); overflow: auto; }
+.tb-label { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px 2px; font-weight: 700; font-size: 13px; }
+.tb-label svg.ic { width: 16px; height: 16px; color: var(--muted); }
+.tb-chips { display: flex; flex-direction: column; gap: 2px; }
+.tchip { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; height: 32px; padding: 0 10px;
+  border: 0; border-radius: var(--r-s); background: transparent; color: var(--text); cursor: pointer; text-align: left;
+  font: 500 13px/1 var(--font); transition: background .12s; }
+.tchip:hover { background: var(--hover); }
+.tchip small { flex: none; font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.tchip.on { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.tchip.on small { color: inherit; opacity: .8; }
+.tb-end { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 4px 8px 0; font-size: 12.5px; }
 .more-row { grid-column: 1 / -1; display: flex; justify-content: center; padding: 8px; }
 
 .empty { text-align: center; padding: 72px 20px; color: var(--muted); }
@@ -509,27 +571,35 @@ button.game:hover, button.game:focus-visible { color: var(--text); text-decorati
   #top, #scan-progress { padding-left: 20px; padding-right: 32px; }
   #view { padding-left: 20px; padding-right: 20px; }
   #scan-status { display: none; }
-  .hero-grid, .hero-grid.n2, .hero-grid.more { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .hero-grid.n1 { grid-template-columns: 1fr; }
+  .free-thumb { width: 128px; }
   .section-title { flex-wrap: wrap; }
   .search input { width: 180px; }
   .tiles { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
   .scard, .setting { flex-wrap: wrap; }
   .setting .txt { min-width: 220px; }
 }
-@media (max-width: 1000px) { .fp-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 1000px) {
+  .fp-grid { grid-template-columns: minmax(0, 1fr); }
+  .deal-body { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .tagbar-box { position: static; }
+  .tagbar { max-height: none; flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .tb-chips { flex-direction: row; flex-wrap: wrap; gap: 6px; flex: 1; }
+  .tchip { width: auto; height: 30px; border: 1px solid var(--line-strong); border-radius: 999px; }
+  .tb-end { flex-direction: row; padding: 0; }
+}
 @media (max-width: 620px) {
   .games { grid-template-columns: minmax(0, 1fr); }
   .run-body { padding-left: 16px; }
   .attn-item { flex-wrap: wrap; }
-  .hero-grid, .hero-grid.n2, .hero-grid.more { grid-template-columns: minmax(0, 1fr); grid-auto-rows: 120px; }
+  .free-row { flex-wrap: wrap; }
+  .free-thumb { width: 100px; }
   .title-tools { width: 100%; }
   .title-tools .search { flex: 1; }
   .title-tools .search input { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
-/* The accent is for three things only: the main button, where you are in the menu, and links.
-   Everything else (switches, chosen chips, counts, charts, game names) is drawn in the text colours.
+/* The accent is for the main button, where you are in the menu, links, the picked Steam tags and the
+   progress bars. Everything else (switches, chosen chips, counts, charts, game names) is drawn in the text colours.
    light theme: accent-coloured text needs more contrast than accent fills */
 [data-theme="light"] .linkish:not(.muted), [data-theme="light"] .update-pill { color: color-mix(in srgb, var(--accent) 68%, #000); }
 .tile .desc .terms { color: var(--text); margin-top: 2px; }
@@ -561,7 +631,7 @@ button.game:hover, button.game:focus-visible { color: var(--text); text-decorati
 /* 下載並安裝: a bar and one line under the notes */
 .update-progress { display: flex; flex-direction: column; gap: 8px; font-size: 13px; color: var(--muted); }
 .update-progress .bar { height: 6px; border-radius: 3px; overflow: hidden; background: var(--panel-3); }
-.update-progress .bar i { display: block; height: 100%; width: 0; background: var(--muted); transition: width .3s ease; }
+.update-progress .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 60%, #fff)); transition: width .3s ease; }
 .update-progress .what { overflow-wrap: anywhere; line-height: 1.6; }
 .update-progress .what.bad { color: var(--bad); }
 .release-notes:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

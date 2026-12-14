@@ -270,9 +270,10 @@ class DownloadTest(unittest.TestCase):
             d.mkdir()
             (d / selfupdate.MARKER).write_text("x")
         (unmarked / selfupdate.MARKER).unlink()
-        past = time.time() - 7200
+        now = time.time()   # every folder's age is set from this one clock, not left to the disk's
+        os.utime(fresh, (now, now))
         for d in (old, unmarked, other):
-            os.utime(d, (past, past))
+            os.utime(d, (now - 7200, now - 7200))
         self.assertEqual(selfupdate.cleanup_leftovers(self.tmp), 1)
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()),
                          sorted([fresh.name, unmarked.name, other.name]))

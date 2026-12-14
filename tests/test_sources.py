@@ -2,7 +2,7 @@ import json
 import unittest
 from unittest import mock
 
-from helpers import FakeHttp, fixture
+from helpers import FIXED_NOW, FakeHttp, fixture
 
 from nekoradar.sources import Context
 from nekoradar.sources.epic import parse_feed
@@ -36,6 +36,12 @@ class EpicFeed(unittest.TestCase):
         self.assertIn("/free-games", d.url)
         self.assertTrue(d.extra["mystery"])
         self.assertEqual(d.kind, "other")
+
+    def test_the_giveaway_is_running_at_the_tests_fixed_time(self):
+        """helpers.fix_clock puts the scanning tests at FIXED_NOW; the fixture's giveaway must be on then."""
+        d = self.deals["Mystery Game 1 - Holiday Sale 2026"]
+        self.assertLess(d.starts_at, FIXED_NOW)
+        self.assertGreater(d.ends_at, FIXED_NOW + 86400)
 
     def test_without_upcoming(self):
         deals = parse_feed(fixture("epic_promotions.json"), "epic", "zh-Hant", False)

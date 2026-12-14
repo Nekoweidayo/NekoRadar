@@ -2,6 +2,10 @@
 fill the same "owned" field Steam fills, so the same rules leave them out; the same product in
 another offer is only 「可能已擁有」 and is still announced."""
 import json
+import os
+import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -86,7 +90,9 @@ class ListTest(unittest.TestCase):
         d = offer()
         d.id = "something-else"
         self.book.mark(d)
-        self.assertEqual(list(self.store.get(epic_owned.KV_KEY)["manual"]), ["ns1:offer1"])
+        rows = self.store.db.execute("SELECT ns, offer FROM epic_owned_manual").fetchall()
+        self.assertEqual([tuple(r) for r in rows], [("ns1", "offer1")])
+        self.assertEqual(self.book.manual()[0]["key"], "ns1:offer1")
 
     def test_same_namespace_other_offer_is_only_maybe(self):
         self.book.mark(offer(oid="offer1"))
@@ -141,20 +147,64 @@ class ListTest(unittest.TestCase):
         self.book.mark(d)
         self.assertEqual(self.book.lookup(d), epic_owned.Owned("owned", "manual"))
 
-    def test_damaged_saved_state_reads_as_empty(self):
-        for junk in ("text", [1, 2], {"manual": [1], "library": "x"}, {"manual": {}, "library": {"items": 3}}):
-            self.store.put(epic_owned.KV_KEY, junk)
-            self.assertEqual(self.book.lookup(offer()).state, "")
-            self.assertEqual(self.book.manual(), [])
-            self.assertTrue(self.book.mark(offer()))
+    def test_the_old_kv_list_is_moved_into_the_tables(self):
+        self.store.put(epic_owned.OLD_KV_KEY, {
+            "v": 1, "manual": {"ns1:offer1": {"title": "Old", "ts": 5}, "bad key": {}, "ns2:o2": "junk"},
+            "library": {"ts": 9, "items": {"ns3": ["i3", "bad id!"], "x": 4}}})
+        book = EpicOwned(self.store)
+        self.assertIsNone(self.store.get(epic_owned.OLD_KV_KEY))
+        self.assertEqual(book.manual(), [{"key": "ns1:offer1", "title": "Old", "ts": 5},
+                                         {"key": "ns2:o2", "title": "ns2:o2", "ts": 0}])
+        self.assertEqual(book.library_info(), {"ts": 9, "count": 1})
+        self.assertEqual(book.lookup(offer()).state, "owned")
+        self.assertGreater(book.rev(), 0)
+        EpicOwned(self.store)                                            # nothing left to move
+        self.assertEqual(len(book.manual()), 2)
 
-    def test_rev_changes_with_the_list(self):
-        a = self.book.rev()
-        self.book.mark(offer())
-        b = self.book.rev()
-        self.book.unmark(offer())
-        self.assertNotEqual(a, b)
-        self.assertIsInstance(b, str)
+    def test_damaged_old_kv_list_is_dropped(self):
+        for junk in ("text", [1, 2], {"manual": [1], "library": "x"}, {"manual": {}, "library": {"items": 3}}):
+            self.store.put(epic_owned.OLD_KV_KEY, junk)
+            book = EpicOwned(self.store)
+            self.assertIsNone(self.store.get(epic_owned.OLD_KV_KEY))
+            self.assertEqual(book.manual(), [])
+            self.assertIsNone(book.library_info())
+            self.assertTrue(book.mark(offer()))
+            book.clear_manual()
+
+    def test_rev_is_a_counter_that_moves_with_every_change(self):
+        """A timestamp would not move when one mark comes off and another goes on in the same second."""
+        revs = [self.book.rev()]
+        for step in (lambda: self.book.mark(offer(oid="a"), now=100), lambda: self.book.unmark(offer(oid="a")),
+                     lambda: self.book.mark(offer(oid="b"), now=100), lambda: self.book.set_library([("n", "i")], now=100),
+                     lambda: self.book.unmark_ids("ns1", "b"), lambda: self.book.clear_library()):
+            step()
+            revs.append(self.book.rev())
+        self.assertEqual(revs, [0, 1, 2, 3, 4, 5, 6])
+        self.book.mark(offer(oid="c"))
+        before = self.book.rev()
+        self.assertFalse(self.book.mark(offer(oid="c")))                 # no change, no new revision
+        self.assertFalse(self.book.unmark_ids("ns1", "nope"))
+        self.assertFalse(self.book.unmark_ids("bad id", "x"))
+        self.assertEqual(self.book.rev(), before)
+
+    def test_a_failed_change_leaves_the_list_as_it_was(self):
+        self.book.set_library([("ns1", "a")], now=1)
+
+        class Boom(Exception):
+            pass
+
+        def bad_items():
+            yield ("ns1", "b")
+            raise Boom
+        with self.assertRaises(Boom):
+            self.book.set_library(bad_items())
+        self.assertEqual(self.book.library_info(), {"ts": 1, "count": 1})
+        self.assertTrue(self.book.mark(offer()))                         # and the next write works
+
+    def test_split_key(self):
+        self.assertEqual(epic_owned.split_key("ns:o"), ("ns", "o"))
+        for bad in ("ns", "a:b:c", "a b:c", ":c", None, 3):
+            self.assertIsNone(epic_owned.split_key(bad))
 
     def test_set_owned_writes_one_record_line_per_change(self):
         d = offer(title="Fun")
@@ -164,6 +214,201 @@ class ListTest(unittest.TestCase):
         lines = [e["message"] for e in self.store.events()]
         self.assertEqual(lines, ["《Fun》（Epic）：取消已擁有的標記", "《Fun》（Epic）：標記為已擁有，之後不再通知"])
         self.assertEqual(self.store.events()[0]["data"][0]["key"], "epic:ns1:offer1")
+
+
+CHILD = r"""
+import sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from nekoradar.epic_owned import EpicOwned
+from nekoradar.models import Deal
+from nekoradar.store import Store
+db, who, go = sys.argv[2], sys.argv[3], Path(sys.argv[4])
+while not go.exists():
+    time.sleep(0.005)
+store = Store(db, timeout=30)
+book = EpicOwned(store)
+for i in range(20):
+    if who == "library":
+        book.set_library([("lib", f"item{j}") for j in range(i + 1)])
+    else:
+        book.mark(Deal(store="epic", id=f"{who}:o{i}", title=f"{who} {i}",
+                       extra={"epic_namespace": who, "epic_offer_id": f"o{i}"}))
+store.close()
+"""
+
+
+class SeveralProcessesTest(unittest.TestCase):
+    """The app and the processes notification buttons start write the same list at once."""
+
+    def test_marks_from_four_processes_at_once_all_stay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db, go = Path(tmp) / "nekoradar.db", Path(tmp) / "go"
+            Store(db).close()
+            EpicOwned(Store(db)).store.close()
+            env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+            kids = [subprocess.Popen([sys.executable, "-c", CHILD, str(ROOT), str(db), who, str(go)], env=env)
+                    for who in ("p1", "p2", "p3", "p4", "library")]
+            go.touch()
+            for k in kids:
+                self.assertEqual(k.wait(timeout=120), 0)
+            store = Store(db)
+            try:
+                book = EpicOwned(store)
+                self.assertEqual(len(book.manual()), 80)
+                self.assertEqual(book.library_info()["count"], 20)
+                self.assertEqual(book.rev(), 100)                        # every change counted once
+            finally:
+                store.close()
+
+
+class FakeWinreg:
+    """Just enough of winreg for protocol.py, kept in a dict: tests never touch the real registry."""
+    HKEY_CURRENT_USER, REG_SZ = "HKCU", 1
+
+    def __init__(self, keys=None):
+        self.keys = {k: dict(v) for k, v in (keys or {}).items()}
+        self.writes = 0
+
+    class Key:
+        def __init__(self, path):
+            self.path = path
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def Close(self):
+            pass
+
+    def OpenKey(self, root, path):
+        if path not in self.keys:
+            raise FileNotFoundError(path)
+        return self.Key(path)
+
+    def CreateKey(self, root, path):
+        self.keys.setdefault(path, {})
+        return self.Key(path)
+
+    def QueryValueEx(self, key, name):
+        if name not in self.keys[key.path]:
+            raise FileNotFoundError(name)
+        return self.keys[key.path][name], self.REG_SZ
+
+    def SetValueEx(self, key, name, reserved, kind, value):
+        self.writes += 1
+        self.keys[key.path][name] = value
+
+
+class RegisterTest(unittest.TestCase):
+    CMD = protocol.CLASS_KEY + protocol.COMMAND_KEY
+
+    def setUp(self):
+        frozen = mock.patch.object(protocol.paths, "FROZEN", True)
+        frozen.start()
+        self.addCleanup(frozen.stop)
+        self.addCleanup(setattr, protocol, "_registered", None)
+
+    def test_the_installed_app_registers_and_is_then_registered(self):
+        reg = FakeWinreg()
+        self.assertTrue(protocol.register(reg))
+        self.assertEqual(reg.keys[self.CMD][""], protocol.command())
+        self.assertEqual(reg.keys[protocol.CLASS_KEY][protocol.OWNER_VALUE], protocol.OWNER)
+        self.assertEqual(reg.keys[protocol.CLASS_KEY]["URL Protocol"], "")
+        self.assertTrue(protocol.registered(reg))
+        writes = reg.writes
+        self.assertTrue(protocol.register(reg))                           # already right: nothing written
+        self.assertEqual(reg.writes, writes)
+
+    def test_running_from_source_registers_nothing(self):
+        reg = FakeWinreg()
+        with mock.patch.object(protocol.paths, "FROZEN", False):
+            self.assertFalse(protocol.register(reg))
+            self.assertFalse(protocol.registered(reg))
+        self.assertEqual(reg.keys, {})
+
+    def test_another_programs_link_type_is_left_alone(self):
+        theirs = {protocol.CLASS_KEY: {"": "URL:Something else", "URL Protocol": ""},
+                  self.CMD: {"": '"C:\\Other\\other.exe" "%1"'}}
+        reg = FakeWinreg(theirs)
+        self.assertFalse(protocol.register(reg))
+        self.assertEqual(reg.keys, theirs)
+        self.assertEqual(reg.writes, 0)
+        self.assertFalse(protocol.registered(reg))
+
+    def test_a_moved_copy_takes_its_own_link_type_back(self):
+        for ours in ({protocol.OWNER_VALUE: protocol.OWNER, "": "URL:NekoRadar"},
+                     {"": "URL:NekoRadar", "URL Protocol": ""}):           # a test build before the owner mark
+            reg = FakeWinreg({protocol.CLASS_KEY: ours, self.CMD: {"": '"D:\\old\\NekoRadar.exe" "%1"'}})
+            self.assertFalse(protocol.registered(reg))                    # something is there, but not this copy
+            self.assertTrue(protocol.register(reg))
+            self.assertEqual(reg.keys[self.CMD][""], protocol.command())
+            self.assertTrue(protocol.registered(reg))
+
+    def test_registered_compares_the_whole_command(self):
+        for cmd in ("", "x", protocol.command() + " --extra", None):
+            keys = {protocol.CLASS_KEY: {protocol.OWNER_VALUE: protocol.OWNER}}
+            if cmd is not None:
+                keys[self.CMD] = {"": cmd}
+            self.assertFalse(protocol.registered(FakeWinreg(keys)), cmd)
+
+    def test_a_registry_error_means_not_registered(self):
+        reg = FakeWinreg()
+        reg.SetValueEx = mock.Mock(side_effect=PermissionError("denied"))
+        self.assertFalse(protocol.register(reg))
+        self.assertFalse(protocol._registered)
+
+    def test_the_app_registers_at_start_and_unregistering_is_left_to_the_uninstaller(self):
+        self.assertFalse(hasattr(protocol, "unregister"))
+        app_py = (ROOT / "nekoradar" / "gui" / "app.py").read_text(encoding="utf-8")
+        self.assertIn("protocol.register()", app_py)
+        self.assertIn("reg delete HKCU\\Software\\Classes\\nekoradar", (ROOT / "README.md").read_text(encoding="utf-8"))
+
+
+class OpenStoreTest(unittest.TestCase):
+    """The process a link starts finds the app's database through the settings, like the app."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.cfg = self.dir / "config.toml"
+        self.cfg.write_text(CONFIG.replace("[settings]", '[settings]\ndata_dir = "mydata"'), encoding="utf-8")
+        env = mock.patch.dict(os.environ, {"NEKORADAR_CONFIG": str(self.cfg)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_opens_the_database_the_settings_point_to_and_waits_for_a_busy_app(self):
+        from nekoradar.config import db_path
+        path = db_path(load(self.cfg))
+        self.assertEqual(path, self.dir / "mydata" / "nekoradar.db")
+        Store(path).close()
+        with mock.patch("nekoradar.store.Store") as opened:
+            protocol.open_store()
+        opened.assert_called_once_with(path, timeout=protocol.LOCK_WAIT)
+        self.assertGreaterEqual(protocol.LOCK_WAIT, 30)
+        store = protocol.open_store()
+        store.close()
+
+    def test_no_database_yet_is_a_failure_not_a_new_empty_one(self):
+        with self.assertRaises(FileNotFoundError):
+            protocol.open_store()
+        self.assertFalse((self.dir / "mydata").exists())
+
+    def test_unreadable_settings_are_a_failure_not_a_database_somewhere_else(self):
+        self.cfg.write_text("this is = = not toml", encoding="utf-8")
+        with mock.patch("nekoradar.store.Store") as opened:
+            with self.assertRaises(Exception):
+                protocol.open_store()
+        opened.assert_not_called()
+
+    def test_the_app_the_scanner_and_the_link_share_one_way_to_the_database(self):
+        for f in ("engine.py", "gui/app.py", "protocol.py"):
+            text = (ROOT / "nekoradar" / f).read_text(encoding="utf-8")
+            self.assertIn("db_path(", text, f)
+            self.assertNotIn('settings["data_dir"]', text, f)
 
 
 class SourceTest(unittest.TestCase):
@@ -205,12 +450,17 @@ class EngineTest(unittest.TestCase):
     def test_values_fill_the_same_owned_field_steam_fills(self):
         d = offer()
         v = self.app.values(d)
-        self.assertEqual((v["owned"], v["owned_maybe"], v["owned_source"], v["epic_markable"]), (False, False, "", True))
+        # nothing marked and no library known: "don't know", like Steam signed out
+        self.assertEqual((v["owned"], v["owned_maybe"], v["owned_source"], v["epic_markable"]), (None, False, "", True))
+        self.assertEqual((v["epic_namespace"], v["epic_offer_id"]), ("ns1", "offer1"))
+        self.assertNotIn("mark_owned_url", v)
         self.app.epic_owned.mark(d)
         v = self.app.values(d)
         self.assertEqual((v["owned"], v["owned_maybe"], v["owned_source"]), (True, False, "manual"))
         v = self.app.values(offer(oid="offer2"))
-        self.assertEqual((v["owned"], v["owned_maybe"], v["owned_source"]), (False, True, "manual"))
+        self.assertEqual((v["owned"], v["owned_maybe"], v["owned_source"]), (None, True, "manual"))
+        self.app.epic_owned.set_library([("other", "x")])                # a library known: the rest is "not owned"
+        self.assertEqual(self.app.values(offer(ns="ns9"))["owned"], False)
         mystery = self.app.values(offer(extra={"mystery": True}))
         self.assertEqual((mystery["owned"], mystery["epic_markable"]), (None, False))
         self.assertNotIn("epic_markable", self.app.values(Deal(store="steam", id="1", title="S")))
@@ -230,7 +480,7 @@ class EngineTest(unittest.TestCase):
         self.app.epic_owned.mark(offer(ns=ns, oid="an-earlier-giveaway"))
         self.app.scan()
         hit = next(x for x in self.sent() if x["key"] == target.key)
-        self.assertEqual((hit["owned"], hit["owned_maybe"]), (False, True))
+        self.assertEqual((hit["owned"], hit["owned_maybe"]), (None, True))
 
     def test_marking_an_upcoming_giveaway_keeps_it_quiet_when_it_starts(self):
         upcoming = next(d for d in self.free() if d.upcoming and epic_owned.ids(d))
@@ -254,14 +504,26 @@ class EngineTest(unittest.TestCase):
         self.app.scan()
         self.assertTrue([x for x in self.sent()[before:] if x["key"] == upcoming.key])
 
-    def test_the_notification_link_is_only_offered_while_the_link_type_is_registered(self):
-        d = offer()
-        self.assertNotIn("mark_owned_url", self.app.values(d))
+    def test_a_marked_giveaway_stays_quiet_even_when_the_rule_does_not_ask_about_owned(self):
+        """The user's 「我已經有了」 means "don't tell me about this one", whatever the rules say."""
+        text = CONFIG.replace(""",
+              { field = "owned", op = "!=", value = true }]""", "]")
+        (self.dir / "config.toml").write_text(text, encoding="utf-8")
+        app = App(load(self.dir / "config.toml"), http=self.app.http, store=self.app.store)
+        frees = [d for d in self.free() if epic_owned.ids(d) and not d.upcoming]
+        app.epic_owned.mark(frees[0])
+        app.epic_owned.set_library([tuple(frees[1].extra["epic_items"][0])])   # owned per the library too
+        rep = app.scan(dry_run=True)
+        keys = {v["key"] for items in rep.matched.values() for v in items}
+        self.assertFalse(keys & {frees[0].key, frees[1].key})
+        app.scan()
+        self.assertFalse({x["key"] for x in self.sent()} & {frees[0].key, frees[1].key})
+
+    def test_the_engine_leaves_the_button_to_the_notifier(self):
+        import nekoradar.engine as engine
+        self.assertFalse(hasattr(engine, "protocol"))
         protocol._registered = True
-        self.assertEqual(self.app.values(d)["mark_owned_url"], "nekoradar://epic-owned/ns1/offer1")
-        self.assertNotIn("mark_owned_url", self.app.values(Deal(**{**d.to_dict(), "free_to_keep": False})))
-        self.app.epic_owned.mark(d)
-        self.assertNotIn("mark_owned_url", self.app.values(d))
+        self.assertNotIn("mark_owned_url", self.app.values(offer()))
 
 
 class ApiTest(unittest.TestCase):
@@ -281,17 +543,29 @@ class ApiTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_mark_unmark_status_and_clear(self):
-        self.assertEqual(self.api.epic_set_owned(self.deal.key), {"ok": True, "owned": True})
+        self.assertEqual(self.api.epic_set_owned(self.deal.key), {"ok": True, "owned": True, "rev": 1})
         st = self.api.epic_owned_status()
         self.assertEqual([m["title"] for m in st["manual"]], [self.deal.title])
         self.assertIsNone(st["library"])
         row = next(r for r in self.api.deals()["deals"] if r["key"] == self.deal.key)
         self.assertTrue(row["owned"])
-        self.assertEqual(self.api.epic_set_owned(self.deal.key, False), {"ok": True, "owned": False})
+        self.assertEqual(self.api.epic_set_owned(self.deal.key, False), {"ok": True, "owned": False, "rev": 2})
         self.api.epic_set_owned(self.deal.key)
-        self.assertEqual(self.api.epic_owned_clear(), {"removed": 1})
+        self.assertEqual(self.api.epic_owned_clear(), {"removed": 1, "rev": 4})
         self.assertEqual(self.api.epic_owned_status()["manual"], [])
         self.assertIn("清除了 1 筆 Epic 已擁有紀錄", [e["message"] for e in self.app.store.events()])
+
+    def test_one_mark_comes_off_from_the_settings_list(self):
+        self.api.epic_set_owned(self.deal.key)
+        self.app.epic_owned.mark(offer(ns="gone", oid="deal"), now=1)   # its deal is no longer in the list
+        keys = [m["key"] for m in self.api.epic_owned_status()["manual"]]
+        self.assertEqual(len(keys), 2)
+        self.assertEqual(self.api.epic_owned_remove("gone:deal"), {"ok": True, "rev": 3})
+        self.assertEqual([m["key"] for m in self.api.epic_owned_status()["manual"]], [keys[0]])
+        self.assertIn("《Game》（Epic）：取消已擁有的標記", [e["message"] for e in self.app.store.events()])
+        self.assertEqual(self.api.epic_owned_remove("gone:deal"), {"ok": True, "rev": 3})   # already off
+        for bad in ("nope", "a:b:c", None, "x y:z"):
+            self.assertIn("error", self.api.epic_owned_remove(bad))
 
     def test_refuses_what_is_not_a_saved_epic_offer(self):
         self.app.store.save_deals("x", [Deal(store="steam", id="5", title="S")])
@@ -302,8 +576,9 @@ class ApiTest(unittest.TestCase):
 
     def test_state_carries_the_list_revision(self):
         before = self.api.state()["epic_owned_rev"]
-        self.api.epic_set_owned(self.deal.key)
-        self.assertNotEqual(self.api.state()["epic_owned_rev"], before)
+        r = self.api.epic_set_owned(self.deal.key)
+        self.assertEqual(self.api.state()["epic_owned_rev"], r["rev"])
+        self.assertNotEqual(r["rev"], before)
 
 
 class LinkTest(unittest.TestCase):
@@ -348,9 +623,34 @@ class LinkTest(unittest.TestCase):
         self.assertEqual(EpicOwned(self.store).manual(), [])
         self.assertEqual(self.store.events(), [])
 
+    def test_a_failure_is_told_not_only_logged(self):
+        tell = lambda *a: self.told.append(a)  # noqa: E731
+        broken = mock.Mock(deal=mock.Mock(side_effect=sqlite3.OperationalError("database is locked")))
+        self.assertEqual(protocol.handle("nekoradar://epic-owned/abc123/def456", broken, tell), 1)
+        self.assertEqual(self.told, [("NekoRadar", protocol.FAILED)])
+        self.assertIn("請稍後再按", protocol.FAILED)
+        self.assertIn("「特價」頁", protocol.FAILED)
+        with mock.patch.object(protocol, "open_store", side_effect=FileNotFoundError("no database yet")):
+            self.assertEqual(protocol.handle("nekoradar://epic-owned/abc123/def456", None, tell), 1)
+        self.assertEqual(self.told[-1], ("NekoRadar", protocol.FAILED))
+
+    def test_the_confirmation_says_where_to_take_it_off(self):
+        protocol.handle("nekoradar://epic-owned/abc123/def456", self.store, lambda *a: self.told.append(a))
+        self.assertIn("之後不再通知", self.told[0][1])
+        self.assertIn("「特價」頁或「設定 → Epic 已擁有紀錄」取消", self.told[0][1])
+
+    def test_tell_shows_a_plain_notification_and_never_raises(self):
+        from nekoradar.notifiers import toast
+        with mock.patch.object(toast.WindowsToast, "show_plain") as show:
+            protocol._tell("T", "B")
+        show.assert_called_once_with("T", "B")
+        with mock.patch.object(toast.WindowsToast, "show_plain", side_effect=OSError("no powershell")):
+            protocol._tell("T", "B")                                      # no exception
+
     def test_the_registered_command_passes_the_link_as_one_quoted_argument(self):
         self.assertTrue(protocol.command().endswith(' "%1"'))
         self.assertNotIn("--minimized", protocol.command())
+        self.assertIn(sys.executable, protocol.command())
 
     def test_starting_the_app_with_a_link_marks_and_leaves_without_a_window(self):
         from nekoradar.gui import app as gui
@@ -359,6 +659,26 @@ class LinkTest(unittest.TestCase):
                 mock.patch.object(gui, "_single_instance", side_effect=AssertionError("must not start the app")):
             self.assertEqual(gui.main(["nekoradar://epic-owned/abc123/def456"]), 0)
         handle.assert_called_once_with("nekoradar://epic-owned/abc123/def456")
+
+    def test_the_link_process_logs_without_rotating_the_apps_log(self):
+        import logging
+        from nekoradar.gui import app as gui
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            gui._setup_link_logging(home)                                 # no data folder: no log file
+            (home / "data").mkdir()
+            root = logging.getLogger()
+            before = list(root.handlers)
+            try:
+                gui._setup_link_logging(home)
+                added = [h for h in root.handlers if h not in before]
+                self.assertEqual([type(h) for h in added], [logging.FileHandler])
+                self.assertFalse((home / "data" / "nekoradar.log").exists())   # opened only when written to
+            finally:
+                for h in root.handlers[:]:
+                    if h not in before:
+                        root.removeHandler(h)
+                        h.close()
 
     def test_the_uninstaller_removes_the_link_type(self):
         self.assertIn(r"Software\Classes\nekoradar", (ROOT / "installer.iss").read_text(encoding="utf-8"))
@@ -371,25 +691,45 @@ class NotificationTest(unittest.TestCase):
         from nekoradar.notifiers.toast import WindowsToast
         return WindowsToast("w", {"type": "windows_toast"}, None)
 
-    def test_one_giveaway_gets_the_plain_button(self):
-        v = {"key": "epic:ns1:offer1", "title": "Game", "url": "u", "mark_owned_url": self.URL}
-        one = self.toast().build_batch([("free", [v], "")])
-        self.assertEqual(one[0]["actions"], [{"label": "我已經有了", "url": self.URL}])
+    def setUp(self):
+        protocol._registered = True
 
-    def test_several_giveaways_get_a_named_button_each_up_to_three(self):
-        items = [{"key": f"k{i}", "title": f"A very long game title number {i}", "url": "u",
-                  "mark_owned_url": f"nekoradar://epic-owned/ns/o{i}"} for i in range(5)]
+    def tearDown(self):
+        protocol._registered = None
+
+    @staticmethod
+    def epic(i=1, **kw):
+        return {"key": f"epic:ns:o{i}", "title": f"A very long game title number {i}", "url": "u",
+                "epic_markable": True, "free_to_keep": True, "owned": None,
+                "epic_namespace": "ns", "epic_offer_id": f"o{i}", **kw}
+
+    def test_one_giveaway_gets_the_plain_button(self):
+        one = self.toast().build_batch([("free", [self.epic()], "")])
+        self.assertEqual(one[0]["actions"], [{"label": "我已經有了", "url": "nekoradar://epic-owned/ns/o1"}])
+        self.assertNotIn("其他的", one[0]["body"])
+
+    def test_several_giveaways_get_a_named_button_each_up_to_three_and_the_rest_are_pointed_to_the_app(self):
+        items = [self.epic(i) for i in range(5)]
         items.insert(1, {"key": "steam:1", "title": "Steam game", "url": "u"})
         many = self.toast().build_batch([("free", items, "")])
         self.assertEqual([a["url"] for a in many[0]["actions"]], [f"nekoradar://epic-owned/ns/o{i}" for i in range(3)])
         self.assertTrue(all(a["label"].startswith("已有：A very long") and len(a["label"]) <= 17
                             for a in many[0]["actions"]))
+        self.assertTrue(many[0]["body"].endswith("\n其他的請在程式裡標記"))
+        three = self.toast().build_batch([("free", [self.epic(i) for i in range(3)], "")])
+        self.assertNotIn("其他的", three[0]["body"])
 
-    def test_no_button_without_a_proper_mark_link(self):
+    def test_no_button_unless_the_notifier_can_build_a_proper_link(self):
         for v in ({"key": "a", "title": "A", "url": "u"},
-                  {"key": "a", "title": "A", "url": "u", "mark_owned_url": "https://evil.example/x"},
-                  {"key": "a", "title": "A", "url": "u", "mark_owned_url": None}):
-            self.assertNotIn("actions", self.toast().build_batch([("free", [v], "")])[0])
+                  self.epic(epic_markable=False),                         # e.g. the unannounced placeholder
+                  self.epic(free_to_keep=False),
+                  self.epic(owned=True),
+                  self.epic(epic_namespace="a/b"),
+                  self.epic(epic_offer_id=None),
+                  {**self.epic(), "mark_owned_url": "nekoradar://epic-owned/x/y", "epic_markable": False}):
+            self.assertNotIn("actions", self.toast().build_batch([("free", [v], "")])[0], v)
+        protocol._registered = False                                      # the link would not reach this copy
+        self.assertNotIn("actions", self.toast().build_batch([("free", [self.epic()], "")])[0])
 
     def test_maybe_owned_is_said_in_the_toast_and_on_discord(self):
         v = {"key": "a", "title": "A", "url": "u", "owned_maybe": True, "price_text": "免費"}

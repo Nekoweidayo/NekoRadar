@@ -96,7 +96,7 @@ class OldSettingsTest(Base):
         # What Epic methods there are keep the local 「我已經有了」 list, or belong to the optional
         # sign-in that only reads the library (epic_account.py); none claims anything.
         self.assertFalse([n for n in dir(Api) if n.startswith("epic") and not n.startswith("epic_library_")
-                          and n not in ("epic_set_owned", "epic_owned_status", "epic_owned_clear")])
+                          and n not in ("epic_set_owned", "epic_owned_status", "epic_owned_clear", "epic_owned_remove")])
         self.assertFalse([n for n in dir(Api) if "claim" in n and "epic" in n])
         self.assertFalse((ROOT / "nekoradar" / "epic_claim").exists())
         js = (ROOT / "nekoradar" / "gui" / "web" / "app.js").read_text(encoding="utf-8")

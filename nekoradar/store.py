@@ -28,6 +28,9 @@ CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, ts INTEGER);
 CREATE TABLE IF NOT EXISTS deal_sources (key TEXT, source TEXT, PRIMARY KEY (key, source));
 CREATE TABLE IF NOT EXISTS events (ts INTEGER, level TEXT, kind TEXT, message TEXT, data TEXT);
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+CREATE TABLE IF NOT EXISTS epic_owned_manual (ns TEXT, offer TEXT, title TEXT, ts INTEGER, PRIMARY KEY (ns, offer));
+CREATE TABLE IF NOT EXISTS epic_owned_library (ns TEXT, item TEXT, PRIMARY KEY (ns, item));
+CREATE TABLE IF NOT EXISTS epic_owned_meta (k TEXT PRIMARY KEY, v INTEGER);
 """
 
 
@@ -40,11 +43,12 @@ def locked(fn):
 
 
 class Store:
-    def __init__(self, path: Path | str):
+    def __init__(self, path: Path | str, timeout: float = 5.0):
+        """timeout: how long to wait for another process that is writing (seconds)."""
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
-        self.db = sqlite3.connect(str(path), check_same_thread=False)
+        self.db = sqlite3.connect(str(path), check_same_thread=False, timeout=timeout)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
         with self.db:  # databases from before deal_sources existed

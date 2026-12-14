@@ -10,16 +10,21 @@ sys.path.insert(0, str(ROOT))
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
-# The fixtures are store answers captured in December 2026, and their offers end on real dates:
-# the Epic giveaway on 2026-12-17T16:00Z, the Steam sales by 2026-12-26, Epic's other offers on
-# 2027-01-07. A test that scans them has to run "then", or it goes red once those dates pass.
-FIXED_NOW = datetime(2026, 12, 12, 12, 0, tzinfo=timezone(timedelta(hours=8))).timestamp()
+# The fixtures are store answers captured in December 2026, and their offers run on real dates:
+# Epic's giveaway and offers start 2026-12-10T16:00Z (the giveaway ends 2026-12-17T16:00Z, the
+# rest 2027-01-07), and the Steam sale in steam_items.json ends 2026-12-10T18:00Z. A test that
+# scans them has to run "then", or it goes red (or quietly stops seeing the Steam sale) once
+# those dates pass. FIXED_NOW is the hour when every one of them is on: 2026-12-10T17:00Z, that
+# is 2026-12-11 01:00 in Taiwan. test_sources checks this against the fixtures.
+FIXED_NOW = datetime(2026, 12, 11, 1, 0, tzinfo=timezone(timedelta(hours=8))).timestamp()
 
 
 def fix_clock(case, now=FIXED_NOW):
-    """For the rest of this test, time.time() starts at `now` (2026-12-12 12:00 in Taiwan) and
-    ticks on from there, whatever the real date is. Only time.time is moved: NekoRadar reads the
-    current time from nowhere else. Call it in setUp of every test that scans the fixtures."""
+    """For the rest of this test, time.time() starts at `now` (2026-12-11 01:00 in Taiwan) and
+    ticks on from there, whatever the real date is. Only time.time is moved: the logic that judges
+    offers, quiet hours and the like reads the time only through time.time; time.strftime, used
+    only for display (log stamps, the tray title), is not affected. Call it in setUp of every test
+    that scans the fixtures."""
     started = time.monotonic()
     patch = mock.patch("time.time", lambda: now + (time.monotonic() - started))
     patch.start()

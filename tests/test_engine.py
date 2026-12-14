@@ -71,6 +71,7 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(set(rep.fetched), {"epic", "steam"})
         first = self.sent()
         self.assertTrue(any(x["rule"] == "free" for x in first))
+        self.assertTrue(any(x.get("store") == "steam" for x in first))   # the fixture's Steam sale is on at the fixed time
         # stop=true: free deals are not repeated under "big"
         free_keys = {x["key"] for x in first if x["rule"] == "free"}
         self.assertFalse(free_keys & {x["key"] for x in first if x["rule"] == "big"})

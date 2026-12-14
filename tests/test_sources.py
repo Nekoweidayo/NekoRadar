@@ -77,6 +77,18 @@ class SteamParsing(unittest.TestCase):
         self.assertTrue(dlc.free_to_keep)
         self.assertIsNone(item_to_deal(items[999999999], {}, "s"))
 
+    def test_the_sales_are_running_at_the_tests_fixed_time(self):
+        """helpers.fix_clock puts the scanning tests at FIXED_NOW; every Steam sale in the fixture must still be on then."""
+        from datetime import datetime, timezone
+        items = fixture("steam_items.json")["response"]["store_items"]
+        ends = [d.ends_at for d in (item_to_deal(i, {}, "s") for i in items) if d and d.ends_at]
+        self.assertTrue(ends, "steam_items.json has no sale with an end date: this guard checks nothing")
+        first = min(ends)
+        at = lambda ts: datetime.fromtimestamp(ts, timezone.utc).isoformat()
+        self.assertGreater(first, FIXED_NOW,
+                           f"the earliest Steam sale in steam_items.json ends at {at(first)}, before the tests' "
+                           f"fixed time {at(FIXED_NOW)} (helpers.FIXED_NOW): move FIXED_NOW to when the fixtures were captured")
+
     def test_no_reviews_means_none(self):
         items = {i["id"]: i for i in fixture("steam_items.json")["response"]["store_items"]}
         d = item_to_deal(items[3896600], {}, "s")

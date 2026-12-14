@@ -41,6 +41,13 @@ class Raw:
         self.content_type = content_type
 
 
+class NotFound:
+    """A route's answer when it has nothing to give (e.g. no background picture): a 404."""
+
+
+NOT_FOUND = NotFound()
+
+
 class DataServer:
     def __init__(self, routes: dict[str, Route]):
         self.routes = dict(routes)
@@ -172,7 +179,7 @@ class _Handler(BaseHTTPRequestHandler):
             if isinstance(data, Raw):
                 self._send(200, data.body, origin, content_type=data.content_type)
                 return
-            if data is None:  # nothing to give (e.g. no background picture)
+            if isinstance(data, NotFound):
                 self._send(404, json.dumps({"error": "not found"}).encode(), origin)
                 return
             body = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")

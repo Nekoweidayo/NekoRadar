@@ -90,6 +90,22 @@ function caller(quiet) { return quiet === true ? callQuiet : call; }
 // quiet === true: an {error} answer is thrown without the toast (as callQuiet).
 let dataEndpoint = null;  // {url, token, header} once known; false: no server, use the bridge
 let dataFellBack = false; // told Python (its log) that this window asked through the bridge
+// The data server's address, asked for once: {url, token, header}, or false when there is none.
+async function dataServer() {
+  if (dataEndpoint === null) {
+    try {
+      const ep = await window.pywebview.api.data_endpoint();
+      dataEndpoint = ep && ep.url && ep.token ? ep : false;
+    } catch { dataEndpoint = false; }
+  }
+  return dataEndpoint;
+}
+// GET /name?params from the data server (dataServer() must have found one): the fetch Response.
+function dataFetch(name, params) {
+  const url = new URL(`/${name}`, dataEndpoint.url);
+  for (const [k, v] of Object.entries(params || {})) if (v != null) url.searchParams.set(k, String(v));
+  return fetch(url, { headers: { [dataEndpoint.header]: dataEndpoint.token }, cache: "no-store", credentials: "omit" });
+}
 async function getData(name, params, fallback, quiet) {
   const viaBridge = (why) => {
     if (!dataFellBack) {  // once per window: each bridge answer stays in WebView2's memory
@@ -98,18 +114,11 @@ async function getData(name, params, fallback, quiet) {
     }
     return fallback();
   };
-  if (dataEndpoint === null) {
-    try {
-      const ep = await window.pywebview.api.data_endpoint();
-      dataEndpoint = ep && ep.url && ep.token ? ep : false;
-    } catch { dataEndpoint = false; }
-  }
+  if (dataEndpoint === null) await dataServer();   // known already: no wait, the bridge call starts at once
   if (dataEndpoint) {
     let res;
     try {
-      const url = new URL(`/${name}`, dataEndpoint.url);
-      for (const [k, v] of Object.entries(params || {})) if (v != null) url.searchParams.set(k, String(v));
-      const r = await fetch(url, { headers: { [dataEndpoint.header]: dataEndpoint.token }, cache: "no-store", credentials: "omit" });
+      const r = await dataFetch(name, params);
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       res = await r.json();
     } catch (e) {
@@ -188,9 +197,9 @@ async function applyBackground() {
   if (root.dataset.bg !== "custom") root.dataset.bg = "plain";   // no stars flashing by while it loads
   const url = await backgroundUrl();
   if (bgKind(S.ui) !== "custom" || (S.ui.background_rev || 0) !== rev) { if (url) URL.revokeObjectURL(url); return; }  // changed meanwhile
-  if (!url) {
+  if (!url) {   // null: missing or damaged (said once); false: no data server to ask (just the stars)
     root.dataset.bg = "stars";
-    if (!bgShown.warned) { bgShown.warned = true; toast("自訂背景圖讀不到或已損壞，先用預設的星空。可以在「設定 → 外觀」重新選一張。", "error", 8000); }
+    if (url === null && !bgShown.warned) { bgShown.warned = true; toast("自訂背景圖讀不到或已損壞，先用預設的星空。可以在「設定 → 外觀」重新選一張。", "error", 8000); }
     return;
   }
   if (bgShown.url) URL.revokeObjectURL(bgShown.url);
@@ -198,15 +207,18 @@ async function applyBackground() {
   root.style.setProperty("--bg-image", `url("${url}")`);
   root.dataset.bg = "custom";
 }
-// The saved picture as an object URL (decoded once to be sure it is a picture), or null.
+// Let go of the picture shown (it was removed): its memory and the CSS that points at it.
+function dropBackground() {
+  if (bgShown.url) URL.revokeObjectURL(bgShown.url);
+  bgShown = { ...bgShown, rev: null, url: null };
+  document.documentElement.style.removeProperty("--bg-image");
+}
+// The saved picture as an object URL (decoded once to be sure it is a picture); null when it is
+// missing or cannot be shown, false when there is no data server to ask.
 async function backgroundUrl() {
+  if (!(await dataServer())) return false;
   try {
-    if (dataEndpoint === null) {
-      const ep = await window.pywebview.api.data_endpoint();
-      dataEndpoint = ep && ep.url && ep.token ? ep : false;
-    }
-    if (!dataEndpoint) return null;
-    const r = await fetch(new URL("/background", dataEndpoint.url), { headers: { [dataEndpoint.header]: dataEndpoint.token }, cache: "no-store", credentials: "omit" });
+    const r = await dataFetch("background");
     if (!r.ok) return null;
     const blob = await r.blob();
     if (blob.type !== "image/jpeg") return null;
@@ -229,6 +241,7 @@ const VIEWS = {};
 function setView(name) {
   if (!S.config || !S.info) return;  // the settings or program info could not be read: no page to draw
   S.view = name;
+  if (name !== "deals") S.tagsChanged = null;   // the deals page's redraw: not kept for a page that is gone
   $$(".nav").forEach((n) => n.classList.toggle("active", n.dataset.view === name));
   $("#view-title").textContent = TITLES[name];
   render();
@@ -263,9 +276,10 @@ async function loadDeals(quiet) {  // false when the list could not be read (it 
   try {
     const opts = { sort: S.f.sort };
     S.deals = (await getData("deals", opts, () => caller(quiet)("deals", opts), quiet)).deals;
+    tagCount = { deals: null, list: [] };   // a new list: its tags are counted again
     S.dealsFailed = false; bootRecovered("deals");
     return true;
-  } catch { S.deals = []; S.dealsFailed = true; return false; }
+  } catch { S.deals = []; tagCount = { deals: null, list: [] }; S.dealsFailed = true; return false; }
 }
 
 function filteredDeals() {
@@ -319,7 +333,7 @@ function dealCard(d, compact) {
 // ---- Steam tags: the ones the Steam deals carry, most common first, picked by clicking (several at
 // once: a deal has to have every picked tag, as on the Steam store). Also from a tag on a card.
 let tagCount = { deals: null, list: [] };
-function steamTags() {   // [[tag, how many deals]]; counted once per deals list
+function steamTags() {   // [[tag, how many deals]], the order of the column; counted once per deals list
   if (tagCount.deals === S.deals) return tagCount.list;
   const count = new Map();
   for (const d of S.deals) if (d.store === "steam" && !d.free_to_keep) for (const t of d.tags) count.set(t, (count.get(t) || 0) + 1);
@@ -333,19 +347,22 @@ function toggleTag(t) {
   S.tagsChanged?.();
 }
 // The tag bar's content; null when no Steam deal has tags. Picked tags stay in view even when they
-// are not among the most common ones.
-function tagBar() {
+// are not among the most common ones. The number beside a tag is how many deals the list would show
+// with that tag picked too (as on the Steam store): counted in `list`, the deals shown now.
+function tagBar(list) {
   const f = S.f, all = steamTags(), picked = f.tags || [];
   if (!all.length) return null;
-  const n = new Map(all);
+  const n = new Map();
+  for (const d of list) for (const t of d.tags) n.set(t, (n.get(t) || 0) + 1);
   const top = all.slice(0, f.allTags ? all.length : TAGS_SHOWN).map(([t]) => t);
   const shown = [...picked.filter((t) => !top.includes(t)), ...top];
   return h("div", { class: "tagbar", role: "group", "aria-label": "Steam 標籤篩選" },
     h("span", { class: "tb-label" }, icon("tag"), "Steam 標籤"),
     h("div", { class: "tb-chips" }, shown.map((t) => {
-      const on = picked.includes(t);
-      return h("button", { type: "button", class: `tchip ${on ? "on" : ""}`, "aria-pressed": String(on), "data-tag": t,
-        onclick: () => toggleTag(t) }, t, h("small", { "aria-hidden": "true" }, String(n.get(t) || 0)));
+      const on = picked.includes(t), count = n.get(t) || 0;
+      return h("button", { type: "button", class: `tchip ${on ? "on" : ""}${count ? "" : " zero"}`, "aria-pressed": String(on), "data-tag": t,
+        disabled: !on && !count, "aria-label": `${t}，${count} 款`, onclick: () => toggleTag(t) },
+        t, h("small", { "aria-hidden": "true" }, String(count)));
     })),
     h("div", { class: "tb-end" },
       all.length > TAGS_SHOWN ? h("button", { type: "button", class: "linkish muted", "aria-expanded": String(!!f.allTags),
@@ -508,7 +525,8 @@ VIEWS.deals = () => {
     .sort((a, b) => a.upcoming - b.upcoming || a.owned - b.owned || (a.ends_at || 0) - (b.ends_at || 0));
   const search = h("input", { type: "search", placeholder: "搜尋遊戲或標籤", value: f.q, "aria-label": "搜尋遊戲或標籤" });
   // every change redraws this page's own list (not whatever #deal-grid the document has)
-  const redraw = () => fillGrid(grid, out);
+  // every change of the list also counts the tags again (their numbers follow the other filters)
+  const redraw = () => { fillGrid(grid, out); drawTags(); };
   search.addEventListener("input", debounce(() => { f.q = search.value; redraw(); }, 200));
   const grid = h("div", { class: "grid", id: "deal-grid" });
   // 「隱藏已擁有」 when something can be owned: a Steam sign-in, or an Epic game marked as owned
@@ -517,17 +535,23 @@ VIEWS.deals = () => {
   // page), keeping the focus on the tag that was pressed when it is still there.
   const tags = h("div", { class: "tagbar-box" });
   const body = h("div", { class: "deal-body" }, tags, grid);
-  const drawTags = () => { const bar = tagBar(); tags.replaceChildren(...(bar ? [bar] : [])); body.classList.toggle("no-tags", !bar); };
-  drawTags();
+  const drawTags = () => {
+    const bar = tagBar(gridNow?.grid === grid ? gridNow.list : filteredDeals());
+    tags.replaceChildren(...(bar ? [bar] : [])); body.classList.toggle("no-tags", !bar);
+  };
   S.tagsChanged = () => {
     const was = document.activeElement?.dataset?.tag;
-    drawTags();
     redraw();
     if (was) [...tags.querySelectorAll("[data-tag]")].find((b) => b.dataset.tag === was)?.focus();
     else if (!tags.contains(document.activeElement)) tags.scrollIntoView?.({ block: "nearest" });
   };
   // the order is not a filter: it stays in the title bar, right of 「篩選」
-  const sort = select(f.sort, SORTS, (v) => { f.sort = v; S.deals = sortDeals(S.deals, v); redraw(); });
+  const sort = select(f.sort, SORTS, (v) => {
+    const counted = tagCount.deals === S.deals;
+    f.sort = v; S.deals = sortDeals(S.deals, v);
+    if (counted) tagCount.deals = S.deals;   // the same deals in another order: the tags need no counting again
+    redraw();
+  });
   sort.setAttribute("aria-label", "排序");
   sort.id = "deal-sort";
   const out = h("div", {},
@@ -537,6 +561,7 @@ VIEWS.deals = () => {
     filters.panel,
     body);
   fillGrid(grid, out);
+  drawTags();
   return out;
 };
 
@@ -1864,16 +1889,20 @@ function backgroundCtl(ui) {
     if (btn) btn.disabled = true;
     try {
       const r = await call("choose_background");
-      if (r?.ok) { S.ui = { ...S.ui, background: "custom", background_rev: r.rev }; applyTheme(); toast("已換上新的背景圖"); }
+      if (r?.ok) { S.hasBackground = true; S.ui = { ...S.ui, background: "custom", background_rev: r.rev }; applyTheme(); toast("已換上新的背景圖"); }
     } catch {} finally { rerender(); }
   };
   const remove = async (btn) => {
     btn.disabled = true;
-    try { await call("remove_background"); S.ui = { ...S.ui, background: "stars", background_rev: null }; applyTheme(); toast("已移除背景圖"); }
+    try {
+      await call("remove_background");
+      S.hasBackground = false; S.ui = { ...S.ui, background: "stars", background_rev: 0 };
+      dropBackground(); applyTheme(); toast("已移除背景圖");
+    }
     catch {} finally { rerender(); }
   };
   const choose = select(kind, BACKGROUNDS, (v) => {
-    if (v === "custom" && !ui.background_rev) { pick(null); return; }   // no picture yet: ask for one
+    if (v === "custom" && !S.hasBackground) { pick(null); return; }   // no picture saved: ask for one (cancel: back as it was)
     saveUi({ background: v }).catch(() => rerender());
   });
   choose.setAttribute("aria-label", "背景");
@@ -2711,7 +2740,7 @@ async function boot() {
   $("#scan-btn").addEventListener("click", () => startScan());
   const loaded = await bootLoad();
   S.info = loaded.info;
-  if (loaded.config) { S.config = loaded.config.config; S.ui = loaded.config.ui; }
+  if (loaded.config) { S.config = loaded.config.config; S.ui = loaded.config.ui; S.hasBackground = !!loaded.config.has_background; }
   applyTheme();
   const trouble = bootTrouble(loaded.failed, S.state?.config_error);
   if (trouble) showBootTrouble(trouble);

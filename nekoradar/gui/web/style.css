@@ -10,7 +10,7 @@
   --mono: "Cascadia Mono", Consolas, monospace;
   --r-s: 8px; --r-m: 12px; --r-l: 16px;
   --content-max: 1680px;
-  --sale: #3ddc84; --on-sale: #052e16; --gold: #ffc94d;
+  --sale: #3ddc84; --on-sale: #052e16; --gold: #ffc94d; --gold-text: var(--gold);
 }
 [data-theme="dark"] {
   --bg: #0f0e17; --bg-glow: rgba(169,139,255,.10);
@@ -35,6 +35,7 @@
   --text: #171a21; --muted: #5b6372; --faint: #8b93a3;
   --good: #11934a; --warn: #8a5800; --bad: #d63b3b;  /* warn 用在文字，以及 #boot-notice 的底色和框線；#8a5800 當文字時在頁面底色上有 5:1（WCAG AA） */
   --sale: #16a34a; --on-sale: #fff; --gold: #d99a00;
+  --gold-text: #8a6100;   /* gold as text (免費): 5:1 on white; --gold stays the bright fill */
   --hover: rgba(0,0,0,.035); --press: rgba(0,0,0,.06);
   --shadow: 0 16px 40px rgba(20,25,40,.16); --shadow-s: 0 1px 3px rgba(20,25,40,.08);
   color-scheme: light;
@@ -113,6 +114,8 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 #scan-progress .bar { height: 4px; border-radius: 2px; overflow: hidden;
   background: var(--panel-3); }
 #scan-progress .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 60%, #fff)); transition: width .4s ease; }
+/* light theme: the bar mixed with black stands out from its light track (3:1 or more, also for a yellow Windows accent) */
+[data-theme="light"] #scan-progress .bar i, [data-theme="light"] .update-progress .bar i { background: color-mix(in srgb, var(--accent) 60%, #000); }
 #scan-progress .line { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 6px; min-width: 0; }
 #scan-progress .what { min-width: 0; overflow-wrap: anywhere; }  /* "why it waits" wraps at every width, never cut off */
 #scan-progress .what.waiting { color: var(--warn); }
@@ -206,7 +209,7 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
 .free-sub { color: var(--muted); font-size: 12.5px; }
 .free-price { flex: none; display: flex; align-items: baseline; gap: 8px; }
 .free-price s { color: var(--faint); font-size: 12.5px; font-variant-numeric: tabular-nums; }
-.free-price b { color: var(--gold); font: 700 16px/1 var(--display); }
+.free-price b { color: var(--gold-text); font: 700 16px/1 var(--display); }
 .free-row > .badge { flex: none; align-self: center; min-width: 84px; justify-content: center; }
 .badge { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; font: 700 11.5px/1 var(--font); letter-spacing: .4px;
   padding: 6px 10px; border-radius: 999px; }
@@ -250,12 +253,14 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
   padding: 6px 8px; border-radius: 7px; box-shadow: 0 2px 8px rgba(0,0,0,.3); }
 .thumb .mark { position: absolute; right: 8px; top: 8px; display: flex; gap: 4px; }
 .thumb .mark span { background: rgba(10,12,18,.75); color: #fff; font: 600 11px/1 var(--font); padding: 5px 7px; border-radius: 6px; }
-.card .body { padding: 10px 2px 0; display: flex; flex-direction: column; gap: 4px; flex: 1; }
+/* a see-through backing, so the stars (or the user's picture) never run through the text */
+.card .body { padding: 10px 10px 10px; display: flex; flex-direction: column; gap: 4px; flex: 1;
+  background: color-mix(in srgb, var(--bg) 88%, transparent); border-radius: 0 0 var(--r-m) var(--r-m); }
 .card .title { font: 600 14px/1.35 var(--font); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .info { font-size: 12.5px; color: var(--muted); }
 .price-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
 .price { font: 700 16px/1.2 var(--display); font-variant-numeric: tabular-nums; }
-.price.free { color: var(--gold); }
+.price.free { color: var(--gold-text); }
 .orig { color: var(--faint); text-decoration: line-through; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .pct { background: var(--sale); color: var(--on-sale); font-weight: 800; font-size: 12px; padding: 0 7px; border-radius: 6px; line-height: 22px; }
 .card.compact .thumb { display: none; }
@@ -265,6 +270,9 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
   background: var(--panel-3); color: var(--muted); font: 500 11.5px/1 var(--font); transition: color .12s, border-color .12s; }
 .ctag:hover { color: var(--text); border-color: var(--line-strong); }
 .ctag.on { background: var(--accent); color: var(--on-accent); }
+[data-theme="light"] .ctag:not(.on) { background: #e4e1ee; color: #3f4654; }   /* 8:1, the grey panel-3 was too faint */
+.tchip.zero { opacity: .45; cursor: default; }
+.tchip.zero:hover { background: transparent; }
 
 /* ---------- deals: the Steam tags column left of the list (several can be picked) ---------- */
 .deal-body { display: grid; grid-template-columns: 208px minmax(0, 1fr); gap: 20px; align-items: start; }
@@ -582,10 +590,11 @@ button.game:hover, button.game:focus-visible { color: var(--text); text-decorati
   .fp-grid { grid-template-columns: minmax(0, 1fr); }
   .deal-body { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .tagbar-box { position: static; }
-  .tagbar { max-height: none; flex-direction: row; flex-wrap: wrap; align-items: center; }
-  .tb-chips { flex-direction: row; flex-wrap: wrap; gap: 6px; flex: 1; }
+  /* a row above the list: the title on its own line, the tags (about three rows, then scrolled), the links under them */
+  .tagbar { max-height: none; flex-direction: column; align-items: stretch; }
+  .tb-chips { flex-direction: row; flex-wrap: wrap; gap: 6px; max-height: 108px; overflow: auto; }
   .tchip { width: auto; height: 30px; border: 1px solid var(--line-strong); border-radius: 999px; }
-  .tb-end { flex-direction: row; padding: 0; }
+  .tb-end { flex-direction: row; justify-content: flex-start; padding: 0 6px; }
 }
 @media (max-width: 620px) {
   .games { grid-template-columns: minmax(0, 1fr); }

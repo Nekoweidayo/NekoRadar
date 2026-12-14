@@ -20,7 +20,7 @@ MAX_PIXELS = 60_000_000             # width x height of the picked picture (a 10
 MIN_SIDE = 16
 MAX_SIDE = 1920                     # the saved picture's longer side
 MAX_STORED = 8 * 1024 * 1024        # a saved file bigger than this was not made here: not served
-FORMATS = {"JPEG": "JPG", "PNG": "PNG", "WEBP": "WebP", "BMP": "BMP"}
+FORMATS = {"JPEG": "JPG", "MPO": "JPG", "PNG": "PNG", "WEBP": "WebP", "BMP": "BMP"}   # MPO: a camera's JPEG
 DIALOG_TYPES = ("圖片 (*.jpg;*.jpeg;*.png;*.webp;*.bmp)",)
 JPEG_MAGIC = b"\xff\xd8\xff"
 
@@ -47,7 +47,7 @@ def install(src: Path, home: Path) -> None:
         raise BackgroundError(f"圖片太大了（{size / 1024 / 1024:.0f} MB），請選 {MAX_INPUT // 1024 // 1024} MB 以內的。")
     if size == 0:
         raise BackgroundError("這個檔案是空的。")
-    names = "、".join(FORMATS.values())
+    names = "、".join(dict.fromkeys(FORMATS.values()))
     try:
         with Image.open(src) as im:
             if im.format not in FORMATS:
@@ -65,6 +65,8 @@ def install(src: Path, home: Path) -> None:
                 flat = Image.new("RGB", out.size, (0, 0, 0))
                 flat.paste(out, mask=out.getchannel("A"))
                 out = flat
+            elif out.mode in ("I;16", "I;16B", "I;16L", "I"):   # 16-bit greyscale: scale to 8 bits first
+                out = out.convert("I").point(lambda v: v * (1 / 256)).convert("L").convert("RGB")
             elif out.mode != "RGB":
                 out = out.convert("RGB")
             buf = io.BytesIO()

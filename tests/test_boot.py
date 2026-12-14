@@ -5,7 +5,7 @@ import unittest
 
 import jsrun
 
-PIECES = ["callApi", "call", "callQuiet", "caller", "getData", "loadDeals", "reloadDeals", "refreshSteam", "refreshState",
+PIECES = ["callApi", "call", "callQuiet", "caller", "dataServer", "dataFetch", "getData", "loadDeals", "reloadDeals", "refreshSteam", "refreshState",
           "bootParts", "bootLoad", "cantRead", "bootTrouble", "showBootTrouble", "bootRecovered",
           "retryBootParts", "refreshTick", "setView", "render", "saveConfig"]
 
@@ -13,7 +13,7 @@ PIECES = ["callApi", "call", "callQuiet", "caller", "getData", "loadDeals", "rel
 # was put in them (text(el) reads it back).
 STUBS = """
 const S = { f: { sort: "-discount_pct" }, deals: [], state: null, view: "deals" };
-let dataEndpoint = false, dataFellBack = true;  // no data server: getData asks the fake bridge
+let dataEndpoint = false, dataFellBack = true, tagCount = null;  // no data server: getData asks the fake bridge
 const toasts = [];
 const toast = (msg) => toasts.push(msg);
 const el = (tag = "div", attrs = {}, kids = []) => ({ tag, attrs, kids, hidden: true, disabled: false, tabIndex: 0, dataset: {},

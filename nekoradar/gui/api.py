@@ -24,7 +24,7 @@ from ..models import Deal
 from ..rules import OPS, Rule, RuleError, sort_values
 from ..steam_account import NeedsBaseGame, SteamError
 from . import background
-from .dataserver import Raw
+from .dataserver import NOT_FOUND, Raw
 
 log = logging.getLogger("nekoradar.gui")
 
@@ -476,7 +476,8 @@ class Api:
     # ------------------------------------------------------------ config
     @safe
     def get_config(self) -> dict[str, Any]:
-        return {"config": self._c.raw, "ui": self._c.ui}
+        # has_background: whether a picture of the user's own is saved (the file, not ui.json, says so)
+        return {"config": self._c.raw, "ui": self._c.ui, "has_background": background.path(self._c.home).is_file()}
 
     @safe
     def save_config(self, raw: dict[str, Any]) -> dict[str, Any]:
@@ -524,7 +525,7 @@ class Api:
     @safe
     def remove_background(self) -> dict[str, Any]:
         background.remove(self._c.home)
-        self._c.save_ui({"background": "stars"})
+        self._c.save_ui({"background": "stars", "background_rev": 0})
         return {"ok": True}
 
     @safe
@@ -645,6 +646,6 @@ def data_routes(api: Api) -> dict[str, Any]:
             "background": lambda q: _background(api)}
 
 
-def _background(api: Api) -> Raw | None:
+def _background(api: Api) -> Any:
     data = background.read(api._c.home)
-    return Raw(data, "image/jpeg") if data else None
+    return Raw(data, "image/jpeg") if data else NOT_FOUND

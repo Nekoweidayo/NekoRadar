@@ -39,8 +39,9 @@ DEALS = [game(0, ["動作", "Roguelike", "獨立"]), game(1, ["動作", "獨立"
 class TagColumn(unittest.TestCase):
     def test_lists_the_steam_tags_most_common_first(self):
         got = run(DEALS, "const root = page(); done({ chips: chips(root), cls: cls(root, 'deal-body')[0].className });")
-        # Steam deals only (not Epic's, not the giveaways); the most common first; nothing picked yet
-        self.assertEqual(got["chips"][0], ["動作", "3", "false"])
+        # the tags of Steam deals only (not Epic's, not the giveaways), the most common first; the
+        # number is what picking it would show, Epic One included (it has 動作 too); nothing picked yet
+        self.assertEqual(got["chips"][0], ["動作", "4", "false"])
         self.assertCountEqual(got["chips"][1:3], [["Roguelike", "2", "false"], ["獨立", "2", "false"]])
         self.assertEqual(got["chips"][3], ["卡牌構築", "1", "false"])
         self.assertEqual(got["cls"], "deal-body")
@@ -109,6 +110,35 @@ class TagColumn(unittest.TestCase):
             done([a === b, c.map((t) => t[0])]);""")
         self.assertTrue(got[0])
         self.assertCountEqual(got[1], ["動作", "Roguelike", "獨立"])
+
+
+    def test_the_numbers_follow_the_other_filters_and_the_picked_tags(self):
+        got = run(DEALS, """const root = page(); const seen = [];
+            const nums = () => Object.fromEntries(chips(root).map((c) => [c[0], [c[1], chip(root, c[0]).attrs.disabled !== undefined]]));
+            seen.push(nums());
+            chip(root, "Roguelike").click(); seen.push(nums());
+            const panel = root.all((k) => k.attrs.id === "filter-panel" || k.id === "filter-panel")[0];
+            panel.all((k) => k.tag === "button" && text(k) === "-90% 以上")[0].click(); seen.push(nums());
+            done(seen);""")
+        self.assertEqual(got[0]["動作"], ["4", False])
+        # Roguelike picked: Game 0 and Game 2 are left; 動作 would leave Game 0 only
+        self.assertEqual(got[1], {"動作": ["1", False], "Roguelike": ["2", False], "獨立": ["1", False], "卡牌構築": ["1", False]})
+        # and only -90%: Game 0 alone; a tag that would show nothing cannot be picked
+        self.assertEqual(got[2], {"動作": ["1", False], "Roguelike": ["1", False], "獨立": ["1", False], "卡牌構築": ["0", True]})
+
+    def test_sorting_keeps_the_counted_order_a_new_list_counts_again(self):
+        src = jsrun.source()
+        got = run(DEALS, """const root = page(); const before = tagCount.list;
+            const sort = root.all((k) => k.tag === "select" && k.attrs["aria-label"] === "排序")[0];
+            sort.on.change({ target: { value: "price_final" } });
+            done([tagCount.list === before, tagCount.deals === S.deals]);""")
+        self.assertEqual(got, [True, True])
+        self.assertIn("tagCount = { deals: null, list: [] };", jsrun.function("loadDeals", src))
+        self.assertIn('if (name !== "deals") S.tagsChanged = null;', jsrun.function("setView", src))
+
+    def test_a_card_shows_three_tags_at_most(self):
+        got = run([game(0, ["a", "b", "c", "d", "e"])], "done(cls(grid(page()), 'ctag').map(text));")
+        self.assertEqual(got, ["a", "b", "c"])
 
 
 if __name__ == "__main__":

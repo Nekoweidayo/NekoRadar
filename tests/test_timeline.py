@@ -170,6 +170,25 @@ class CheckRuns(unittest.TestCase):
         got = [e["message"] for e in s.events(2)]                       # C, B ... and the rest of B's check
         self.assertEqual(got, ["檢查「C」：找到 1 款", "檢查「B」：找到 1 款", "已登入 Steam：someone", "檢查「A」：找到 1 款"])
 
+    def test_the_check_count_with_recorded_and_old_lines(self):
+        s = self.store()
+        with at(s, 1000):                                                # old (no run): two checks by time
+            for t in (0, 60, 100):
+                s.db.execute("INSERT INTO events VALUES (?,?,?,?,?)", (1000 + t, "info", "source", f"檢查「O{t}」：找到 1 款", None))
+            s.db.execute("INSERT INTO events VALUES (?,?,?,?,?)", (1500, "info", "source", "檢查「P」：找到 1 款", None))
+            s.db.commit()
+        for ts in (2000, 3000):                                          # recorded: two checks of two lines
+            with at(s, ts), s.check_run():
+                s.log_event("info", "source", "檢查「A」：找到 1 款")
+                s.log_event("info", "source", "檢查「B」：找到 1 款")
+        with at(s, 3000):
+            s.log_event("info", "steam", "已登入 Steam")                 # not a check
+        self.assertEqual(s.event_counts()["scan"], 4)
+        self.assertEqual(s.event_counts("檢查")["scan"], 4)               # the search counts the same way
+        self.assertEqual(s.event_counts("「A」")["scan"], 2)
+        self.assertEqual(s.event_counts("O60")["scan"], 1)
+        self.assertEqual(s.event_counts()["all"], 9)
+
     def test_old_lines_are_dropped_with_their_checks(self):
         s = self.store()
         with at(s, 1000), s.check_run():
@@ -273,6 +292,23 @@ class OldDatabases(unittest.TestCase):
         self.assertEqual(got[5:7], [None, None])
         self.assertEqual(got[7], got[8])
         self.assertEqual(got[8], "t9500")
+
+    def test_an_old_check_longer_than_around_reads_the_same_under_a_filter(self):
+        # an old check (no run) whose lines are 100 s apart for 2,000 s, longer than AROUND on
+        # either side of the one line 「失敗或錯誤」 finds (in the middle)
+        lines = [(10000 + t, "info", "source", f"檢查「S{t}」：找到 1 款", None) for t in range(0, 2001, 100)]
+        lines[10] = (11000, "error", "source", "檢查「X」失敗：連不上", None)
+        s = self.open(self.make(lines))
+        self.assertLess(Store.AROUND, 1000)
+        whole = s.events(500)
+        found = s.events(500, "error", "", checks=True)
+        self.assertEqual({e["group"] for e in whole}, {"t12000"})
+        self.assertEqual([(e["ts"], e["group"]) for e in found], [(e["ts"], e["group"]) for e in whole])   # all of it, same name
+        self.assertEqual([e["ts"] for e in found if e["hit"]], [11000])
+        # and two old checks far apart stay two (the widening stops at the gap)
+        s2 = self.open(self.make(lines + [(20000, "error", "source", "檢查「Y」失敗", None)]))
+        self.assertEqual(sorted({e["group"] for e in s2.events(500, "error", "", checks=True)}), ["t12000", "t20000"])
+        self.assertEqual(store_mod._spans([100, 50, 5000], 60), [(-10, 160), (4940, 5060)])
 
     def test_lines_exactly_the_gap_apart_are_one_check(self):
         s = self.open(self.make([(1000, "info", "source", "檢查「A」：找到 1 款", None),
@@ -409,6 +445,12 @@ class OldDatabases(unittest.TestCase):
         self.assertEqual(s.events(1)[0]["tag"], "scan")
         self.assertEqual(s.event_counts()["all"], 4)
 
+    def test_the_wait_is_the_stores_own_after_opening(self):
+        path = self.make(OLD_LINES[:3])                                  # opening writes (tags, tables)
+        s = Store(path, timeout=2.5)
+        self.addCleanup(s.close)
+        self.assertEqual(s.db.execute("PRAGMA busy_timeout").fetchone()[0], 2500)
+
     def test_opening_an_up_to_date_database_writes_nothing(self):
         path = self.make(OLD_LINES[:3], TAGS_SCHEMA)
         Store(path).close()
@@ -491,11 +533,12 @@ class Attention(unittest.TestCase):
         claim_line(self.s, deal, "skipped", text, ts, **kw)
         return deal
 
-    def out_of_tries(self, deal=None, tries=3, ts=NOW - 60, reason="Steam 拒絕了這次領取"):
+    def out_of_tries(self, deal=None, tries=3, ts=NOW - 60, reason="Steam 拒絕了這次領取", url=None):
         deal = deal or steam_deal()
         self.s.save_deals("Steam 限時免費", [deal], NOW - 900)
         self.s.put(f"claim:{deal.key}", {"done": False, "tries": tries, "ts": NOW - 3000, "ends_at": deal.ends_at})
-        claim_line(self.s, deal, "failed", f"自動領取《{deal.title}》（Steam）：失敗。{reason}", ts, level="error", reason=reason)
+        claim_line(self.s, deal, "failed", f"自動領取《{deal.title}》（Steam）：失敗。{reason}", ts, level="error",
+                   reason=reason, url=url)
         return deal
 
     def ids(self, s=None, steam=None, now=NOW):
@@ -559,6 +602,12 @@ class Attention(unittest.TestCase):
         self.assertEqual(item["detail"], "Steam 拒絕了這次領取")
         self.assertEqual((item["action"], item["url"], item["action_label"]),
                          ("open_url", "https://store.steampowered.com/app/3/", "打開商店頁面"))
+
+    def test_out_of_tries_opens_the_deals_store_page(self):
+        # the line kept another address (e.g. written before the deal's page moved): the button goes to the deal's
+        self.out_of_tries(url="https://store.steampowered.com/sub/103/")
+        [item] = attention.pending(self.s, None, NOW)
+        self.assertEqual((item["action"], item["url"]), ("open_url", "https://store.steampowered.com/app/3/"))
 
     def test_a_failed_try_with_tries_left_is_not_listed(self):
         self.out_of_tries(tries=2)
@@ -864,6 +913,12 @@ class Summary(unittest.TestCase):
         self.assertEqual(summary(FIVE + [owned()]), ["1 款已擁有・找到 1,324 款", [], ""])
         self.assertEqual(summary([claimed(), owned()]), ["領取 1 款・1 款已擁有", ["領取 1 款"], "good"])
 
+    def test_the_dot_of_an_owned_line(self):
+        got = page(f"done([logDot({json.dumps(owned(), ensure_ascii=False)}), logDot({json.dumps(claimed(), ensure_ascii=False)}),"
+                   f" logDot({{...{json.dumps(claimed(), ensure_ascii=False)}, data: [...{json.dumps(claimed()['data'], ensure_ascii=False)},"
+                   f" ...{json.dumps(owned()['data'], ensure_ascii=False)}]}})]);")
+        self.assertEqual(got, ["", "good", "good"])        # already had it: no dot; one claimed among them: still done
+
     def test_the_count_is_what_the_line_saved(self):
         # new lines keep the number in data; the text is only read for lines from before that
         saved = {**source("Steam 特價", 0), "message": "隨便一行字", "data": {"found": 1234, "source": "Steam 特價"}}
@@ -896,6 +951,32 @@ class Timeline(unittest.TestCase):
         self.assertEqual(everything[:2], ["通知 1 款・1 項失敗・找到 1,000 款", "bad"])
         self.assertEqual(errors[:2], everything[:2])
         self.assertEqual(errors[2], ["檢查「Epic 免費遊戲」失敗：連不上"])     # inside the card: only what was looked for
+
+    def test_a_filtered_card_says_the_whole_check_and_shows_what_was_found(self):
+        failed = {"level": "error", "kind": "source", "tag": "scan", "message": "檢查「Epic 免費遊戲」失敗：連不上", "data": None}
+        evs = [{**e, "hit": e["level"] == "error"} for e in run_of("r5", 0, [failed, source("Steam 特價", 1000), notify("好評", ["A"])])]
+        script = json.dumps(evs, ensure_ascii=False).replace('"ts": 0', '"ts": noon')
+        got = page(f"""const root = h("div", {{}}, timelineView({script}, noon, new Set(), true));
+            const head = cls(root, "run-head")[0], body = cls(root, "run-body")[0];
+            done([text(head), cls(body, "msg").map(text), cls(root, "tl-row")[0].children[0].className]);""")
+        self.assertEqual(got[0], "12:00通知 1 款・1 項失敗・找到 1,000 款")        # r.evs: the whole check
+        self.assertEqual(got[1], ["檢查「Epic 免費遊戲」失敗：連不上"])            # r.shown: what the filter found
+        self.assertEqual(got[2], "st bad")
+
+    def test_a_failure_the_filter_is_not_about_is_shown_faint(self):
+        # searching 「好評」 finds the notification; the failure in the same check makes the dot red,
+        # so it is in the card too, drawn faint; the source line (not about the search) is not
+        failed = {"level": "error", "kind": "source", "tag": "scan", "message": "檢查「Epic 免費遊戲」失敗：連不上", "data": None}
+        evs = [{**e, "hit": e["tag"] == "notify"} for e in run_of("r5", 0, [failed, source("Steam 特價", 1000), notify("好評", ["A"])])]
+        script = json.dumps(evs, ensure_ascii=False).replace('"ts": 0', '"ts": noon')
+        got = page(f"""const root = h("div", {{}}, timelineView({script}, noon, new Set(), true));
+            const body = cls(root, "run-body")[0];
+            done([cls(body, "rl").map((x) => [x.className, text(x)]), cls(body, "grp").map(text), cls(body, "srcs").length,
+                  cls(root, "tl-row")[0].children[0].className]);""")
+        self.assertEqual(got[0], [["rl aside", "檢查「Epic 免費遊戲」失敗：連不上"]])
+        self.assertEqual(got[1], ["「好評」通知了 1 款"])
+        self.assertEqual(got[2], 0)
+        self.assertEqual(got[3], "st bad")
 
     def test_lines_of_a_check_need_not_be_next_to_each_other(self):
         # a sign-in written by another thread in the middle of a check: the check is still one card

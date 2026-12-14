@@ -1275,6 +1275,7 @@ VIEWS.sources = () => {
       h("div", { class: "top" },
         tileIcon(SRC_ICON[s.type] || "globe"),
         h("div", { class: "name" }, s.name, s.builtin ? null : h("span", { class: "tagline", style: { marginLeft: "8px" } }, "設定檔")),
+        extraCtl(s),   // beside the switch: in the bottom line it pushed the status onto two lines
         switchEl(on, (v) => toggle(s, v), `開啟／關閉「${s.name}」`)),
       h("div", { class: "desc" }, s.about || typeLabel("sources", s.type),
         on && !noTerms && s.terms?.length ? h("div", { class: "terms" }, `搜尋：${s.terms.join("、")}`) : null),
@@ -1287,7 +1288,7 @@ VIEWS.sources = () => {
         h("span", { class: `dot ${dot}` }), h("span", {}, status),
         on && !needLogin && s.last_run ? h("span", { class: "chipline" }, `${s.count} 款`) : null,
         h("span", { class: "grow" }),
-        on && needLogin ? h("button", { class: "btn small", onclick: steamLogin }, "登入 Steam") : extraCtl(s)));
+        on && needLogin ? h("button", { class: "btn small", onclick: steamLogin }, "登入 Steam") : null));
   };
   const minutes = st.interval_minutes ?? 360;
   const hourOpts = HOURS.map((x) => [x * 60, `每 ${x} 小時`]);
@@ -1515,7 +1516,9 @@ function runSummary(evs) {
 // The lines read (newest first) as days of entries: [{ label: "今天" | "12/12", entries }], an entry
 // being a check { id, ts, evs, shown, sum } or a single line { id: null, ts, ev }. A check sits where its
 // newest line is; nowTs: the current time in seconds. evs is all of the check (for its summary),
-// shown the lines a filter or search is about (e.hit false: there only for the summary).
+// shown the lines a filter or search is about, and the failures and warnings it is not about (they
+// colour the card's dot, so they are there to see, drawn faint; other e.hit false lines are only for
+// the summary).
 function logTimeline(evs, nowTs) {
   const dayOf = (ts) => { const d = new Date(ts * 1000); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
   const days = [], runs = new Map();
@@ -1528,7 +1531,7 @@ function logTimeline(evs, nowTs) {
     if (!day || day.key !== key) days.push(day = { key, label: key === dayOf(nowTs) ? "今天" : fmtDay(e.ts), entries: [] });
     day.entries.push(entry);
   }
-  for (const r of runs.values()) { r.shown = r.evs.filter((e) => e.hit !== false); r.sum = runSummary(r.evs); }
+  for (const r of runs.values()) { r.shown = r.evs.filter((e) => e.hit !== false || ["bad", "warn"].includes(logDot(e))); r.sum = runSummary(r.evs); }
   return days;
 }
 // A check's lines, in the three parts its card shows: what needs a look or was done (claims,
@@ -1563,7 +1566,7 @@ function gameRows(e) {
 function runBody(evs) {
   const { lines, notices, sources } = runParts(evs);
   return [
-    lines.map((e) => h("div", { class: "rl" }, statusDot(logDot(e)), logLine(e))),
+    lines.map((e) => h("div", { class: e.hit === false ? "rl aside" : "rl" }, statusDot(logDot(e)), logLine(e))),
     notices.map((e) => [h("div", { class: "grp" }, e.message), gameRows(e)]),
     sources.length ? h("div", { class: "srcs" }, sources.map(logSource).join("・")) : null,
   ].flat(Infinity).filter(Boolean);

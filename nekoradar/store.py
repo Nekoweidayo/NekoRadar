@@ -396,7 +396,8 @@ class Store:
         the checks they are in (hit: False), so a check is grouped and summed up from all of it,
         the same as without the filter. Only those checks are read: a recorded one by its run, an
         old line's (no recorded run, grouped by time) from the lines around it, never from the
-        filtered ones alone. A check lasts minutes: AROUND is far more than enough to see all of it."""
+        filtered ones alone: AROUND seconds on either side, and further while lines of a check go
+        on to the edge of what was read (a check that took longer than that is still read whole)."""
         hits = self.db.execute(f"SELECT id, ts, run FROM {self.tagged} {where} ORDER BY ts DESC, id DESC LIMIT ?",
                                (*args, limit)).fetchall()
         if not hits:
@@ -409,9 +410,18 @@ class Store:
             part = runs[i:i + 500]
             for r in self.db.execute(f"SELECT {cols} FROM {self.by_run} WHERE run IN ({','.join('?' * len(part))})", part):
                 rows[r["id"]] = r
+        def read(lo: int, hi: int) -> list[Any]:
+            got = self.db.execute(f"SELECT {cols} FROM {self.tagged} WHERE ts BETWEEN ? AND ?", (lo, hi)).fetchall()
+            rows.update((r["id"], r) for r in got)
+            return [r["ts"] for r in got if r["run"] is None and _of_a_check(dict(r))]
         for lo, hi in _spans([r["ts"] for r in hits if r["run"] is None], self.AROUND):
-            for r in self.db.execute(f"SELECT {cols} FROM {self.tagged} WHERE ts BETWEEN ? AND ?", (lo, hi)):
-                rows[r["id"]] = r
+            old = more = read(lo, hi)
+            while more and min(more) - lo <= GUESS_GAP:   # a check (guessed by time) may go on before lo
+                more, lo = read(lo - self.AROUND, lo - 1), lo - self.AROUND
+                old += more
+            more = old
+            while more and hi - max(more) <= GUESS_GAP:   # ... or after hi
+                more, hi = read(hi + 1, hi + self.AROUND), hi + self.AROUND
         ordered = sorted(rows.values(), key=lambda r: (r["ts"], r["id"]), reverse=True)
         evs = _group_events([{**dict(r), "hit": r["id"] in found} for r in ordered])
         checks = {e["group"] for e in evs if e["hit"] and e["group"] is not None}

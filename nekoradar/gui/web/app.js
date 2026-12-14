@@ -44,6 +44,8 @@ const ICONS = {
   refresh: '<path d="M21 12a9 9 0 0 1-15.5 6.3L3 16M3 12a9 9 0 0 1 15.5-6.3L21 8M21 3v5h-5M3 21v-5h5"/>',
   x: '<path d="M18 6 6 18M6 6l12 12"/>',
   chev: '<path d="m9 6 6 6-6 6"/>',
+  alert: '<path d="M12 4 2.8 19.5h18.4L12 4Z"/><path d="M12 10v4.5M12 17.2v.3"/>',
+  sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
   discord: '<path d="M8 17c-2 0-4-1-5-2 0-4 1-8 3-10 1-.5 2.5-1 3.5-1l.5 1h4l.5-1c1 0 2.5.5 3.5 1 2 2 3 6 3 10-1 1-3 2-5 2l-1-2M9 13h.01M15 13h.01"/>',
   monitor: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
   file: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6"/>',
@@ -65,14 +67,21 @@ function toast(msg, kind = "ok", ms = 3500, tip = "") {  // tip: technical detai
   setTimeout(bye, ms);
 }
 
-async function call(name, ...args) {
+// One call of the Python api. An {"error": ...} answer is thrown, after an error toast unless this
+// one call is quiet (callQuiet: the caller says it another way, e.g. the boot notice). Quiet is per
+// call, never a state of the page: a failure of anything else at the same moment still shows.
+async function callApi(name, args, quiet) {
   const res = await window.pywebview.api[name](...args);
   if (res && typeof res === "object" && !Array.isArray(res) && res.error) {
-    toast(res.error, "error", 8000);
+    if (!quiet) toast(res.error, "error", 8000);
     throw new Error(res.error);
   }
   return res;
 }
+function call(name, ...args) { return callApi(name, args, false); }
+function callQuiet(name, ...args) { return callApi(name, args, true); }
+// For the loaders below: load(true) asks quietly. Only `true` counts (not an event or a value passed along).
+function caller(quiet) { return quiet === true ? callQuiet : call; }
 
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 const clone = (o) => JSON.parse(JSON.stringify(o ?? null));
@@ -133,12 +142,16 @@ async function saveUi(patch) {
 const TITLES = { deals: "特價", rules: "提醒規則", sources: "資料來源", notifiers: "通知方式", activity: "紀錄", settings: "設定" };
 const VIEWS = {};
 function setView(name) {
+  if (!S.config || !S.info) return;  // the settings or program info could not be read: no page to draw
   S.view = name;
   $$(".nav").forEach((n) => n.classList.toggle("active", n.dataset.view === name));
   $("#view-title").textContent = TITLES[name];
   render();
 }
 function render() {
+  // No page to draw: the settings or program info could not be read. The fatal message stays
+  // (a scan that ends in the background calls reloadDeals, which would draw the deals page over it).
+  if (S.bootTrouble?.fatal || !S.config || !S.info) return;
   const v = $("#view");
   const top = v.scrollTop;
   v.replaceChildren(VIEWS[S.view]());
@@ -148,6 +161,11 @@ function render() {
 function rerender() { S.keepScroll = true; render(); }
 
 async function saveConfig(raw, okMsg = "已儲存") {
+  // Never write config.toml from settings that were not read in: it would replace the real ones.
+  if (!S.config || !raw || typeof raw !== "object" || !Object.keys(raw).length) {
+    toast("設定還沒讀進來，這次沒有儲存。請按「重新載入」再試一次。", "error", 8000);
+    throw new Error("settings not loaded");
+  }
   const res = await call("save_config", raw);
   S.config = res.config;
   if (okMsg) toast(okMsg);
@@ -156,8 +174,12 @@ async function saveConfig(raw, okMsg = "已儲存") {
 }
 
 // ------------------------------------------------------------------ deals
-async function loadDeals() {
-  try { S.deals = (await call("deals", { sort: S.f.sort })).deals; } catch { S.deals = []; }
+async function loadDeals(quiet) {  // false when the list could not be read (it is left empty, S.dealsFailed)
+  try {
+    S.deals = (await caller(quiet)("deals", { sort: S.f.sort })).deals;
+    S.dealsFailed = false; bootRecovered("deals");
+    return true;
+  } catch { S.deals = []; S.dealsFailed = true; return false; }
 }
 
 function filteredDeals() {
@@ -171,12 +193,6 @@ function filteredDeals() {
     && (!q || d.title.toLowerCase().includes(q) || d.tags.some((t) => t.toLowerCase().includes(q))));
 }
 
-function reviewText(d) {
-  if (d.review_pct == null) return null;
-  const cls = d.review_pct >= 80 ? "good" : d.review_pct >= 60 ? "warn" : "bad";
-  return h("span", { class: cls, title: `${d.review_count.toLocaleString()} 則評論` }, `${d.review_label || "好評率"} ${d.review_pct}%`);
-}
-
 function img(src) {
   if (!src) return null;
   const el = h("img", { src, loading: "lazy", decoding: "async", alt: "" });
@@ -184,11 +200,19 @@ function img(src) {
   return el;
 }
 
-function dealCard(d) {
+// The line under the price: 「Steam・剩 5 天」 (and what it is when it is not a game).
+function dealMeta(d) {
+  return [STORE[d.store] || d.store, d.kind !== "game" ? KIND[d.kind] || d.kind : null, d.ends_at ? left(d.ends_at) : null]
+    .filter(Boolean).join("・");
+}
+// A card says four things: the name, the price with its discount, the store and how long is left.
+// Reviews and the rules it matches are in the details (openDeal).
+function dealCard(d, compact) {
   const free = d.price_final === 0;
-  return h("div", { class: `card ${S.ui.card_size === "compact" ? "compact" : ""}`, tabindex: 0, "data-click": "", onclick: () => openDeal(d) },
+  const off = d.discount_pct && !free ? `-${d.discount_pct}%` : null;
+  return h("div", { class: `card ${compact ? "compact" : ""}`, tabindex: 0, "data-click": "", onclick: () => openDeal(d) },
     h("div", { class: "thumb" }, img(d.image),
-      d.discount_pct && !free ? h("span", { class: "off" }, `-${d.discount_pct}%`) : null,
+      off ? h("span", { class: "off" }, off) : null,
       h("div", { class: "mark" }, d.at_history_low ? h("span", {}, "史低") : null,
         d.owned ? h("span", {}, "已擁有") : d.owned_maybe ? h("span", {}, "可能已擁有") : null)),
     h("div", { class: "body" },
@@ -196,38 +220,29 @@ function dealCard(d) {
       h("div", { class: "price-row" },
         h("span", { class: `price ${free ? "free" : ""}` }, d.price_text),
         d.price_original ? h("span", { class: "orig" }, d.original_text) : null,
-        d.ends_at ? h("span", { class: "ends", title: `${d.ends_text} 結束` }, left(d.ends_at)) : null),
-      h("div", { class: "info" },
-        h("span", {}, STORE[d.store] || d.store),
-        d.kind !== "game" ? h("span", {}, KIND[d.kind] || d.kind) : null,
-        reviewText(d)),
-      d.matched_rules.length ? h("div", { class: "flag", title: d.matched_rules.join("、") }, `★ ${d.matched_rules[0]}`) : null));
+        compact && off ? h("span", { class: "pct" }, off) : null),   // no picture to carry the discount
+      h("div", { class: "info", title: d.ends_at ? `${d.ends_text} 結束` : null }, dealMeta(d))));
 }
 
+// One giveaway at the top of the deals page: its state on a tag (top left), the name and
+// 「Steam・剩 2 天」 at the bottom. Claiming is in its details (openDeal), like every card.
 function heroCard(d, main) {
   const title = d.extra?.mystery ? "神秘遊戲（還沒公布）" : d.title;
   const over = ended(d);
   const badge = d.owned ? h("span", { class: "badge owned" }, ownedText(d))
     : over ? h("span", { class: "badge soon" }, "已結束")
-    : d.upcoming ? h("span", { class: "badge soon" }, d.starts_at > now() ? `${later(d.starts_at)}開始免費` : "已開始")
+    : d.upcoming ? h("span", { class: "badge soon" }, d.starts_at > now() ? `${later(d.starts_at)}免費` : "已開始")
     : h("span", { class: "badge free" }, "限時免費");
   const when = over ? `${fmtTime(d.ends_at)} 已結束`
-    : d.upcoming ? `${fmtTime(d.starts_at)} 開始`
-    : d.ends_at ? `免費到 ${fmtTime(d.ends_at)}（${left(d.ends_at)}）` : "現在免費";
-  const act = d.owned || d.upcoming || over ? null
-    : canClaim(d) && S.steam?.logged_in && d.needs_base ? ["先加入主程式", () => openDeal(d)]
-    : canClaim(d) && S.steam?.logged_in ? ["一鍵領取", (b) => claimNow(d, b)]
-    : [d.store === "epic" ? "去 Epic 領取" : "去商店領取", () => call("open_url", d.url)];
+    : d.upcoming ? null
+    : d.ends_at ? left(d.ends_at) : null;
   return h("div", { class: `hero-card ${main ? "main" : ""}`, tabindex: 0, "data-click": "", onclick: () => openDeal(d),
-    style: { backgroundImage: heroImage(d, main) } },
-    h("div", { class: "hero-shade" }),
-    h("div", { class: "hero-txt" }, badge,
+    title: d.ends_at && !d.upcoming ? `免費到 ${fmtTime(d.ends_at)}` : null, style: { backgroundImage: heroImage(d, main) } },
+    h("div", { class: "hero-shade" }), badge,
+    h("div", { class: "hero-txt" },
       h("div", { class: "hero-title", title }, title),
-      h("div", { class: "hero-sub" }, [STORE[d.store] || d.store, d.kind !== "game" ? KIND[d.kind] : null,
-        d.price_original ? `原價 ${d.original_text}` : null, when,
-        d.owned_maybe && !d.owned ? "可能已擁有" : null].filter(Boolean).join(" · ")),
-      main && act ? h("div", { class: "hero-actions" }, h("button", { class: "btn primary",
-        onclick: (e) => { e.stopPropagation(); act[1](e.currentTarget); } }, act[0])) : null));
+      h("div", { class: "hero-sub" }, [STORE[d.store] || d.store, d.kind !== "game" ? KIND[d.kind] : null, when,
+        d.owned_maybe && !d.owned ? "可能已擁有" : null].filter(Boolean).join("・"))));
 }
 
 // What the 「已擁有」 badge says: Steam's comes from the signed-in library; Epic's from the user's own
@@ -275,12 +290,13 @@ function heroImage(d, main) {
   return (big ? `url("${big}"), ` : "") + `url("${d.image}")`;
 }
 
+// The giveaways: cards of the same height, three to a row, the first a little wider; more than
+// three: every column the same width, so the second row lines up. Every one is shown (they are
+// not in the list below).
 function heroSection(frees) {
-  const [first, ...rest] = frees;
-  if (!first) return null;
-  return [h("div", { class: "section-title" }, "限時免費", h("small", {}, "領取後永久保留")),
-    h("div", { class: `hero-grid ${rest.length ? "" : "single"}` }, heroCard(first, true),
-      rest.length ? h("div", { class: "hero-side" }, rest.slice(0, 3).map((d) => heroCard(d, false))) : null)];
+  if (!frees.length) return null;
+  return h("div", { class: `hero-grid n${Math.min(frees.length, 3)}${frees.length > 3 ? " more" : ""}`, role: "group", "aria-label": "限時免費" },
+    frees.map((d, i) => heroCard(d, i === 0)));
 }
 
 const SORTS = [["-discount_pct", "折扣最多"], ["price_final", "價格最低"], ["-review_pct", "好評率最高"],
@@ -294,42 +310,94 @@ function select(value, options, onchange) {
 function pills(value, options, onchange) {
   const box = h("div", { class: "pills" });
   const draw = (v) => box.replaceChildren(...options.map(([k, l]) =>
-    h("button", { class: `pill ${String(v) === String(k) ? "on" : ""}`, onclick: () => { draw(k); onchange(k); } }, l)));
+    h("button", { type: "button", class: `pill ${String(v) === String(k) ? "on" : ""}`, "aria-pressed": String(String(v) === String(k)),
+      onclick: () => { draw(k); onchange(k); box.children[options.findIndex(([o]) => String(o) === String(k))]?.focus(); } }, l)));
   draw(value);
   return box;
+}
+
+// ---- the deals page's filters: everything but the search box lives in one panel behind 「篩選」.
+const FILTER_DEFAULTS = { store: "all", kind: "game", min: 0, matched: false, hideOwned: false };
+const KIND_FILTERS = [["game", "只看遊戲"], ["dlc", "只看 DLC"], ["bundle", "只看組合包"], ["other", "只看其他類型"], ["all", "全部類型"]];
+// How many filters are on: the number on the button. Sorting and the search box are not filters;
+// 「隱藏已擁有」 only counts while it can be seen (signed in to Steam, or an Epic game marked as owned).
+function filterCount(f, canHide) {
+  return (f.store !== "all") + (f.kind !== "game") + (f.min > 0) + !!f.matched + !!(f.hideOwned && canHide);
+}
+// { btn, panel }. changed(): something was picked (the order is not in here: it is beside the button).
+// f.panel remembers whether the panel is open while the page is redrawn.
+function filterPanel(f, canHide, changed) {
+  const badge = h("span", { class: "n" });
+  const btn = h("button", { type: "button", class: "btn", id: "filter-btn", "aria-expanded": "false", "aria-controls": "filter-panel",
+    onclick: () => { f.panel = !f.panel; show(); } }, icon("sliders"), "篩選", badge);
+  const clear = h("button", { type: "button", class: "linkish muted", onclick: () => {
+    Object.assign(f, FILTER_DEFAULTS); build(); count(); changed(); btn.focus(); } }, "清除篩選");
+  const body = h("div", { class: "fp-grid" });
+  const foot = h("div", { class: "fp-foot" }, clear);
+  const panel = h("div", { class: "filter-panel", id: "filter-panel", role: "group", "aria-label": "篩選特價", hidden: true }, body);
+  const count = () => {
+    const n = filterCount(f, canHide);
+    badge.textContent = n ? String(n) : ""; badge.hidden = !n;
+    btn.setAttribute("aria-label", n ? `篩選，已套用 ${n} 項` : "篩選");
+    foot.hidden = !n;
+  };
+  const set = (k) => (v) => { f[k] = v; count(); changed(); };
+  const row = (label, control) => h("div", { class: "fp-row" }, h("span", { class: "fp-label" }, label), control);
+  const labelled = (label, el) => { el.setAttribute("aria-label", label); if (el.tagName === "DIV") el.setAttribute("role", "group"); return el; };
+  function build() {
+    const rules = h("button", { type: "button", class: `pill ${f.matched ? "on" : ""}`, "aria-pressed": String(!!f.matched), onclick: () => {
+      f.matched = !f.matched;
+      rules.classList.toggle("on", f.matched); rules.setAttribute("aria-pressed", String(f.matched));
+      count(); changed();
+    } }, "符合我的規則");
+    body.replaceChildren(
+      row("商店", labelled("商店", pills(f.store, [["all", "全部"], ["steam", "Steam"], ["epic", "Epic"]], set("store")))),
+      row("折扣", labelled("折扣", pills(f.min, [[0, "所有折扣"], [50, "-50% 以上"], [75, "-75% 以上"], [90, "-90% 以上"]], (v) => set("min")(+v)))),
+      row("類型", labelled("類型", select(f.kind, KIND_FILTERS, set("kind")))),
+      row("只看", h("div", { class: "pills" }, rules,
+        canHide ? h("label", { class: "check" }, h("input", { type: "checkbox", checked: !!f.hideOwned,
+          onchange: (e) => set("hideOwned")(e.target.checked) }), "隱藏已擁有") : null)),
+      foot);
+  }
+  const show = () => { panel.hidden = !f.panel; btn.setAttribute("aria-expanded", String(!!f.panel)); };
+  build(); count(); show();
+  return { btn, panel };
 }
 
 VIEWS.deals = () => {
   const f = S.f;
   if (!S.deals.length) {
     if (S.state?.config_error) return h("div", { class: "empty" }, h("b", {}, "設定檔有錯誤"), "請看上方的說明，修正後才會繼續檢查。");
+    if (S.dealsFailed) {
+      // When the notice above already lists this list, its 重新載入 is the one button for it
+      // (it reloads everything). Otherwise (no notice, or one about other parts) the button is here.
+      const above = !!S.bootTrouble?.keys.includes("deals");
+      return h("div", { class: "empty" }, h("b", {}, "特價清單暫時讀不到"),
+        `按${above ? "上方的「重新載入」" : "「再讀一次特價」"}再試一次；一直這樣的話，請在右下角系統匣的 NekoRadar 貓咪圖示按右鍵，選「結束」，再重新開啟。`,
+        above ? null : h("div", {}, h("button", { class: "btn primary", onclick: () => reloadDeals() }, "再讀一次特價")));
+    }
     return h("div", { class: "empty" }, h("b", {}, "還沒有特價資料"),
       "按「立即檢查」抓取 Steam 和 Epic 目前的特價，大約要半分鐘。",
       h("div", {}, h("button", { class: "btn primary", onclick: () => startScan() }, "立即檢查")));
   }
   const frees = S.deals.filter((d) => d.free_to_keep)
     .sort((a, b) => a.upcoming - b.upcoming || a.owned - b.owned || (a.ends_at || 0) - (b.ends_at || 0));
-  const search = h("input", { type: "search", placeholder: "搜尋遊戲或標籤", value: f.q });
-  search.addEventListener("input", debounce(() => { f.q = search.value; fillGrid(); }, 200));
+  const search = h("input", { type: "search", placeholder: "搜尋遊戲或標籤", value: f.q, "aria-label": "搜尋遊戲或標籤" });
+  // every change redraws this page's own list (not whatever #deal-grid the document has)
+  const redraw = () => fillGrid(grid, out);
+  search.addEventListener("input", debounce(() => { f.q = search.value; redraw(); }, 200));
   const grid = h("div", { class: "grid", id: "deal-grid" });
-  const rulesPill = h("button", { class: `pill ${f.matched ? "on" : ""}`, "aria-pressed": String(f.matched), onclick: () => {
-    f.matched = !f.matched;
-    rulesPill.classList.toggle("on", f.matched); rulesPill.setAttribute("aria-pressed", String(f.matched));
-    fillGrid();
-  } }, "★ 符合我的規則");
+  // 「隱藏已擁有」 when something can be owned: a Steam sign-in, or an Epic game marked as owned
+  const filters = filterPanel(f, !!S.steam?.logged_in || S.deals.some((d) => d.owned), redraw);
+  // the order is not a filter: it stays in the title bar, right of 「篩選」
+  const sort = select(f.sort, SORTS, (v) => { f.sort = v; S.deals = sortDeals(S.deals, v); redraw(); });
+  sort.setAttribute("aria-label", "排序");
+  sort.id = "deal-sort";
   const out = h("div", {},
     heroSection(frees),
     h("div", { class: "section-title" }, "特價中", h("small", { id: "deal-count" }), h("span", { class: "grow" }),
-      h("span", { class: "title-tools" },
-        select(f.kind, [["game", "只看遊戲"], ["dlc", "只看 DLC"], ["bundle", "只看組合包"], ["other", "只看其他類型"], ["all", "全部類型"]],
-          (v) => { f.kind = v; fillGrid(); }),
-        select(f.sort, SORTS, (v) => { f.sort = v; S.deals = sortDeals(S.deals, v); fillGrid(); }))),
-    h("div", { class: "filters" },
-      h("div", { class: "search" }, icon("search"), search),
-      pills(f.store, [["all", "全部"], ["steam", "Steam"], ["epic", "Epic"]], (v) => { f.store = v; fillGrid(); }),
-      pills(f.min, [[0, "所有折扣"], [50, "-50% 以上"], [75, "-75% 以上"], [90, "-90% 以上"]], (v) => { f.min = +v; fillGrid(); }),
-      h("div", { class: "pills" }, rulesPill),
-      S.steam?.logged_in || S.deals.some((d) => d.owned) ? h("label", { class: "check" }, h("input", { type: "checkbox", checked: f.hideOwned, onchange: (e) => { f.hideOwned = e.target.checked; fillGrid(); } }), "隱藏已擁有") : null),
+      h("span", { class: "title-tools" }, h("div", { class: "search" }, icon("search"), search), filters.btn, sort)),
+    filters.panel,
     grid);
   fillGrid(grid, out);
   return out;
@@ -356,7 +424,8 @@ function fillGrid(grid, root, more = false) {
   const list = filteredDeals();
   S.shown = more ? S.shown + PAGE : Math.max(PAGE, S.keepShown || 0);
   moreObserver?.disconnect();
-  const cards = list.slice(0, S.shown).map(dealCard);
+  const compact = S.ui?.card_size === "compact";
+  const cards = list.slice(0, S.shown).map((d) => dealCard(d, compact));
   if (list.length > S.shown) {
     const moreRow = h("div", { class: "more-row" }, h("button", { class: "btn", onclick: () => fillGrid(grid, root, true) }, `顯示更多（還有 ${list.length - S.shown} 款）`));
     cards.push(moreRow);
@@ -365,7 +434,7 @@ function fillGrid(grid, root, more = false) {
   }
   grid.replaceChildren(...(list.length ? cards
     : [h("div", { class: "empty", style: { gridColumn: "1/-1" } }, h("b", {}, "沒有符合篩選條件的特價"),
-        h("button", { class: "btn", onclick: () => { Object.assign(S.f, { q: "", store: "all", min: 0, matched: false, hideOwned: false }); rerender(); } }, "清除篩選"))]));
+        h("button", { class: "btn", onclick: () => { Object.assign(S.f, FILTER_DEFAULTS, { q: "" }); rerender(); } }, "清除篩選"))]));
   const c = $("#deal-count", root || document);
   const total = S.deals.filter((d) => !d.free_to_keep).length;
   if (c) c.textContent = list.length === total ? `${total} 款` : `顯示 ${list.length} 款，共 ${total} 款`;
@@ -626,8 +695,8 @@ document.addEventListener("keydown", (e) => {
   }
   // Enter / Space on a clickable card behaves like a click
   if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[data-click]")) { e.preventDefault(); e.target.click(); return; }
-  // Ctrl+F or / jumps to the search box on the deals page
-  if (S.view === "deals" && !dialog && ((e.ctrlKey && e.key.toLowerCase() === "f") || (e.key === "/" && !e.target.matches("input, textarea")))) {
+  // Ctrl+F or / jumps to the search box on the deals and 紀錄 pages
+  if (["deals", "activity"].includes(S.view) && !dialog && ((e.ctrlKey && e.key.toLowerCase() === "f") || (e.key === "/" && !e.target.matches("input, textarea")))) {
     const q = $(".search input"); if (q) { e.preventDefault(); q.focus(); q.select(); }
   }
 });
@@ -877,8 +946,8 @@ function intro(text, guide, ...actions) {
 
 function stopClick(el) { el.addEventListener("click", (e) => e.stopPropagation()); return el; }
 
-const TINT = { gift: "#ffc94d", heart: "#ff6b9a", down: "#3ddc84", coin: "#f5b840", search: "#5aa9ff", star: "var(--accent)", plus: "var(--accent)" };
-function tileIcon(name) { return h("span", { class: "ico", style: { "--tint": TINT[name] || "var(--accent)" } }, icon(name)); }
+// One colour for every tile's icon (rules, sources, templates): the shape tells them apart.
+function tileIcon(name) { return h("span", { class: "ico" }, icon(name)); }
 
 VIEWS.rules = () => {
   const raw = S.config || {};
@@ -898,7 +967,7 @@ VIEWS.rules = () => {
           stopClick(switchEl(on, async (v) => { const c = clone(raw); c.rules[i].enabled = v; await saveConfig(c, v ? `已開啟「${r.name}」` : `已關閉「${r.name}」`); await reloadDeals(); }, `開啟／關閉「${r.name}」`))),
         h("div", { class: "desc" }, ruleSummary(r)),
         h("div", { class: "foot" },
-          on ? h("span", { class: `chipline ${n ? "accent" : ""}` }, `${n} 款符合`) : h("span", { class: "chipline" }, "已關閉"),
+          on ? h("span", { class: `chipline ${n ? "on" : ""}` }, `${n} 款符合`) : h("span", { class: "chipline" }, "已關閉"),
           h("span", { class: "grow" }),
           h("span", {}, via.length ? `→ ${via.join("、")}` : "沒有通知方式")));
     })),
@@ -1180,7 +1249,6 @@ VIEWS.sources = () => {
     }
     await reloadDeals(); rerender();
   };
-  const SRC_TINT = { epic_promotions: "#ffc94d", steam_search: "#5aa9ff", steam_wishlist: "#ff6b9a", steam_terms: "#3ddc84" };
   const count = st.steam_specials_count || 1000;
   const countOpts = [200, 500, 1000, 2000].map((n) => [n, `抓 ${n.toLocaleString()} 款`]);
   if (!countOpts.some(([n]) => n === count)) countOpts.push([count, `抓 ${count.toLocaleString()} 款`]);
@@ -1205,8 +1273,9 @@ VIEWS.sources = () => {
       : "還沒檢查過";
     return h("div", { class: `tile ${on ? "" : "off"}` },
       h("div", { class: "top" },
-        h("span", { class: "ico", style: { "--tint": SRC_TINT[s.type] || "var(--accent)" } }, icon(SRC_ICON[s.type] || "globe")),
+        tileIcon(SRC_ICON[s.type] || "globe"),
         h("div", { class: "name" }, s.name, s.builtin ? null : h("span", { class: "tagline", style: { marginLeft: "8px" } }, "設定檔")),
+        extraCtl(s),   // beside the switch: in the bottom line it pushed the status onto two lines
         switchEl(on, (v) => toggle(s, v), `開啟／關閉「${s.name}」`)),
       h("div", { class: "desc" }, s.about || typeLabel("sources", s.type),
         on && !noTerms && s.terms?.length ? h("div", { class: "terms" }, `搜尋：${s.terms.join("、")}`) : null),
@@ -1219,7 +1288,7 @@ VIEWS.sources = () => {
         h("span", { class: `dot ${dot}` }), h("span", {}, status),
         on && !needLogin && s.last_run ? h("span", { class: "chipline" }, `${s.count} 款`) : null,
         h("span", { class: "grow" }),
-        on && needLogin ? h("button", { class: "btn small", onclick: steamLogin }, "登入 Steam") : extraCtl(s)));
+        on && needLogin ? h("button", { class: "btn small", onclick: steamLogin }, "登入 Steam") : null));
   };
   const minutes = st.interval_minutes ?? 360;
   const hourOpts = HOURS.map((x) => [x * 60, `每 ${x} 小時`]);
@@ -1256,7 +1325,7 @@ VIEWS.notifiers = () => {
         onclick: () => entityEditor("notifiers", name) },
         h("span", { class: "ico" }, icon(NOTI_ICON[cfg.type] || "bell")),
         h("div", { class: "main" },
-          h("div", { class: "name" }, name, defaults.includes(name) ? h("span", { class: "tagline accent" }, "預設") : null),
+          h("div", { class: "name" }, name, defaults.includes(name) ? h("span", { class: "tagline" }, "預設") : null),
           typeLabel("notifiers", cfg.type) !== name || cfg.path
             ? h("div", { class: "desc" }, typeLabel("notifiers", cfg.type) + (cfg.path ? `：${cfg.path}` : "")) : null),
         h("div", { class: "side" },
@@ -1268,6 +1337,8 @@ VIEWS.notifiers = () => {
 // ------------------------------------------------------------------ activity
 // One claim, one line (App.log_claim, 0.1.1): the line names the game, every data item has a result.
 // 0.1.0's 「已自動領取 N 款」 lists its games in data without one: those still show their names.
+// A discount as a game in a 紀錄 line shows it: 「-90%」, and 「免費」 for 100%.
+function offText(pct) { return pct >= 100 ? "免費" : `-${pct}%`; }
 function isClaimLine(e) {
   return e?.kind === "claim" && Array.isArray(e.data) && e.data.length > 0 && e.data.every((d) => d && d.result);
 }
@@ -1278,25 +1349,349 @@ function eventItems(e) {
   if (isClaimLine(e)) return e.data.filter((d) => d.url).map((d) => h("button", { type: "button", class: "linkish",
     "aria-label": `打開《${d.title}》的商店頁面`, title: `打開《${d.title}》的商店頁面`, onclick: open(d) }, "打開商店頁面"));
   return e.data.map((d) => {
-    const text = `${d.title}${d.discount_pct ? ` -${d.discount_pct}%` : ""}`;
-    return d.url ? h("button", { type: "button", class: "linkish", onclick: open(d) }, text) : h("span", {}, text);
+    const text = `${d.title}${d.discount_pct ? ` ${offText(d.discount_pct)}` : ""}`;
+    return d.url ? h("button", { type: "button", class: "game", onclick: open(d) }, text) : h("span", {}, text);
   });
 }
 
+// 紀錄 filters, the same names as store.EVENT_FILTERS. The last one picked is kept in ui.json.
+// On the page they are one dropdown (the first reads 「全部類型」 there: logOptionLabel).
+const LOG_FILTERS = [["all", "全部"], ["claimed", "已領取"], ["manual", "需要手動"], ["error", "失敗或錯誤"],
+  ["notify", "通知"], ["login", "登入相關"], ["scan", "檢查"]];
+const LOG_HINTS = {
+  claimed: "自動或手動領到的限時免費遊戲（包括本來就擁有的）會記在這裡。",
+  manual: "需要你自己動手領取的遊戲會記在這裡，例如要先擁有主程式的 DLC。",
+  error: "最近 60 天沒有失敗或錯誤。",
+  notify: "依提醒規則送出通知後會記在這裡。",
+  login: "登入、登出 Steam，以及登入失效時會記在這裡。",
+  scan: "每次檢查各個資料來源的結果會記在這裡。",
+};
+function logFilter(saved) { return LOG_FILTERS.some(([k]) => k === saved) ? saved : "all"; }
+const LOG_LIMIT = 300;  // lines asked for at a time
+const logName = (show) => LOG_FILTERS.find(([k]) => k === logFilter(show))[1];
+// A search word in a title: long ones cut short.
+function logWords(q) { const w = String(q || "").trim(); return w.length > 30 ? `${w.slice(0, 30)}…` : w; }
+// The empty 紀錄 page: [title, hint, offer 「顯示全部紀錄」]. all: how many lines 「全部」 has
+// (for this search); the button only shows when switching to 全部 would find something.
+function logEmpty(show, q, all) {
+  show = logFilter(show);
+  const words = logWords(q), more = show !== "all" && all > 0;
+  if (words) return [`找不到符合「${words}」的紀錄`, more ? `目前只看「${logName(show)}」，全部紀錄裡有 ${all} 筆符合。`
+    : "試試別的關鍵字，例如遊戲名稱的一部分。", more];
+  if (show === "all") return ["還沒有紀錄", "按右上角的「立即檢查」試試看。", false];
+  return [`沒有「${logName(show)}」的紀錄`, LOG_HINTS[show] || "", more];
+}
+// One choice of the filter dropdown: 「已領取（3）」; 「全部類型」 has no number (it is everything).
+function logOptionLabel(k, label, n) {
+  if (k === "all") return "全部類型";
+  return n == null ? label : `${label}（${n > 999 ? "999+" : n}）`;
+}
+// What an answer from fetchLog puts on the page; null: nothing, a newer ask is on its way.
+// status: the line read out when the list changes (「已領取：3 筆」). The dropdown already shows the
+// number, so it is only on screen (quiet: false) when the list is cut short; cut: the note under it.
+function logPaint(got, show) {
+  if (!got) return null;
+  if (got.failed) return { failed: true, status: "讀不到紀錄", quiet: true, cut: "" };
+  // lines sent only so a check's summary is whole (hit: false) are not what was asked for;
+  // 「檢查」 counts checks (one line per source each), the rest count lines
+  const hits = got.evs.filter((e) => e.hit !== false);
+  const checks = logFilter(show) === "scan", unit = checks ? "次" : "筆";
+  const shown = checks ? new Set(hits.map((e, i) => e.group ?? `line${i}`)).size : hits.length;
+  const n = got.counts[logFilter(show)], more = n > shown;
+  return { evs: got.evs, counts: got.counts, quiet: !more,
+    status: n == null ? "" : `${logName(show)}：${n} ${unit}${more ? `（列出最近 ${shown} ${unit}）` : ""}`,
+    cut: more ? `只顯示最近 ${shown} ${unit}，可以用搜尋或篩選縮小範圍。` : "" };
+}
+// call() for the 紀錄 page, without the toast: when a read fails the page itself says 讀不到紀錄
+// (two asks go out at once, so call() would put up the same toast twice).
+async function logAsk(name, ...args) {
+  const res = await window.pywebview.api[name](...args);
+  if (res && typeof res === "object" && !Array.isArray(res) && res.error) throw new Error(res.error);
+  return res;
+}
+// Ask for one 紀錄 page's lines and chip counts with the filter and search as they are now.
+// ticket.n counts the asks: an answer to an older one (the user picked again meanwhile) is null.
+async function fetchLog(ask, f, ticket) {
+  const mine = ++ticket.n;
+  try {
+    const [evs, n] = await Promise.all([ask("events", LOG_LIMIT, f.show, f.q), ask("event_counts", f.q)]);
+    return mine === ticket.n ? { evs, counts: n?.counts || {} } : null;
+  } catch { return mine === ticket.n ? { failed: true } : null; }
+}
+// Ask, then draw(what logPaint says, whether this answers a press of 「重新載入」: see retryLog);
+// an answer that came too late draws nothing.
+async function loadLog(ask, f, ticket, draw) {
+  const paint = logPaint(await fetchLog(ask, f, ticket), f.show);
+  if (paint) draw(paint, ticket.retried === ticket.n);
+}
+// 「重新載入」 after a failed read: the button waits and status says 讀取中…, so whatever comes back
+// changes the text and is read out, even 讀不到紀錄 again. aria-disabled, not disabled: the keyboard
+// focus stays on the button while it waits, and pressing it again does nothing.
+// ticket.retried: which ask this press made, so its answer (and only its) may move the focus.
+function retryLog(btn, status, load, ticket) {
+  if (btn.getAttribute("aria-disabled") === "true") return;
+  btn.setAttribute("aria-disabled", "true");
+  btn.textContent = status.textContent = "讀取中…";
+  load();
+  ticket.retried = ticket.n;
+}
+// put() what was read on the page, then give the keyboard focus to find() when 「重新載入」 took it
+// away: mine (this answers that press), and the focus is still on the pressed button (old), fell to
+// the body, or is on something put() took off the page. Wherever else the user went (the search
+// box), it stays there.
+function logRefocus(mine, doc, old, put, find) {
+  const at = doc.activeElement;  // before put(): afterwards a removed element no longer has the focus
+  put();
+  if (mine && (!at || at === old || at === doc.body || !at.isConnected)) find()?.focus();
+}
+// Switch the 紀錄 filter: remembered in ui.json, and the page loads again. false when it already was this one.
+function pickLog(f, k, save, load) {
+  if (f.show === k) return false;
+  f.show = k;
+  save({ log_filter: k }).catch(() => {});
+  load();
+  return true;
+}
+// After a scan: the 紀錄 page reloads its lines in place (keeps what is typed in its search box).
+function refreshViewAfterScan() {
+  if (S.view === "activity" && reloadLog) reloadLog(); else if (S.view === "sources") rerender();
+}
+
+// ---- 紀錄 as a timeline: one check is one card (a line of summary, the details inside), anything
+// else is one line; days are headings. Which check a line belongs to comes from the database
+// (e.group, see store._group_events); these functions only arrange what was read.
+const nf = (n) => Number(n).toLocaleString("en-US");
+// How many deals a source found: what the line saved (data.found); lines from before that was
+// saved only say it in the text 「檢查「Steam 特價」：找到 1000 款」. null for any other line.
+function logFound(e) {
+  if (e.kind !== "source" || e.level !== "info") return null;
+  if (Number.isFinite(e.data?.found)) return e.data.found;
+  const m = /找到 ([\d,]+) 款/.exec(e.message || "");
+  return m ? +m[1].replace(/,/g, "") : null;
+}
+// The same line inside a card: 「Steam 特價 1,000 款」.
+function logSource(e) {
+  const found = logFound(e);
+  const name = typeof e.data?.source === "string" ? e.data.source : /^檢查「(.+)」：/.exec(e.message || "")?.[1];
+  return name && found != null ? `${name} ${nf(found)} 款` : e.message;
+}
+// A claim line that only says the game was already in the library: nothing was done.
+function isOwnedLine(e) {
+  return isClaimLine(e) && e.data.every((d) => d.result === "owned");
+}
+// The dot in front of a line: bad (failed), warn (needs the user, or unsure), good (claimed), "" (nothing to act on).
+function logDot(e) {
+  if (e.level === "error" || e.tag === "failed") return "bad";
+  if (e.level === "warn" || e.tag === "manual") return "warn";
+  return e.tag === "claimed" && !isOwnedLine(e) ? "good" : "";
+}
+const DOT_SAYS = { bad: "失敗", warn: "需要注意", good: "完成" };
+// One check in one line. parts: [text, strong]; dot as logDot.
+// 「通知 10 款・找到 1,324 款」, 「領取 1 款・1 款要手動」, 「找到 1,298 款，沒有新的」.
+// evs: every line of the check, whatever the page is filtered by, so a check reads the same under
+// every filter (store.events sends them, marking the ones the filter is about).
+function runSummary(evs) {
+  let notified = 0, found = 0, sources = 0, claimed = 0, owned = 0, manual = 0, bad = 0, warn = 0;
+  for (const e of evs) {
+    const dot = logDot(e);
+    if (dot === "bad") bad++;
+    else if (isOwnedLine(e)) owned += e.data.length;
+    else if (e.tag === "manual") manual++;
+    else if (dot === "warn") warn++;
+    else if (e.tag === "notify" && Array.isArray(e.data)) notified += e.data.length;
+    else if (e.tag === "claimed") claimed += isClaimLine(e) || !Array.isArray(e.data) ? 1 : e.data.length;
+    else if (logFound(e) != null) { found += logFound(e); sources++; }
+  }
+  const parts = [];
+  if (notified) parts.push([`通知 ${nf(notified)} 款`, true]);
+  if (claimed) parts.push([`領取 ${nf(claimed)} 款`, true]);
+  if (owned) parts.push([`${nf(owned)} 款已擁有`, false]);
+  if (manual) parts.push([`${nf(manual)} 款要手動`, false]);
+  if (bad) parts.push([`${nf(bad)} 項失敗`, false]);
+  if (warn) parts.push([`${nf(warn)} 項要注意`, false]);
+  if (sources) parts.push([parts.length ? `找到 ${nf(found)} 款` : `找到 ${nf(found)} 款，沒有新的`, false]);
+  if (!parts.length) parts.push([String(evs[0]?.message || ""), false]);
+  return { parts, dot: bad ? "bad" : manual || warn ? "warn" : notified || claimed ? "good" : "" };
+}
+// The lines read (newest first) as days of entries: [{ label: "今天" | "12/12", entries }], an entry
+// being a check { id, ts, evs, shown, sum } or a single line { id: null, ts, ev }. A check sits where its
+// newest line is; nowTs: the current time in seconds. evs is all of the check (for its summary),
+// shown the lines a filter or search is about, and the failures and warnings it is not about (they
+// colour the card's dot, so they are there to see, drawn faint; other e.hit false lines are only for
+// the summary).
+function logTimeline(evs, nowTs) {
+  const dayOf = (ts) => { const d = new Date(ts * 1000); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
+  const days = [], runs = new Map();
+  for (const e of evs) {
+    if (e.group && runs.has(e.group)) { runs.get(e.group).evs.push(e); continue; }
+    const entry = e.group ? { id: String(e.group), ts: e.ts, evs: [e] } : { id: null, ts: e.ts, ev: e };
+    if (e.group) runs.set(e.group, entry);
+    const key = dayOf(e.ts);
+    let day = days[days.length - 1];
+    if (!day || day.key !== key) days.push(day = { key, label: key === dayOf(nowTs) ? "今天" : fmtDay(e.ts), entries: [] });
+    day.entries.push(entry);
+  }
+  for (const r of runs.values()) { r.shown = r.evs.filter((e) => e.hit !== false || ["bad", "warn"].includes(logDot(e))); r.sum = runSummary(r.evs); }
+  return days;
+}
+// A check's lines, in the three parts its card shows: what needs a look or was done (claims,
+// failures, anything unusual), the notifications with their games, and the sources that were read.
+function runParts(evs) {
+  const lines = [], notices = [], sources = [];
+  for (const e of [...evs].reverse()) {   // in the order they happened
+    if (logFound(e) != null) sources.push(e);
+    else if (e.tag === "notify" && e.level === "info" && Array.isArray(e.data) && e.data.length) notices.push(e);
+    else lines.push(e);
+  }
+  return { lines, notices, sources };
+}
+
+function statusDot(kind) {
+  return h("span", { class: `st ${kind}`, role: kind ? "img" : null, "aria-label": DOT_SAYS[kind] || null, "aria-hidden": kind ? null : "true" });
+}
+// One line: its text, and under it the way to the store page
+// (or, for 0.1.0's 「已自動領取 N 款」, the games).
+function logLine(e) {
+  return h("div", { class: "msg-box" },
+    h("div", { class: "msg", title: e.data?.detail ? `技術資訊：${e.data.detail}` : null }, e.message),
+    Array.isArray(e.data) && e.data.length ? h("div", { class: "items" }, eventItems(e)) : null);
+}
+// The games of one notification: name (opens the store page) and discount, two columns.
+function gameRows(e) {
+  return h("div", { class: "games" }, e.data.map((d) => h("div", {},
+    d.url ? h("button", { type: "button", class: "game", title: `打開《${d.title}》的商店頁面`,
+      onclick: () => call("open_url", d.url).catch(() => {}) }, d.title) : h("span", { class: "game" }, d.title),
+    d.discount_pct ? h("em", {}, offText(d.discount_pct)) : null)));
+}
+function runBody(evs) {
+  const { lines, notices, sources } = runParts(evs);
+  return [
+    lines.map((e) => h("div", { class: e.hit === false ? "rl aside" : "rl" }, statusDot(logDot(e)), logLine(e))),
+    notices.map((e) => [h("div", { class: "grp" }, e.message), gameRows(e)]),
+    sources.length ? h("div", { class: "srcs" }, sources.map(logSource).join("・")) : null,
+  ].flat(Infinity).filter(Boolean);
+}
+// One check: a button that opens and closes its details (built when first opened).
+// open: as drawn; onToggle(id, open) when the user changes it.
+function runCard(r, open, onToggle) {
+  const id = `run-${r.id}`;
+  const body = h("div", { class: "run-body", id, hidden: true });
+  const head = h("button", { type: "button", class: "run-head", "aria-expanded": "false", "aria-controls": id,
+    onclick: () => { set(body.hidden); onToggle(r.id, !body.hidden); } },
+    h("span", { class: "when", title: new Date(r.ts * 1000).toLocaleString() }, fmtTime(r.ts, false)),
+    h("span", { class: "sum" }, r.sum.parts.map(([text, strong], i) => [i ? "・" : null, strong ? h("b", {}, text) : text])),
+    h("span", { class: "chev" }, icon("chev")));
+  const set = (on) => {
+    if (on && !body.firstChild) body.append(...runBody(r.shown));
+    body.hidden = !on; head.setAttribute("aria-expanded", String(on));
+  };
+  set(open);
+  return h("div", { class: "tl-row run" }, statusDot(r.sum.dot), head, body);
+}
+function lineRow(e) {
+  return h("div", { class: "tl-row one" }, statusDot(logDot(e)),
+    h("span", { class: "when", title: new Date(e.ts * 1000).toLocaleString() }, fmtTime(e.ts, false)), logLine(e));
+}
+// The whole list. narrowed: a filter or a search is on, so every card starts open (what was
+// looked for is inside); otherwise the ones in `open` (a Set of ids the user opened) do.
+function timelineView(evs, nowTs, open, narrowed) {
+  const toggle = (id, on) => { on ? open.add(id) : open.delete(id); };
+  return logTimeline(evs, nowTs).map((day) => [h("h2", { class: "day" }, day.label),
+    h("div", { class: "tl" }, day.entries.map((x) => x.id ? runCard(x, narrowed || open.has(x.id), toggle) : lineRow(x.ev)))]).flat();
+}
+
+// ---- 「需要你處理」: the few things only the user can do, above the timeline (see nekoradar/attention.py).
+// Each has its main action and 「知道了」, which the database remembers.
+function attentionDetail(item) {
+  return `${item.detail || ""}${item.ends_at ? `${item.detail ? "・" : ""}限免到 ${fmtDay(item.ends_at)}` : ""}`;
+}
+// ask: logAsk (no toast: when the list can't be read the box just stays away). The box is hidden
+// while there is nothing to do. box.load() reads it again.
+function attentionBox(ask) {
+  const list = h("div", { class: "attn-list" });
+  const said = h("span", { class: "sr-only", role: "status", "aria-live": "polite" });
+  const box = h("section", { class: "attn", "aria-label": "需要你處理", hidden: true }, h("h2", {}, "需要你處理"), list, said);
+  const act = (it) => it.action === "steam_login" ? steamLogin() : call("open_url", it.url).catch(() => {});
+  const row = (it, i) => h("div", { class: "attn-item" }, icon("alert"),
+    h("div", { class: "t" }, h("b", {}, it.title), h("small", {}, attentionDetail(it))),
+    it.action && it.action_label ? h("button", { type: "button", class: "btn small", "aria-label": `${it.action_label}：${it.title}`,
+      onclick: () => act(it) }, it.action_label) : null,
+    h("button", { type: "button", class: "btn small plain", "aria-label": `知道了，不再顯示：${it.title}`, onclick: () => dismiss(it, i) }, "知道了"));
+  // focusAt: after 「知道了」 the keyboard focus goes to the next thing to do, or the search box when none is left
+  const draw = (items, focusAt) => {
+    box.hidden = !items.length;
+    list.replaceChildren(...items.map(row));
+    if (focusAt != null) (list.children[Math.min(focusAt, items.length - 1)]?.querySelector("button") || $(".search input"))?.focus();
+  };
+  const load = async (focusAt) => {
+    let items;
+    try { items = (await ask("attention")).items || []; } catch { return; }
+    draw(items, focusAt);
+    return items;
+  };
+  const dismiss = async (it, i) => {
+    try { await ask("attention_dismiss", it.id); }
+    catch { toast("這次沒有記下來，請再按一次「知道了」。", "error", 6000); return; }
+    if (it.action === "steam_login") await refreshSteam(true);
+    const left = await load(i);
+    said.textContent = left ? (left.length ? `已收起，還有 ${left.length} 件要處理` : "已收起，沒有要處理的事了") : "";
+  };
+  box.load = () => load();
+  return box;
+}
+
+let reloadLog = null;  // the open 紀錄 page's refresh, so a finished scan keeps its search box
 VIEWS.activity = () => {
-  const box = h("div", { class: "log" }, h("div", { class: "muted" }, "讀取中…"));
-  (async () => {
-    let evs;
-    try { evs = await call("events", 300); } catch { box.replaceChildren(h("div", { class: "muted" }, "讀不到紀錄")); return; }
-    box.replaceChildren(...(evs.length ? evs.map((e) => h("div", { class: `ev ${["error", "warn"].includes(e.level) ? e.level : ""}` },
-      h("div", { class: "when", title: new Date(e.ts * 1000).toLocaleString() }, fmtTime(e.ts)),
-      h("div", {}, h("div", { class: "msg", title: e.data?.detail ? `技術資訊：${e.data.detail}` : null }, e.message),
-        Array.isArray(e.data) && e.data.length ? h("div", { class: "items" }, eventItems(e)) : null)))
-      : [h("div", { class: "empty" }, h("b", {}, "還沒有紀錄"), "按右上角的「立即檢查」試試看。")]));
-  })();
+  const f = S.log || (S.log = { show: logFilter(S.ui?.log_filter), q: "", open: new Set() });
+  const box = h("div", { class: "log" }, h("div", { class: "empty" }, "讀取中…"));
+  const status = h("div", { class: "log-status muted sr-only", role: "status", "aria-live": "polite" });
+  const cut = h("div", { class: "log-cut muted" });
+  const attn = attentionBox(logAsk);
+  let counts = {};
+  const ticket = { n: 0 };
+  // one dropdown; its choices are relabelled in place, so it keeps the keyboard focus
+  const filter = h("select", { class: "log-filter", "aria-label": "篩選紀錄類型", onchange: (e) => pick(e.target.value) },
+    LOG_FILTERS.map(([k, label]) => h("option", { value: k }, logOptionLabel(k, label))));
+  const drawFilter = () => {
+    filter.value = f.show;
+    LOG_FILTERS.forEach(([k, label], i) => { filter.options[i].textContent = logOptionLabel(k, label, counts[k]); });
+  };
+  const pick = (k) => pickLog(f, k, saveUi, load);
+  const empty = () => {
+    const [title, hint, all] = logEmpty(f.show, f.q, counts.all);
+    return h("div", { class: "empty" }, h("b", {}, title), hint,
+      all ? h("div", {}, h("button", { class: "btn", onclick: () => pick("all") }, "顯示全部紀錄")) : null);
+  };
+  let again = null;  // the 「重新載入」 button on the page
+  const failed = () => {
+    const btn = h("button", { class: "btn", onclick: () => retryLog(btn, status, load, ticket) }, "重新載入");
+    return [h("div", { class: "empty" }, h("b", {}, "讀不到紀錄"), "這次沒有讀到，等一下再試一次。", h("div", {}, btn)), btn];
+  };
+  const draw = (p, mine) => {
+    status.textContent = p.status; status.classList.toggle("sr-only", p.quiet); cut.textContent = p.cut;
+    const old = again;
+    if (p.failed) {  // 重新載入 failed too: onto the new button
+      const [el, btn] = failed();
+      logRefocus(mine, document, old, () => box.replaceChildren(el), () => btn);
+      again = btn;
+      return;
+    }
+    counts = p.counts;
+    again = null;  // 重新載入 worked: onto the filter that is showing
+    const narrowed = f.show !== "all" || !!f.q.trim();
+    logRefocus(mine, document, old, () => { drawFilter(); box.replaceChildren(...(p.evs.length
+      ? timelineView(p.evs, now(), f.open, narrowed) : [empty()])); }, () => filter);
+  };
+  const load = () => { drawFilter(); return loadLog(logAsk, f, ticket, draw); };  // the dropdown first: the picked one shows at once
+  const search = h("input", { type: "search", placeholder: "搜尋紀錄或遊戲名稱", maxlength: 100, value: f.q, "aria-label": "搜尋紀錄" });
+  search.addEventListener("input", debounce(() => { f.q = search.value; load(); }, 250));
+  reloadLog = () => { attn.load(); return load(); };
+  reloadLog();
   return h("div", {},
-    intro("每次檢查、送出的通知、自動和手動領取的結果，以及錯誤都記在這裡，保留 60 天。點遊戲名稱或「打開商店頁面」可以到 Steam、Epic 的商店頁面。", null),
-    box);
+    attn,
+    h("div", { class: "filters" }, h("div", { class: "search" }, icon("search"), search), filter),
+    status, box, cut,
+    h("div", { class: "log-foot muted" }, "紀錄保留 60 天。"));
 };
 
 // ------------------------------------------------------------------ settings
@@ -1354,30 +1749,31 @@ VIEWS.settings = () => {
       row("主色", null, accentCtl),
       row("特價卡片", null, select(ui.card_size || "normal", [["compact", "小（不顯示圖片）"], ["normal", "中"], ["large", "大"]], (v) => saveUi({ card_size: v }).catch(() => rerender())))),
     group("程式",
-      S.info.autostart_supported ? row("開機時自動執行", "登入 Windows 後在右下角系統匣執行，不會跳出視窗", switchEl(S.info.autostart, async (on) => {
+      S.info.autostart_supported ? row("開機時自動執行", "登入 Windows 後在系統匣執行，不跳出視窗", switchEl(S.info.autostart, async (on) => {
         try { const r = await call("set_autostart", on); S.info.autostart = r.autostart; toast(r.autostart ? "已設定開機自動執行" : "已取消開機自動執行"); } catch { rerender(); }
       })) : null,
-      row("關閉視窗時留在系統匣", "繼續在背景檢查和通知，而且幾乎不佔記憶體。要完全結束請在系統匣圖示按右鍵 → 結束。", switchEl(ui.close_to_tray, (on) => saveUi({ close_to_tray: on }))),
+      row("關閉視窗時留在系統匣", "繼續在背景檢查和通知；要結束請在系統匣圖示按右鍵 → 結束", switchEl(ui.close_to_tray, (on) => saveUi({ close_to_tray: on }))),
       row("打開程式時不顯示視窗", "直接放在系統匣", switchEl(ui.start_minimized, (on) => saveUi({ start_minimized: on }))),
-      row("檢查更新", S.update?.newer ? `有新版本 ${S.update.latest}（你現在用的是 ${S.info.version}）` : `目前版本 ${S.info.version}`,
-        h("button", { class: S.update?.newer ? "btn primary" : "btn", onclick: (e) => S.update?.newer ? showUpdate() : checkUpdate(true, e.currentTarget) },
-          S.update?.newer ? "下載新版本" : "立即檢查")),
-      row("自動檢查新版本", "每天到 GitHub 看一次有沒有新版本，有的話在左下角提醒你。不會自動下載或安裝。",
-        switchEl(ui.check_updates !== false, (on) => saveUi({ check_updates: on })))),
+      row("自動檢查新版本", S.update?.newer ? `有新版本 ${S.update.latest}（你現在用的是 ${S.info.version}）`
+        : `目前版本 ${S.info.version}・每天看一次，不會自動下載或安裝`,
+        h("div", { class: "inline" },
+          h("button", { class: S.update?.newer ? "btn primary" : "btn", onclick: (e) => S.update?.newer ? showUpdate() : checkUpdate(true, e.currentTarget) },
+            S.update?.newer ? "下載新版本" : "檢查更新"),
+          switchEl(ui.check_updates !== false, (on) => saveUi({ check_updates: on }), "自動檢查新版本")))),
     epicOwnedGroup(group, row),
     group("不想看到的",
       row("名稱有這些字就不顯示", "用頓號或逗號隔開，不分大小寫", words),
       h("div", { class: "setting", style: { alignItems: "flex-start" } }, h("div", { class: "txt" }, h("b", {}, "不再顯示的遊戲"), h("small", {}, "在特價詳細資料按「不再顯示這款」加入")), ignoreBox)),
     h("details", { class: "settings-more" }, h("summary", {}, "進階設定（一般不需要調整）"),
       group("",
-        row("重新通知全部", "忘記已經通知過的特價，下次檢查時目前符合規則的會再通知一次", h("button", { class: "btn", onclick: async () => {
+        row("重新通知全部", "下次檢查時，目前符合規則的特價會再通知一次", h("button", { class: "btn", onclick: async () => {
           if (!(await confirmBox("忘記已經通知過哪些特價？", "下次檢查時，目前符合規則的特價會重新通知一次。", "確定"))) return;
           const r = await call("forget_notified"); toast(`已清除 ${r.removed} 筆通知記錄`);
         } }, "重新通知…")),
-        row("下載共享價格紀錄", "從 NekoRadar 專案下載每天自動記錄的 Steam 價格，看得到更早的特價。只下載，不會上傳任何東西。",
+        row("下載共享價格紀錄", "下載專案每天記錄的 Steam 價格，看得到更早的特價；只下載，不上傳",
           switchEl(st.shared_history !== false, (on) => saveSetting("shared_history", on, on ? "已開啟" : "已關閉"))),
         itadRow(row),
-        row("對同一個網站的請求間隔", "秒。太短可能被商店暫時封鎖", h("input", { type: "number", min: 0.5, step: 0.5, value: st.request_interval_seconds ?? 1.5, style: { width: "90px" },
+        row("對同一個網站的請求間隔", "秒；太短可能被商店暫時封鎖", h("input", { type: "number", min: 0.5, step: 0.5, value: st.request_interval_seconds ?? 1.5, style: { width: "90px" },
           onchange: (e) => saveSetting("request_interval_seconds", +e.target.value).catch(() => rerender()) })),
         row("設定檔", "所有選項都在這個檔案裡，包含畫面上沒有的", h("button", { class: "btn", onclick: editRawConfig }, "編輯設定檔")))),
     h("div", { class: "about" }, `NekoRadar ${S.info.version}`,
@@ -1539,13 +1935,13 @@ function itadRow(row) {
   } }, "儲存");
   call("itad_status").then((r) => { status.textContent = r.has_key ? "已設定" : "未設定"; }).catch(() => {});
   return row(h("span", {}, "IsThereAnyDeal 金鑰（選填）　", guideLink("itad", "怎麼申請？")),
-    "填了就能看到以前好幾年的完整價格紀錄，免費申請。金鑰只存在這台電腦並加密；留空按儲存就是移除。",
+    "看得到好幾年的價格紀錄；金鑰加密存在這台電腦，留空按儲存就是移除",
     h("div", { style: { display: "flex", gap: "8px", alignItems: "center" } }, status, input, save));
 }
 
 // ------------------------------------------------------------------ Steam account
-async function refreshSteam() {
-  try { S.steam = await call("steam_status"); } catch { S.steam = null; }
+async function refreshSteam(quiet) {
+  try { S.steam = await caller(quiet)("steam_status"); bootRecovered("steam"); return true; } catch { S.steam = null; return false; }
 }
 
 function canClaim(d) {
@@ -1604,11 +2000,13 @@ function baseGameBox(d) {
   return box;
 }
 
+// The account (its state in one line, sign in / out on the right), then the switch for claiming
+// automatically. Every explanation is one line.
 function steamGroup(group, row, raw, saveSetting) {
   const st = S.steam || {};
   const auto = !!raw.settings?.auto_claim_steam;
   const account = st.logged_in
-    ? row(`已登入：${st.account_name || st.steamid}`, `收藏庫 ${st.owned_apps} 款${st.owned_checked ? `，${fmtTime(st.owned_checked)} 更新` : ""}`,
+    ? row("Steam 帳號", `已登入：${st.account_name || st.steamid}・收藏庫 ${st.owned_apps} 款${st.owned_checked ? `，${fmtTime(st.owned_checked)} 更新` : ""}`,
       h("div", { class: "btns" },
         h("button", { class: "btn", title: "重新讀取你擁有的遊戲", onclick: async () => {
           try { await call("steam_refresh_owned"); await refreshSteam(); await reloadDeals(); rerender(); toast("已更新收藏庫"); } catch {}
@@ -1617,17 +2015,16 @@ function steamGroup(group, row, raw, saveSetting) {
           if (!(await confirmBox("登出 Steam？", "登出後不會再自動領取，也不會標出已擁有的遊戲。", "登出"))) return;
           await call("steam_logout"); await refreshSteam(); await reloadDeals(); rerender(); toast("已登出");
         } }, "登出")))
-    : st.lost ? row(`Steam 登入已失效${st.lost.account_name ? `：${st.lost.account_name}` : ""}`,
-      `${st.lost.reason}。用手機 Steam App 重新掃 QR Code 登入；在那之前不會自動領取，也不會標出已擁有的遊戲。`,
+    : st.lost ? row("Steam 帳號", `登入已失效${st.lost.account_name ? `（${st.lost.account_name}）` : ""}：${st.lost.reason}。重新登入前不會自動領取`,
       h("div", { class: "btns" },
         h("button", { class: "btn primary", onclick: steamLogin }, "重新登入"),
         h("button", { class: "btn plain", title: "不再顯示這個提醒（不會登入）", onclick: async () => {
           try { await call("steam_dismiss_lost"); await refreshSteam(); rerender(); } catch {}
         } }, "知道了")))
-    : row("Steam 帳號", "登入後可以自動領取限時免費遊戲，也會標出你已經擁有的遊戲。", h("button", { class: "btn primary", onclick: steamLogin }, "登入 Steam"));
-  return group("Steam 帳號與自動領取",
+    : row("Steam 帳號", "還沒登入。登入後可以自動領取，也會標出已經擁有的遊戲", h("button", { class: "btn primary", onclick: steamLogin }, "登入 Steam"));
+  return group("Steam 自動領取",
     account,
-    row("自動領取 Steam 限時免費遊戲", "把限時免費的遊戲直接加入收藏庫，完成後通知你。只領免費的，不會購買任何東西。Epic 結帳會跳人機驗證，沒辦法自動領，所以 Epic 只會通知你，請自己去領。",
+    row("自動領取 Steam 限時免費遊戲", "只領免費的，不會購買；Epic 不能自動領，只會通知你",
       st.logged_in ? switchEl(auto, async (on) => { await saveSetting("auto_claim_steam", on, on ? "已開啟自動領取" : "已關閉自動領取"); rerender(); })
         : h("span", { class: "muted", style: { fontSize: "13px" } }, "需要先登入")));
 }
@@ -1640,7 +2037,8 @@ function steamLogin() {
   const done = async (r) => {
     alive = false; close();
     toast(`已登入 Steam：${r.account_name || ""}`);
-    await refreshSteam(); await reloadDeals(); if (S.view === "settings") rerender();
+    await refreshSteam(); await reloadDeals();
+    if (S.view === "settings") rerender(); else if (S.view === "activity" && reloadLog) reloadLog();
   };
   const fail = (e) => {
     // let the user try again: buttons back on, and the 用帳號密碼 tab can restart the form
@@ -1744,7 +2142,7 @@ async function startScan(sources) {
 }
 function setBusy(on, text) {
   const b = $("#scan-btn");
-  b.classList.toggle("busy", on); b.disabled = on;
+  b.classList.toggle("busy", on); b.disabled = on || !!S.bootTrouble?.fatal;  // fatal: nothing works, it stays off
   $(".label", b).textContent = on ? "檢查中…" : "立即檢查";
   if (!on) hideProgress();
   if (text !== undefined) $("#scan-status").textContent = text;
@@ -1834,10 +2232,10 @@ function statusText() {
   if (st.next_scan) parts.push(st.next_scan > now() + 60 ? `下次約 ${later(st.next_scan)}` : "下次：很快");
   return parts.join("，");
 }
-async function refreshState() {
+async function refreshState(quiet) {
   try {
     const rev = S.state?.epic_owned_rev;
-    S.state = await call("state");
+    S.state = await caller(quiet)("state");
     // a notification's 「我已經有了」 button marked something while the window was open
     if (rev !== undefined && S.state.epic_owned_rev !== rev) reloadDeals().catch(() => {});
     if (S.state.scanning && S.state.progress?.started) showProgress(S.state.progress);  // window reopened mid-scan
@@ -1848,7 +2246,9 @@ async function refreshState() {
       ban.replaceChildren(h("div", { class: "msg" }, `設定檔有錯誤，暫停檢查。\n${S.state.config_error}`),
         h("button", { class: "btn small", onclick: editRawConfig }, "編輯設定檔"));
     }
-  } catch {}
+    bootRecovered("state");
+    return true;
+  } catch { return false; }
 }
 async function reloadDeals() {
   await loadDeals();
@@ -1892,7 +2292,7 @@ window.nd = {
       else if (summary) toast(summary);
       (async () => {
         await refreshState(); await reloadDeals();
-        if (S.view === "activity" || S.view === "sources") rerender();
+        refreshViewAfterScan();
       })();
     }
   },
@@ -2035,23 +2435,104 @@ function openFirstWindow(first, wn, ui = { showGuide, showWhatsNew, saveUi }) {
 }
 
 // ------------------------------------------------------------------ start
+// What the first screen needs, all at once (none waits for another). A part that fails is left
+// empty and listed in `failed` ({key, label}), so the rest of the window still shows. No error
+// toast per part while booting: the boot notice says it once, so bootLoad asks quietly (load(true)).
+function bootParts() {
+  return [{ key: "info", label: "程式資訊", load: (quiet) => caller(quiet)("info") },
+    { key: "config", label: "設定", load: (quiet) => caller(quiet)("get_config") },
+    { key: "steam", label: "Steam 登入狀態", load: refreshSteam },
+    { key: "state", label: "檢查狀態", load: refreshState },
+    { key: "deals", label: "特價清單", load: loadDeals }];
+}
+async function bootLoad() {
+  const parts = bootParts();
+  const done = await Promise.allSettled(parts.map((p) => p.load(true)));
+  const failed = parts.filter((_, i) => done[i].status === "rejected" || done[i].value === false)
+    .map(({ key, label }) => ({ key, label }));
+  const value = (key) => { const r = done[parts.findIndex((p) => p.key === key)]; return r.status === "fulfilled" ? r.value : null; };
+  return { info: value("info"), config: value("config"), failed };
+}
+
+// "讀不到" + labels, with a space where Chinese meets a Latin word (讀不到 Steam 登入狀態).
+function cantRead(labels) {
+  const what = labels.join("、");
+  return `讀不到${/^[A-Za-z0-9]/.test(what) ? " " : ""}${what}`;
+}
+// What to tell the user when bootLoad left something out: null when all is well. fatal: without
+// the program info or the settings no page can be drawn. A broken config.toml is already
+// explained by the red banner (refreshState), so its follow-on failures are not repeated.
+function bootTrouble(failed, configError) {
+  const fatal = failed.some((f) => f.key === "info" || f.key === "config");
+  if (!failed.length || (!fatal && configError)) return null;
+  const what = cantRead(failed.map((f) => f.label));
+  return { fatal, keys: failed.map((f) => f.key), text: fatal
+    ? `${what}。請按「重新載入」再試一次；一直這樣的話，請在右下角系統匣的 NekoRadar 貓咪圖示按右鍵，選「結束」，再重新開啟。`
+    : `${what}，這部分先空著，其他功能照常可以用。按「重新載入」可以再試一次。` };
+}
+function showBootTrouble(t) {
+  S.bootTrouble = t;
+  // fatal: the one thing to do on the page, so the main button; in the notice a small one beside the text
+  const reload = h("button", { class: t.fatal ? "btn primary" : "btn small", onclick: () => location.reload() }, "重新載入");
+  if (t.fatal) {  // no page can be drawn: the page is just this message, and nothing else works
+    $("#boot-notice").hidden = true;
+    $("#view").replaceChildren(h("div", { class: "boot-fatal", role: "alert" },
+      h("b", {}, "NekoRadar 現在沒辦法顯示"), h("p", {}, t.text), h("div", {}, reload)));
+    $("#scan-btn").disabled = true;
+    $$(".nav").forEach((n) => { n.setAttribute("aria-disabled", "true"); n.tabIndex = -1; });
+    document.body.classList.add("boot-failed");
+    return;
+  }
+  const box = $("#boot-notice");
+  box.replaceChildren(h("div", { class: "msg" }, t.text), reload);
+  box.hidden = false;
+}
+// A part that failed at start has loaded after all (the 30-second refresh, 重新載入 on the deals
+// page...): take it off the notice, and hide the notice once nothing is left.
+function bootRecovered(key) {
+  const t = S.bootTrouble;
+  if (!t || t.fatal || !t.keys.includes(key)) return;
+  const rest = bootParts().filter((p) => p.key !== key && t.keys.includes(p.key));
+  if (!rest.length) { S.bootTrouble = null; $("#boot-notice").hidden = true; return; }
+  showBootTrouble(bootTrouble(rest, null));
+}
+// The 30-second refresh also tries the parts the notice still lists again (the check state is
+// refreshState's own), quietly: the notice already says they are missing. A part that loads now
+// takes itself off the notice (bootRecovered) and its page is drawn again.
+async function retryBootParts() {
+  const t = S.bootTrouble;
+  const again = !t || t.fatal ? [] : bootParts().filter((p) => p.key !== "state" && t.keys.includes(p.key));
+  if (!again.length) return;
+  const ok = await Promise.all(again.map((p) => p.load(true).catch(() => false)));
+  const back = again.filter((_, i) => ok[i]).map((p) => p.key);
+  if (!back.length) return;
+  if (back.includes("deals")) updateBadge();
+  if (S.view === "deals") rerenderDeals();
+  else if (S.view === "settings" || (S.view === "rules" && back.includes("deals"))) rerender();
+}
+function refreshTick() {
+  if (document.hidden) return;
+  refreshState();
+  retryBootParts();
+}
+
 async function boot() {
   $$("[data-icon]").forEach((i) => i.append(icon(i.dataset.icon)));
   $("#scan-btn").prepend(icon("refresh"));
   $$(".nav").forEach((n) => { n.tabIndex = 0; n.setAttribute("data-click", ""); n.title = n.textContent.trim(); });
   $$(".nav").forEach((n) => n.addEventListener("click", () => setView(n.dataset.view)));
   $("#scan-btn").addEventListener("click", () => startScan());
-  S.info = await call("info");
-  const c = await call("get_config");
-  S.config = c.config; S.ui = c.ui;
+  const loaded = await bootLoad();
+  S.info = loaded.info;
+  if (loaded.config) { S.config = loaded.config.config; S.ui = loaded.config.ui; }
   applyTheme();
-  await refreshSteam();
-  await refreshState();
-  await loadDeals();
+  const trouble = bootTrouble(loaded.failed, S.state?.config_error);
+  if (trouble) showBootTrouble(trouble);
+  if (trouble?.fatal) return;  // the pages need both; the notice says what to do
   updateBadge();
   setView("deals");
-  setInterval(() => { if (!document.hidden) refreshState(); }, 30000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshState(); });
+  setInterval(refreshTick, 30000);
+  document.addEventListener("visibilitychange", refreshTick);
   // First run: the guide. After an update: this version's notes, once (changelog.should_show).
   let wn = null;
   try { wn = await window.pywebview.api.whats_new(); } catch {}

@@ -8,7 +8,6 @@ from __future__ import annotations
 import copy
 import functools
 import logging
-import shutil
 import tempfile
 import threading
 import time
@@ -18,7 +17,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-from .. import AUTHOR, HOMEPAGE, __version__, autostart, epic_owned, local_steam, qr, registry, selfupdate, tomlw
+from .. import AUTHOR, HOMEPAGE, __version__, attention, autostart, epic_owned, local_steam, paths, qr, registry, selfupdate, tomlw
 from ..config import DEFAULT_SETTINGS, ConfigError, builtin_about, builtin_sources, load
 from ..engine import App
 from ..models import Deal
@@ -303,7 +302,19 @@ class Api:
 
     @safe
     def steam_logout(self) -> bool:
-        self._c.steam().logout()
+        steam = self._c.steam()
+        try:  # who was signed in, for the 紀錄 line (asked before logout forgets it)
+            st = steam.status()
+        except Exception:  # damaged saved data must not keep the sign-in from being cleared
+            log.exception("steam_logout: status")
+            st = {}
+        steam.logout()
+        if st.get("logged_in"):
+            name = st.get("account_name") or ""
+            try:
+                self._c.store.log_event("info", "steam", f"已登出 Steam{f'：{name}' if name else ''}")
+            except Exception:  # signed out all the same: only the line is missing
+                log.exception("steam_logout: log_event")
         return True
 
     @safe
@@ -396,7 +407,7 @@ class Api:
             raise ValueError("這筆紀錄的格式不對")
         title = next((m["title"] for m in app.epic_owned.manual() if m["key"] == key), key)
         if app.epic_owned.unmark_ids(*pair):
-            app.store.log_event("info", "epic", f"{epic_owned.book_title(title)}（Epic）：取消已擁有的標記")
+            app.store.log_event("info", "epic", f"{epic_owned.book_title(title)}（Epic）：取消已擁有的標記", tag="other")
         return {"ok": True, "rev": app.epic_owned.rev()}
 
     @safe
@@ -405,7 +416,7 @@ class Api:
         app = self._c.require_app()
         n = app.epic_owned.clear_manual()
         if n:
-            app.store.log_event("info", "epic", f"清除了 {n} 款 Epic 遊戲的已擁有標記")
+            app.store.log_event("info", "epic", f"清除了 {n} 款 Epic 遊戲的已擁有標記", tag="other")
         return {"removed": n, "rev": app.epic_owned.rev()}
 
     @safe
@@ -494,8 +505,23 @@ class Api:
         return {"ok": True}
 
     @safe
-    def events(self, limit: int = 200) -> list[dict[str, Any]]:
-        return self._c.require_app().store.events(limit)
+    def events(self, limit: int = 200, show: str = "all", q: str = "") -> list[dict[str, Any]]:
+        return self._c.require_app().store.events(int(limit), str(show or "all"), str(q or "")[:100], checks=True)
+
+    @safe
+    def event_counts(self, q: str = "") -> dict[str, Any]:
+        # wrapped: a bare {"error": 3} would read as a failed call on the page
+        return {"counts": self._c.require_app().store.event_counts(str(q or "")[:100])}
+
+    @safe
+    def attention(self) -> dict[str, Any]:
+        """What only the user can do (紀錄 page's 「需要你處理」): see nekoradar.attention."""
+        return {"items": attention.pending(self._c.require_app().store, self._c.steam())}
+
+    @safe
+    def attention_dismiss(self, item_id: str) -> dict[str, Any]:
+        """「知道了」 on one of them; remembered in the database."""
+        return {"ok": attention.dismiss(self._c.require_app().store, self._c.steam(), str(item_id or ""))}
 
     @safe
     def forget_notified(self, rule: str | None = None) -> dict[str, Any]:
@@ -550,7 +576,7 @@ def validate_text(text: str) -> None:
 
 def backup(path: Path) -> None:
     if path.exists():
-        shutil.copyfile(path, path.with_suffix(".toml.bak"))
+        paths.write_atomic(path.with_suffix(".toml.bak"), path.read_bytes())
 
 
 def dump(raw: dict[str, Any]) -> str:

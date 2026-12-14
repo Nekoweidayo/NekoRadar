@@ -55,12 +55,12 @@ class History:
             try:
                 data = self.http.get_json(f"{base}/steam/{cc}/{int(appid)}.json")
             except HttpError as e:
-                if e.status != 404:
+                if e.status != 404 and e.kind != "bad_body":  # bad_body: a damaged file, like none
                     log.info("shared history unavailable: %s", e)
                     if e.status is None:
                         self._went_offline()
                     return []
-                data = {}  # not recorded yet
+                data = {}  # not recorded yet (or not readable)
             except ValueError:
                 data = {}
             self.store.put(cache_key, data)

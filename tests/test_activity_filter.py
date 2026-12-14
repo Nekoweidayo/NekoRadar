@@ -223,6 +223,26 @@ class PageApi(unittest.TestCase):
         self.assertEqual([(e["kind"], e["hit"]) for e in api.events(300, "error", "")], [("notify", False), ("source", True)])
         self.assertEqual([(e["kind"], e["hit"]) for e in api.events(300, "all", "hades")], [("notify", True), ("source", False)])
         self.assertEqual(len(api.events(300, None, None)), 2)
+
+    def test_data_comes_read_not_as_json_text_under_a_filter(self):
+        # the lines a filter or search sends (and the rest of their checks) carry data as list/dict,
+        # the way 「全部」 does: app.js reads e.data[0].reason, e.data.found and so on
+        from types import SimpleNamespace
+        from nekoradar.gui.api import Api
+        s = Store(":memory:")
+        self.addCleanup(s.close)
+        with s.check_run():
+            s.log_event("error", "claim", "自動領取《Hades》（Steam）：失敗。Steam 拒絕",
+                        [{"key": "steam:1", "title": "Hades", "result": "failed", "reason": "Steam 拒絕"}])
+            s.log_event("info", "source", "檢查「Steam 特價」：找到 3 款", {"found": 3, "source": "Steam 特價"})
+        api = Api(SimpleNamespace(require_app=lambda: SimpleNamespace(store=s)))
+        for show, q in (("error", ""), ("all", "hades"), ("error", "hades"), ("all", "")):
+            evs = api.events(300, show, q)
+            self.assertEqual(len(evs), 2, (show, q))
+            for e in evs:
+                self.assertIsInstance(e["data"], (list, dict), (show, q, e["message"]))
+            claim = next(e for e in evs if e["kind"] == "claim")
+            self.assertEqual(claim["data"][0]["reason"], "Steam 拒絕")
         self.assertEqual(api.events(300, "all", "x" * 500), [])        # long searches are cut, not an error
 
 

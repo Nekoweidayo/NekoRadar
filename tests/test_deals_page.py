@@ -227,6 +227,22 @@ class DealsPage(unittest.TestCase):
         self.assertEqual(got["after"], ["Game 0"])                              # the list was drawn again, filtered
         self.assertEqual(got["sorted"], "price_final")
 
+    def test_changing_the_order_redraws_the_list_in_that_order(self):
+        deals = [deal(key=f"steam:{i}", title=f"Game {i}", discount_pct=90 - i, price_final=50 + (i * 37) % 100) for i in range(4)]
+        got = deals_page(f"""S.deals = {json.dumps(deals, ensure_ascii=False)};
+            const root = VIEWS.deals();
+            const grid = root.all((k) => k.attrs.id === "deal-grid" || k.id === "deal-grid")[0];
+            const titles = () => cls(grid, "title").map(text);
+            const before = titles();
+            const sort = root.all((k) => k.tag === "select" && k.attrs["aria-label"] === "排序")[0];
+            sort.on.change({{ target: {{ value: "price_final" }} }});
+            const cheap = titles();
+            sort.on.change({{ target: {{ value: "-discount_pct" }} }});
+            done({{ before, cheap, back: titles() }});""")
+        self.assertEqual(got["before"], ["Game 0", "Game 1", "Game 2", "Game 3"])      # biggest discount first
+        self.assertEqual(got["cheap"], ["Game 0", "Game 3", "Game 1", "Game 2"])       # NT$50, 61, 87, 124
+        self.assertEqual(got["back"], got["before"])
+
     def test_the_small_cards_setting_reaches_every_card(self):
         got = deals_page(f"""S.deals = {json.dumps(self.deals(3), ensure_ascii=False)};
             const draw = () => VIEWS.deals().all((k) => k.className.split(" ").includes("card")).map((c) => c.className.trim());

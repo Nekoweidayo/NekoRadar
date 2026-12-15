@@ -127,7 +127,7 @@ class FilterPanel(unittest.TestCase):
         self.assertNotIn("pills(", view)                 # the chips are inside the panel only
         self.assertEqual(view.count("select("), 1)       # the one dropdown outside it: the order
         self.assertIn("select(f.sort, SORTS,", view)
-        self.assertIn('Object.assign(S.f, FILTER_DEFAULTS, { q: "", tags: [] }); rerender();', jsrun.function("fillGrid"))
+        self.assertIn('Object.assign(S.f, FILTER_DEFAULTS, { q: "", tags: [], tagQ: "" }); rerender();', jsrun.function("fillGrid"))
 
 
 @unittest.skipUnless(jsrun.NODE, "Node.js is not installed")

@@ -90,7 +90,7 @@ class TagColumn(unittest.TestCase):
             done({ cleared, empty, fill: jsrun_fill });""".replace("jsrun_fill", "0"))
         self.assertEqual(got["cleared"], [[], 5, False])
         self.assertEqual(got["empty"], 1)                                     # nothing has both: 清除篩選 is offered
-        self.assertIn('Object.assign(S.f, FILTER_DEFAULTS, { q: "", tags: [] })', jsrun.function("fillGrid"))
+        self.assertIn('Object.assign(S.f, FILTER_DEFAULTS, { q: "", tags: [], tagQ: "" })', jsrun.function("fillGrid"))
 
     def test_fourteen_shown_until_all_are_asked_for_picked_ones_stay(self):
         many = [game(i, [f"標籤{i:02d}"] * 1 + ["共同"]) for i in range(20)]
@@ -191,23 +191,48 @@ class TagSearch(unittest.TestCase):
     def test_nothing_matches_says_so_and_hides_the_more_link(self):
         many = [game(i, [f"標籤{i:02d}", "共同"]) for i in range(20)]
         got = run(many, """const root = page(); const before = !!link(root, "全部");
-            type(root, "xyz"); const none = cls(root, "tb-none").map(text);
+            const box1 = cls(root, "tb-none")[0]; const hiddenFirst = box1.hidden;
+            type(root, "xyz"); const none = cls(root, "tb-none").filter((k) => !k.hidden).map(text);
             const more = !!link(root, "全部"); type(root, "1"); const ones = shownTags(root);
-            done({ before, none, more, ones, gone: cls(root, "tb-none").length, role: none.length });""")
+            done({ before, none, more, ones, gone: cls(root, "tb-none").filter((k) => !k.hidden).length,
+                   same: cls(root, "tb-none")[0] === box1, hiddenFirst, role: box1.attrs.role });""")
         self.assertTrue(got["before"])
         self.assertEqual(got["none"], ["沒有符合「xyz」的標籤"])
         self.assertFalse(got["more"])                                        # searching lists every match already
         self.assertEqual(got["ones"], ["標籤01", "標籤10", "標籤11", "標籤12", "標籤13", "標籤14", "標籤15", "標籤16", "標籤17", "標籤18", "標籤19"])
         self.assertEqual(got["gone"], 0)
+        self.assertTrue(got["same"])                                         # one live region, only its text changes
+        self.assertTrue(got["hiddenFirst"])
+        self.assertEqual(got["role"], "status")
 
     def test_the_search_is_kept_when_the_page_is_drawn_again(self):
         got = run(DEALS, """const root = page(); type(root, "rogue"); const again = page();
             done([box(again).attrs.value, shownTags(again)]);""")
         self.assertEqual(got, ["rogue", ["Roguelike"]])
 
+    def test_picked_ones_that_do_not_match_are_set_apart_by_a_line(self):
+        got = run(DEALS, """const root = page(); chip(root, "獨立").click(); chip(root, "Roguelike").click();
+            type(root, "rog");
+            const kids = cls(root, "tb-chips")[0].children.map((k) => k.className.includes("tb-sep") ? "|" : k.kids[0].text);
+            type(root, ""); const plain = cls(root, "tb-sep").length;
+            type(root, "獨"); const onlyPicked = [cls(root, "tb-sep").length, cls(root, "tb-none")[0].hidden];
+            done({ kids, plain, onlyPicked, role: (cls(root, "tb-sep")[0] || { attrs: {} }).attrs.role });""")
+        self.assertEqual(got["kids"], ["獨立", "|", "Roguelike"])           # Roguelike matches: below the line, still picked
+        self.assertEqual(got["plain"], 0)
+        self.assertEqual(got["onlyPicked"], [1, True])                       # only a picked one matches: no 「沒有符合」
+
+    def test_a_tag_pressed_within_the_pause_keeps_what_was_typed(self):
+        got = run(DEALS, """const root = page(); box(root).value = "rog";   // typed, the pause not over yet
+            chip(root, "動作").click();
+            done([box(root).attrs.value, S.f.tagQ, shownTags(root)]);""")
+        self.assertEqual(got, ["rog", "rog", ["動作", "Roguelike"]])
+
+    def test_clear_filters_also_empties_the_tag_search(self):
+        self.assertIn('Object.assign(S.f, FILTER_DEFAULTS, { q: "", tags: [], tagQ: "" })', jsrun.function("fillGrid"))
+
     def test_typing_waits_for_a_pause(self):
         src = jsrun.function("tagBar")
-        self.assertIn('q.addEventListener("input", debounce(() => search(q.value), 120));', src)
+        self.assertIn('q.addEventListener("input", debounce(() => { if (q.isConnected !== false) search(q.value); }, 120));', src)
 
     def test_new_data_keeps_what_is_typed_and_the_focus(self):
         src = jsrun.function("rerenderDeals")
@@ -241,14 +266,14 @@ class CardTagReveal(unittest.TestCase):
         self.assertIn("Roguelike", got["shown"])
         self.assertEqual(got["flashed"], ["Roguelike"])
 
-    def test_dropped_from_a_card_a_rare_tag_is_searched_for(self):
+    def test_dropped_from_a_card_a_rare_tag_does_not_fill_the_box(self):
         many = [game(i, ["共同", f"標籤{i:02d}"]) for i in range(20)]
         got = run(many, f"""S.f.tags = ["標籤19"]; const root = page(); type(root, "共");
             {self.card_tag("root", "Game 19", "標籤19")}
             done({{ q: S.f.tagQ, shown: shownTags(root), flashed: flashed(root), picked: S.f.tags }});""")
-        self.assertEqual(got["q"], "標籤19")                                 # not among the 14 shown: its name is searched
-        self.assertEqual(got["shown"], ["標籤19"])
-        self.assertEqual(got["flashed"], ["標籤19"])
+        self.assertEqual(got["q"], "共")                                     # taken off: the search is left as it was
+        self.assertEqual(got["shown"], ["共同"])
+        self.assertEqual(got["flashed"], [])
         self.assertEqual(got["picked"], [])
 
     def test_what_the_box_must_hold(self):
@@ -258,8 +283,8 @@ class CardTagReveal(unittest.TestCase):
                   tagQueryFor("動作", all, [], "動", false), tagQueryFor("稀有", all, [], "rog", false),
                   tagsShown(all, ["稀有"], "ROG", false), tagsShown(all, [], "", false)]);"""]))
         self.assertEqual(got[:4], ["", "", "動", ""])
-        self.assertEqual(got[4], ["稀有", "Roguelike"])
-        self.assertEqual(got[5], ["動作", "Roguelike", "稀有"])
+        self.assertEqual(got[4], {"tags": ["稀有", "Roguelike"], "apart": 1, "matches": 1})
+        self.assertEqual(got[5], {"tags": ["動作", "Roguelike", "稀有"], "apart": 0, "matches": 3})
 
 
 if __name__ == "__main__":

@@ -149,7 +149,8 @@ a { color: inherit; text-decoration: none; }
     radial-gradient(4.0px 4.0px at 271px 241px, var(--snow) 50%, transparent 55%),
     radial-gradient(2.0px 2.0px at 23px 211px, var(--snow-2) 50%, transparent 55%),
     linear-gradient(180deg, var(--snow-sky), var(--bg) 85%);
-  background-size: auto, 223px 197px, 223px 197px, 307px 283px, 307px 283px, 389px 331px, 389px 331px, auto;
+  /* every layer its own tile, sizes that do not line up, so no rows of flakes show */
+  background-size: auto, 223px 197px, 263px 229px, 307px 283px, 347px 311px, 389px 331px, 431px 367px, auto;
 }
 /* the user's own picture (app.js sets --bg-image), dimmed so the text on it stays readable */
 [data-bg="custom"] #backdrop { background: linear-gradient(var(--bg-dim), var(--bg-dim)), var(--bg-image) center / cover no-repeat, var(--bg); }
@@ -363,7 +364,10 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
 .tb-clear:hover { background: var(--hover); color: var(--text); }
 .tb-clear[hidden] { display: none; }
 .tb-clear svg.ic { width: 14px; height: 14px; }
-.tb-none { padding: 2px 0 4px; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.tb-none { padding: 0 8px; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.tb-none[hidden] { display: none; }
+/* searching: the picked tags that do not match, a thin line, then the matches */
+.tb-sep { flex: none; height: 1px; margin: 4px 6px; background: var(--line-strong); }
 /* a tag pressed on a card: flashed where it is in the column */
 .tchip.flash { animation: tflash 1.4s ease-out forwards; }
 @media (prefers-reduced-motion: reduce) { .tchip.flash { box-shadow: inset 0 0 0 2px var(--text); } }   /* no fade: a plain ring while it lasts */
@@ -678,6 +682,7 @@ button.game:hover, button.game:focus-visible { color: var(--text); text-decorati
   .tagbar { max-height: none; flex-direction: column; align-items: stretch; }
   .tb-chips { flex-direction: row; flex-wrap: wrap; gap: 6px; max-height: 108px; overflow: auto; }
   .tchip { width: auto; height: 30px; border: 1px solid var(--line-strong); border-radius: 999px; }
+  .tb-sep { width: 1px; height: 22px; margin: 4px 2px; align-self: center; }
   .tb-end { flex-direction: row; justify-content: flex-start; padding: 0 6px; }
 }
 @media (max-width: 620px) {

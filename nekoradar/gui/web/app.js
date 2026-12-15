@@ -379,16 +379,23 @@ function toggleTag(t, reveal) {
 const tagKey = (s) => String(s || "").normalize("NFKC").toLowerCase().trim();
 // The tags the column lists, in order: the picked ones first (always), then the ones the search
 // matches (all of them), or with no search the most common ones (TAGS_SHOWN, or all after 「全部」).
+// While searching, the picked ones that do not match come first (`apart` of them, a thin line under
+// them), then every match, picked or not, in the usual order.
 function tagsShown(all, picked, q, allTags) {
   const k = tagKey(q);
-  const rest = k ? all.filter(([t]) => tagKey(t).includes(k)) : all.slice(0, allTags ? all.length : TAGS_SHOWN);
-  return [...picked, ...rest.map(([t]) => t).filter((t) => !picked.includes(t))];
+  if (!k) {
+    const top = all.slice(0, allTags ? all.length : TAGS_SHOWN).map(([t]) => t).filter((t) => !picked.includes(t));
+    return { tags: [...picked, ...top], apart: 0, matches: top.length + picked.length };
+  }
+  const hits = all.map(([t]) => t).filter((t) => tagKey(t).includes(k));
+  const other = picked.filter((t) => !hits.includes(t));
+  return { tags: [...other, ...hits], apart: other.length, matches: hits.length };
 }
-// What the search box has to hold for tag t to be in the column: unchanged when it is there already,
-// empty when the search is what hides it, else the tag's own name (it is not among the common ones).
+// What the search box holds after tag t was pressed on a card: emptied when the search hides it
+// (only a tag taken off can be hidden: a picked one is always listed), else left as it is.
 function tagQueryFor(t, all, picked, q, allTags) {
-  if (tagsShown(all, picked, q, allTags).includes(t)) return q;
-  return q && tagsShown(all, picked, "", allTags).includes(t) ? "" : t;
+  if (!q || tagsShown(all, picked, q, allTags).tags.includes(t)) return q;
+  return tagsShown(all, picked, "", allTags).tags.includes(t) ? "" : q;
 }
 // The tag bar's content; null when no Steam deal has tags. Picked tags stay in view, at the top, even
 // when they are not among the most common ones or the search does not match them. The number beside a
@@ -400,28 +407,33 @@ function tagBar(list) {
   const n = new Map();
   for (const d of list) for (const t of d.tags) n.set(t, (n.get(t) || 0) + 1);
   const chips = h("div", { class: "tb-chips" }), end = h("div", { class: "tb-end" });
+  const none = h("div", { class: "tb-none", role: "status", hidden: true });   // one live region: only its text changes
   const q = h("input", { type: "search", class: "tb-q", placeholder: "搜尋標籤", value: f.tagQ || "", autocomplete: "off",
     spellcheck: "false", "aria-label": "搜尋 Steam 標籤" });
   const clear = h("button", { type: "button", class: "tb-clear", title: "清除標籤搜尋", "aria-label": "清除標籤搜尋", hidden: !f.tagQ }, icon("x"));
   const fill = () => {
-    const shown = tagsShown(all, picked, f.tagQ, f.allTags), searching = !!tagKey(f.tagQ);
+    const { tags: shown, apart, matches } = tagsShown(all, picked, f.tagQ, f.allTags), searching = !!tagKey(f.tagQ);
     clear.hidden = !f.tagQ;
-    chips.replaceChildren(...shown.map((t) => {
+    const chip = (t) => {
       const on = picked.includes(t), count = n.get(t) || 0;
       return h("button", { type: "button", class: `tchip ${on ? "on" : ""}${count ? "" : " zero"}`, "aria-pressed": String(on), "data-tag": t,
         disabled: !on && !count, "aria-label": `${t}，${count} 款`, onclick: () => toggleTag(t) },
         t, h("small", { "aria-hidden": "true" }, String(count)));
-    }));
-    const none = searching && shown.length === picked.length;   // nothing besides the picked ones matches
+    };
+    const sep = apart && matches ? [h("div", { class: "tb-sep", role: "separator" })] : [];
+    chips.replaceChildren(...shown.slice(0, apart).map(chip), ...sep, ...shown.slice(apart).map(chip));
+    const nothing = searching && !matches;   // no tag at all has it (picked ones that match count as matches)
+    none.textContent = nothing ? `沒有符合「${f.tagQ.trim()}」的標籤` : "";
+    none.hidden = !nothing;
     end.replaceChildren(...[
-      none ? h("div", { class: "tb-none", role: "status" }, `沒有符合「${f.tagQ.trim()}」的標籤`) : null,
       !searching && all.length > TAGS_SHOWN ? h("button", { type: "button", class: "linkish muted", "aria-expanded": String(!!f.allTags),
         onclick: () => { f.allTags = !f.allTags; S.tagsChanged?.(); } }, f.allTags ? "收起" : `全部 ${all.length} 個標籤`) : null,
       picked.length ? h("button", { type: "button", class: "linkish", onclick: () => { f.tags = []; S.tagsChanged?.(); } }, "清除標籤") : null,
     ].filter(Boolean));
   };
   const search = (v) => { if (q.value !== v) q.value = v; if ((f.tagQ || "") !== v) { f.tagQ = v; fill(); } };
-  q.addEventListener("input", debounce(() => search(q.value), 120));
+  // a pause after typing; a box the column has been drawn again without by then (a tag pressed) is done
+  q.addEventListener("input", debounce(() => { if (q.isConnected !== false) search(q.value); }, 120));
   q.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || !q.value) return;   // an empty box leaves Esc to the page (it closes the details)
     e.preventDefault(); e.stopPropagation(); search("");
@@ -431,7 +443,7 @@ function tagBar(list) {
   return h("div", { class: "tagbar", role: "group", "aria-label": "Steam 標籤篩選" },
     h("span", { class: "tb-label" }, icon("tag"), "Steam 標籤"),
     h("div", { class: "tb-search" }, icon("search"), q, clear),
-    chips, end);
+    chips, none, end);
 }
 
 // One giveaway in the list at the top of the deals page, a row: picture, name, 「Steam・剩 2 天」,
@@ -608,6 +620,8 @@ VIEWS.deals = () => {
   let flashing = null;
   S.tagsChanged = (reveal) => {
     const was = document.activeElement?.dataset?.tag;
+    const box = tags.querySelector("input");   // typed within the pause: what the box shows is the search
+    if (box) f.tagQ = box.value || "";
     if (reveal) f.tagQ = tagQueryFor(reveal, steamTags(), f.tags || [], f.tagQ || "", f.allTags);
     redraw();
     const chip = (t) => [...tags.querySelectorAll("[data-tag]")].find((b) => b.dataset.tag === t);
@@ -683,7 +697,7 @@ function fillGrid(grid, root, more = false) {
   gridNow = { grid, list, row };
   grid.replaceChildren(...(list.length ? cards
     : [h("div", { class: "empty", style: { gridColumn: "1/-1" } }, h("b", {}, "沒有符合篩選條件的特價"),
-        h("button", { class: "btn", onclick: () => { Object.assign(S.f, FILTER_DEFAULTS, { q: "", tags: [] }); rerender(); } }, "清除篩選"))]));
+        h("button", { class: "btn", onclick: () => { Object.assign(S.f, FILTER_DEFAULTS, { q: "", tags: [], tagQ: "" }); rerender(); } }, "清除篩選"))]));
   const c = $("#deal-count", root || document);
   const total = S.deals.filter((d) => !d.free_to_keep).length;
   if (c) c.textContent = list.length === total ? `${total} 款` : `顯示 ${list.length} 款，共 ${total} 款`;

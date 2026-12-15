@@ -345,5 +345,46 @@ class SettingsRowTest(unittest.TestCase):
         self.assertEqual(got, {"asked": [], "saved": [{"background": "custom"}]})
 
 
+class DrawnBackgroundsTest(unittest.TestCase):
+    """設定 → 外觀 → 背景 has drawn ones besides 星空: CSS gradients on the one fixed layer, no picture
+    file, no animation, made for both themes."""
+    DRAWN = ["stars", "aurora", "nebula", "waves", "grid", "snow"]
+
+    def setUp(self):
+        import re
+        self.re = re
+        web = jsrun.APP_JS.parent
+        self.css = re.sub(r"/\*.*?\*/", "", (web / "style.css").read_text(encoding="utf-8"), flags=re.S)
+
+    def test_the_list_and_what_the_window_accepts_agree(self):
+        src = jsrun.source()
+        got = jsrun.run("\n".join([jsrun.const("BACKGROUNDS", src), jsrun.const("bgKind", src),
+                                   "done([BACKGROUNDS, BACKGROUNDS.map(([k]) => bgKind({ background: k })), bgKind({ background: 'nope' })]);"]))
+        keys = [k for k, _ in got[0]]
+        self.assertEqual(keys, self.DRAWN + ["plain", "custom"])
+        self.assertEqual([n for _, n in got[0]], ["星空", "極光", "星雲", "漸層波紋", "幾何網格", "雪夜", "純色", "自訂圖片"])
+        self.assertEqual(got[1], keys)                                       # each one picked is the one shown
+        self.assertEqual(got[2], "stars")
+
+    def test_each_is_gradients_on_the_fixed_layer_only(self):
+        for kind in self.DRAWN:
+            m = self.re.search(r'\[data-bg="%s"\] #backdrop \{([^}]*)\}' % kind, self.css)
+            self.assertIsNotNone(m, kind)
+            rule = m.group(1)
+            self.assertIn("gradient(", rule, kind)
+            for banned in ("url(", "animation", "filter", "fixed"):         # no picture, nothing moving or blurred
+                self.assertNotIn(banned, rule, kind)
+        self.assertRegex(self.css, r"#backdrop \{ position: fixed; inset: 0; z-index: 0; pointer-events: none; contain: strict;")
+        self.assertFalse(self.re.search(r"\[data-bg=\"(aurora|nebula|waves|grid|snow)\"\] (?!#backdrop)", self.css))   # nothing else changes
+
+    def test_their_colours_are_set_for_both_themes(self):
+        blocks = {t: self.re.search(r'\[data-theme="%s"\]\s*\{([^}]*)\}' % t, self.css).group(1) for t in ("dark", "light")}
+        used = set(self.re.findall(r"var\((--(?:au|neb|wave|grid|snow)[\w-]*)\)", self.css))
+        self.assertGreater(len(used), 10)
+        for theme, block in blocks.items():
+            missing = [v for v in used if v + ":" not in block]
+            self.assertEqual(missing, [], theme)
+
+
 if __name__ == "__main__":
     unittest.main()

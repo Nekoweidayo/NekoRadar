@@ -34,8 +34,10 @@ class WhereTheAccentGoes(unittest.TestCase):
         self.assertEqual(strays, [])
 
     def test_it_is_still_used_where_it_should_be(self):
-        for selector in (".btn.primary", ".nav.active", ".linkish", ".tchip.on", ".ctag.on", "#scan-progress .bar i"):
+        for selector in (".btn.primary", ".nav.active", ".tchip.on", ".ctag.on", "#scan-progress .bar i"):
             self.assertIn("var(--accent)", body(selector), selector)
+        for selector in (".linkish", ".nav.active i"):                       # as text: the readable shade of it
+            self.assertIn("var(--accent-text)", body(selector), selector)
 
     def test_a_game_name_is_in_the_text_colour(self):
         self.assertNotIn("color", body(".card .title"))                      # the card's own colour: --text
@@ -60,10 +62,68 @@ class WhereTheAccentGoes(unittest.TestCase):
         self.assertNotIn('"tagline accent"', src)
         self.assertNotIn('chipline ${n ? "accent"', src)
 
-    def test_light_theme_links_keep_their_extra_contrast(self):
-        light = body('[data-theme="light"] .linkish:not(.muted), [data-theme="light"] .update-pill')
-        self.assertIn("var(--accent) 68%, #000", light)
+    def test_accent_text_is_the_readable_shade_on_both_themes(self):
+        self.assertIsNone(body('[data-theme="light"] .linkish:not(.muted), [data-theme="light"] .update-pill'))
+        self.assertIn("color: var(--accent-text)", body(".update-pill"))
 
+
+def theme_vars(theme):
+    block = re.search(r'\[data-theme="%s"\]\s*\{([^}]*)\}' % theme, CSS).group(1)
+    return dict(re.findall(r"(--[\w-]+):\s*([^;]+);", block))
+
+
+ACCENT_JS = ["ACCENTS", "hexRgb", "rgbHex", "mixRgb", "PANELS"]
+
+
+def accent_colors(cases):
+    src = jsrun.source()
+    return jsrun.call([*[jsrun.const(c, src) for c in ACCENT_JS], *[jsrun.function(f, src) for f in ("luminance", "contrast", "accentColors")],
+                       """const check = (a, th) => { const v = accentColors(a, th), A = hexRgb(a), c = (x, y) => contrast(hexRgb(x), hexRgb(y));
+                            return [c(v["--on-accent"], a), c(v["--on-accent"], v["--accent-hover"]),
+                                    Math.min(...PANELS[th].map((p) => c(v["--accent-text"], p)))]; };"""], "check", cases)
+
+
+@unittest.skipUnless(jsrun.NODE, "Node.js is not installed")
+class ColoursThatGoWithTheAccent(unittest.TestCase):
+    """The text on the accent, the main button under the mouse and the accent as text are worked out
+    from the accent in use (not a fixed white), and every one reads (WCAG 4.5:1)."""
+
+    def test_every_accent_reads_on_both_themes(self):
+        src = jsrun.source()
+        six = re.search(r'^const ACCENTS = \[(.*)\];', src, re.M).group(1).replace('"', "").split(", ")
+        odd = ["#ffffff", "#000000", "#777777", "#808080", "#ffff00", "#0000ff", "#3050a0", "#ff0000", "#00ff00", "#5a5a5a", "#e0e0e0"]
+        import random
+        rnd = random.Random(21)
+        some = ["#%06x" % rnd.randrange(0x1000000) for _ in range(120)]
+        cases = [[a, th] for a in six + odd + some for th in ("dark", "light")]
+        for (a, th), (on, hover, text) in zip(cases, accent_colors(cases)):
+            self.assertGreaterEqual(on, 4.5, (a, th, "text on the accent"))
+            self.assertGreaterEqual(hover, 4.5, (a, th, "text on the button under the mouse"))
+            self.assertGreaterEqual(text, 4.5, (a, th, "the accent as text"))
+
+    def test_the_panels_it_checks_against_are_the_themes_own(self):
+        src = jsrun.source()
+        panels = jsrun.run(jsrun.const("PANELS", src) + "\ndone(PANELS);")
+        for theme in ("dark", "light"):
+            v = theme_vars(theme)
+            self.assertEqual(panels[theme], [v["--bg"], v["--panel"], v["--panel-2"], v["--panel-3"]], theme)
+
+    def test_the_window_sets_them_with_the_accent(self):
+        apply = jsrun.function("applyTheme")
+        self.assertIn("accentColors(accent, theme)", apply)
+        self.assertNotIn('"#fff"', apply)
+        self.assertIn("var(--accent-hover)", body(".btn.primary:hover"))
+
+    def test_no_button_tag_or_badge_is_painted_a_fixed_white(self):
+        fixed = re.compile(r"(?<![\w-])color:\s*#fff\b|background:\s*#fff\b", re.I)
+        allowed = {".qr"}                                                    # a QR code must be scanned on white
+        strays = [sel for sel, b in rules() if fixed.search(b) and sel not in allowed]
+        self.assertEqual(strays, [])
+        self.assertIn("color: var(--on-bad)", body(".btn.danger-solid"))
+        self.assertIn("color: var(--on-gold)", body(".badge.free"))
+        self.assertIn("color: var(--text)", body(".thumb .mark span"))
+        for theme in ("dark", "light"):
+            self.assertIn("--on-bad", theme_vars(theme))
 
 if __name__ == "__main__":
     unittest.main()

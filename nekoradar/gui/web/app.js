@@ -177,17 +177,45 @@ function applyTheme() {
   const sys = S.info?.system_accent;
   const accent = ui.accent === "windows" && sys ? sys[theme] : /^#/.test(ui.accent || "") ? ui.accent : ACCENTS[0];
   root.style.setProperty("--accent", accent);
-  const [r, g, b] = [1, 3, 5].map((i) => parseInt(accent.slice(i, i + 2), 16));
-  root.style.setProperty("--on-accent", 0.299 * r + 0.587 * g + 0.114 * b > 160 ? "#111" : "#fff");
+  for (const [k, v] of Object.entries(accentColors(accent, theme))) root.style.setProperty(k, v);
   root.style.setProperty("--card-min", { compact: "200px", normal: "220px", large: "280px" }[ui.card_size || "normal"]);
   applyBackground();
 }
 
-// ---- the background: 星空 (the default, drawn by style.css), 純色, or the user's own picture, which
+// ---- colours that go with the accent, any accent (the six, Windows' own, or one typed in), checked
+// for contrast (WCAG): the text on it (4.5:1 at least, tinted with the accent when a dark one reads),
+// the main button under the mouse (moves away from its text, so it never reads worse), and the accent
+// as text on the panels (links, 有新版), made darker on the light theme / lighter on the dark one until it reads.
+const hexRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const rgbHex = (c) => "#" + c.map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, "0")).join("");
+const mixRgb = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));   // t of b, whole numbers as in the hex
+function luminance(c) {
+  const [r, g, b] = c.map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function contrast(a, b) {
+  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+}
+const PANELS = { dark: ["#0f0e17", "#17161f", "#1d1b27", "#272435"], light: ["#f5f4f9", "#ffffff", "#f7f8fa", "#eef0f4"] };
+function accentColors(accent, theme) {
+  const a = /^#[0-9a-f]{6}$/i.test(accent || "") ? hexRgb(accent) : hexRgb(ACCENTS[0]);
+  const white = [255, 255, 255], black = [0, 0, 0], ink = mixRgb(a, black, 0.86);   // a near-black of the accent's own hue
+  const best = contrast(ink, a) >= contrast(white, a) ? ink : white;
+  const pick = contrast(best, a) >= 4.5 ? best : contrast(white, a) >= contrast(black, a) ? white : black;
+  const away = pick === white ? black : white;   // the hover moves the fill away from its text
+  const panels = (PANELS[theme] || PANELS.dark).map(hexRgb), toward = theme === "light" ? black : white;
+  let text = a;
+  for (let t = 0.05; t <= 1 && panels.some((p) => contrast(text, p) < 4.5); t += 0.05) text = mixRgb(a, toward, t);
+  return { "--on-accent": rgbHex(pick), "--accent-hover": rgbHex(mixRgb(a, away, 0.12)), "--accent-text": rgbHex(text) };
+}
+
+// ---- the background: 星空 (the default) or another drawn one (style.css), 純色, or the user's own picture, which
 // gui/background.py has checked and shrunk and the data server hands out. A picture that cannot be
 // read shows the stars instead, and says so once.
-const BACKGROUNDS = [["stars", "星空"], ["plain", "純色"], ["custom", "自訂圖片"]];
-const bgKind = (ui) => (["plain", "custom"].includes(ui?.background) ? ui.background : "stars");
+// The drawn ones (星空 to 雪夜) are CSS gradients on one fixed layer (style.css), made for both themes.
+const BACKGROUNDS = [["stars", "星空"], ["aurora", "極光"], ["nebula", "星雲"], ["waves", "漸層波紋"], ["grid", "幾何網格"], ["snow", "雪夜"], ["plain", "純色"], ["custom", "自訂圖片"]];
+const bgKind = (ui) => (["aurora", "nebula", "waves", "grid", "snow", "plain", "custom"].includes(ui?.background) ? ui.background : "stars");
 let bgShown = { rev: null, url: null, warned: false };
 async function applyBackground() {
   const root = document.documentElement, ui = S.ui || {}, kind = bgKind(ui);
@@ -326,7 +354,7 @@ function dealCard(d, compact) {
       d.tags.length ? h("div", { class: "card-tags" }, d.tags.slice(0, 3).map((t) => {
         const on = !!S.f.tags?.includes(t);
         return h("button", { type: "button", class: `ctag ${on ? "on" : ""}`, "aria-pressed": String(on),
-          title: on ? `取消「${t}」標籤篩選` : `只看有「${t}」標籤的`, onclick: (e) => { e.stopPropagation(); toggleTag(t); } }, t);
+          title: on ? `取消「${t}」標籤篩選` : `只看有「${t}」標籤的`, onclick: (e) => { e.stopPropagation(); toggleTag(t, true); } }, t);
       })) : null));
 }
 
@@ -341,33 +369,69 @@ function steamTags() {   // [[tag, how many deals]], the order of the column; co
   return tagCount.list;
 }
 const TAGS_SHOWN = 14;   // the tag bar shows this many until 「全部 N 個標籤」 is pressed
-function toggleTag(t) {
+// From a card, `reveal` also brings the tag into view in the column (and flashes it there).
+function toggleTag(t, reveal) {
   const f = S.f;
   f.tags = f.tags?.includes(t) ? f.tags.filter((x) => x !== t) : [...(f.tags || []), t];
-  S.tagsChanged?.();
+  S.tagsChanged?.(reveal ? t : null);
 }
-// The tag bar's content; null when no Steam deal has tags. Picked tags stay in view even when they
-// are not among the most common ones. The number beside a tag is how many deals the list would show
-// with that tag picked too (as on the Steam store): counted in `list`, the deals shown now.
+// The tag search: any part of the name, either case, full-width letters as half-width ("ＲＯＧＵＥ").
+const tagKey = (s) => String(s || "").normalize("NFKC").toLowerCase().trim();
+// The tags the column lists, in order: the picked ones first (always), then the ones the search
+// matches (all of them), or with no search the most common ones (TAGS_SHOWN, or all after 「全部」).
+function tagsShown(all, picked, q, allTags) {
+  const k = tagKey(q);
+  const rest = k ? all.filter(([t]) => tagKey(t).includes(k)) : all.slice(0, allTags ? all.length : TAGS_SHOWN);
+  return [...picked, ...rest.map(([t]) => t).filter((t) => !picked.includes(t))];
+}
+// What the search box has to hold for tag t to be in the column: unchanged when it is there already,
+// empty when the search is what hides it, else the tag's own name (it is not among the common ones).
+function tagQueryFor(t, all, picked, q, allTags) {
+  if (tagsShown(all, picked, q, allTags).includes(t)) return q;
+  return q && tagsShown(all, picked, "", allTags).includes(t) ? "" : t;
+}
+// The tag bar's content; null when no Steam deal has tags. Picked tags stay in view, at the top, even
+// when they are not among the most common ones or the search does not match them. The number beside a
+// tag is how many deals the list would show with that tag picked too (as on the Steam store): counted
+// in `list`, the deals shown now. Typing in its search box redraws the tags only, not the list.
 function tagBar(list) {
   const f = S.f, all = steamTags(), picked = f.tags || [];
   if (!all.length) return null;
   const n = new Map();
   for (const d of list) for (const t of d.tags) n.set(t, (n.get(t) || 0) + 1);
-  const top = all.slice(0, f.allTags ? all.length : TAGS_SHOWN).map(([t]) => t);
-  const shown = [...picked.filter((t) => !top.includes(t)), ...top];
-  return h("div", { class: "tagbar", role: "group", "aria-label": "Steam 標籤篩選" },
-    h("span", { class: "tb-label" }, icon("tag"), "Steam 標籤"),
-    h("div", { class: "tb-chips" }, shown.map((t) => {
+  const chips = h("div", { class: "tb-chips" }), end = h("div", { class: "tb-end" });
+  const q = h("input", { type: "search", class: "tb-q", placeholder: "搜尋標籤", value: f.tagQ || "", autocomplete: "off",
+    spellcheck: "false", "aria-label": "搜尋 Steam 標籤" });
+  const clear = h("button", { type: "button", class: "tb-clear", title: "清除標籤搜尋", "aria-label": "清除標籤搜尋", hidden: !f.tagQ }, icon("x"));
+  const fill = () => {
+    const shown = tagsShown(all, picked, f.tagQ, f.allTags), searching = !!tagKey(f.tagQ);
+    clear.hidden = !f.tagQ;
+    chips.replaceChildren(...shown.map((t) => {
       const on = picked.includes(t), count = n.get(t) || 0;
       return h("button", { type: "button", class: `tchip ${on ? "on" : ""}${count ? "" : " zero"}`, "aria-pressed": String(on), "data-tag": t,
         disabled: !on && !count, "aria-label": `${t}，${count} 款`, onclick: () => toggleTag(t) },
         t, h("small", { "aria-hidden": "true" }, String(count)));
-    })),
-    h("div", { class: "tb-end" },
-      all.length > TAGS_SHOWN ? h("button", { type: "button", class: "linkish muted", "aria-expanded": String(!!f.allTags),
+    }));
+    const none = searching && shown.length === picked.length;   // nothing besides the picked ones matches
+    end.replaceChildren(...[
+      none ? h("div", { class: "tb-none", role: "status" }, `沒有符合「${f.tagQ.trim()}」的標籤`) : null,
+      !searching && all.length > TAGS_SHOWN ? h("button", { type: "button", class: "linkish muted", "aria-expanded": String(!!f.allTags),
         onclick: () => { f.allTags = !f.allTags; S.tagsChanged?.(); } }, f.allTags ? "收起" : `全部 ${all.length} 個標籤`) : null,
-      picked.length ? h("button", { type: "button", class: "linkish", onclick: () => { f.tags = []; S.tagsChanged?.(); } }, "清除標籤") : null));
+      picked.length ? h("button", { type: "button", class: "linkish", onclick: () => { f.tags = []; S.tagsChanged?.(); } }, "清除標籤") : null,
+    ].filter(Boolean));
+  };
+  const search = (v) => { if (q.value !== v) q.value = v; if ((f.tagQ || "") !== v) { f.tagQ = v; fill(); } };
+  q.addEventListener("input", debounce(() => search(q.value), 120));
+  q.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !q.value) return;   // an empty box leaves Esc to the page (it closes the details)
+    e.preventDefault(); e.stopPropagation(); search("");
+  });
+  clear.addEventListener("click", () => { search(""); q.focus(); });
+  fill();
+  return h("div", { class: "tagbar", role: "group", "aria-label": "Steam 標籤篩選" },
+    h("span", { class: "tb-label" }, icon("tag"), "Steam 標籤"),
+    h("div", { class: "tb-search" }, icon("search"), q, clear),
+    chips, end);
 }
 
 // One giveaway in the list at the top of the deals page, a row: picture, name, 「Steam・剩 2 天」,
@@ -539,10 +603,21 @@ VIEWS.deals = () => {
     const bar = tagBar(gridNow?.grid === grid ? gridNow.list : filteredDeals());
     tags.replaceChildren(...(bar ? [bar] : [])); body.classList.toggle("no-tags", !bar);
   };
-  S.tagsChanged = () => {
+  // `reveal`: a tag picked on a card. The column shows it (the search box is emptied, or set to its
+  // name, when the search hid it), scrolls to it and flashes it.
+  let flashing = null;
+  S.tagsChanged = (reveal) => {
     const was = document.activeElement?.dataset?.tag;
+    if (reveal) f.tagQ = tagQueryFor(reveal, steamTags(), f.tags || [], f.tagQ || "", f.allTags);
     redraw();
-    if (was) [...tags.querySelectorAll("[data-tag]")].find((b) => b.dataset.tag === was)?.focus();
+    const chip = (t) => [...tags.querySelectorAll("[data-tag]")].find((b) => b.dataset.tag === t);
+    if (reveal) {
+      const b = chip(reveal);
+      if (b) {
+        b.scrollIntoView?.({ block: "nearest" });
+        b.classList.toggle("flash", true); clearTimeout(flashing); flashing = setTimeout(() => b.classList.toggle("flash", false), 1400);
+      }
+    } else if (was) chip(was)?.focus();
     else if (!tags.contains(document.activeElement)) tags.scrollIntoView?.({ block: "nearest" });
   };
   // the order is not a filter: it stays in the title bar, right of 「篩選」
@@ -568,14 +643,16 @@ VIEWS.deals = () => {
 // Re-draw the deals page after new data arrives without losing what the user is
 // typing in the search box or how many cards they have scrolled to.
 function rerenderDeals() {
-  const q = $(".search input");
-  const keep = q && document.activeElement === q ? [q.selectionStart, q.selectionEnd] : null;
+  const q = $(".search input"), tq = $(".tb-q");
+  const typing = [q, tq].find((el) => el && document.activeElement === el);
+  const keep = typing ? [typing === q ? ".search input" : ".tb-q", typing.selectionStart, typing.selectionEnd] : null;
   if (q) S.f.q = q.value;
+  if (tq) S.f.tagQ = tq.value;   // typed but not yet searched (the pause): kept too
   S.keepShown = S.shown;
   rerender();
   S.keepShown = 0;
-  const nq = $(".search input");
-  if (keep && nq) { nq.focus({ preventScroll: true }); try { nq.setSelectionRange(keep[0], keep[1]); } catch {} }
+  const nq = keep && $(keep[0]);
+  if (nq) { nq.focus({ preventScroll: true }); try { nq.setSelectionRange(keep[1], keep[2]); } catch {} }
 }
 
 const PAGE = 120;

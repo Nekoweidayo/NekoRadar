@@ -184,7 +184,7 @@ class Card(unittest.TestCase):
 
 
 DEALS_PAGE = ["h", "span", "select", "pills", "filterCount", "filterPanel", "filteredDeals", "sortDeals", "dealMeta", "dealCard",
-              "freeRow", "freeSection", "ownedText", "fillGrid", "moreRow", "debounce", "steamTags", "toggleTag", "tagBar"]
+              "freeRow", "freeSection", "ownedText", "fillGrid", "moreRow", "debounce", "steamTags", "toggleTag", "tagsShown", "tagQueryFor", "tagBar"]
 DEALS_STATE = """
 const S = { deals: [], f: { q: "", store: "all", kind: "game", min: 0, sort: "-discount_pct", matched: false, hideOwned: false },
             ui: { card_size: "normal" }, steam: { logged_in: true }, shown: 0 };
@@ -201,7 +201,7 @@ def deals_page(script):
     src = jsrun.source()
     pieces = [jsrun.function(n, src) for n in DEALS_PAGE if n != "debounce"]
     view = jsrun.block("VIEWS.deals = () => {", src)
-    return jsrun.run("\n".join([FAKE_DOM, "const VIEWS = {};", *[jsrun.const(c, src) for c in CONSTS + ["TAGS_SHOWN"]], SORTS,
+    return jsrun.run("\n".join([FAKE_DOM, "const VIEWS = {};", *[jsrun.const(c, src) for c in CONSTS + ["TAGS_SHOWN", "tagKey"]], SORTS,
                                 *[p.replace("function dealCard(", "let dealCard = function dealCard(", 1) if p.startswith("function dealCard(") else p for p in pieces],
                                 DEALS_STATE, view, script]))
 

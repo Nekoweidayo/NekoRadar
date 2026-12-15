@@ -4,7 +4,7 @@
    so it stays cheap to render without the GPU. */
 :root {
   --accent: #a98bff;            /* the radar's violet glow; overridden by the user's choice */
-  --on-accent: #1b1006;
+  --on-accent: #1b1006; --accent-hover: #b59bff; --accent-text: #a98bff;   /* app.js works these out for the accent in use */
   --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft JhengHei UI", "Microsoft JhengHei", system-ui, sans-serif;
   --display: "Segoe UI Variable Display", "Segoe UI", "Microsoft JhengHei UI", system-ui, sans-serif;
   --mono: "Cascadia Mono", Consolas, monospace;
@@ -16,11 +16,17 @@
   --bg: #0f0e17; --bg-glow: rgba(169,139,255,.10);
   --star: rgba(255,255,255,.9); --star-2: rgba(205,195,255,.6); --star-3: rgba(255,255,255,.28);
   --nebula: rgba(169,139,255,.30); --nebula-2: rgba(76,157,255,.20);
+  /* the other drawn backgrounds (極光、星雲、漸層波紋、幾何網格、雪夜): faint, so the text on them stays readable */
+  --au-1: rgba(61,220,160,.20); --au-2: rgba(76,157,255,.18); --au-3: rgba(169,139,255,.22);
+  --neb-1: rgba(255,92,138,.26); --neb-2: rgba(120,90,255,.34); --neb-3: rgba(34,195,176,.18);
+  --wave: rgba(169,139,255,.07); --wave-2: rgba(76,157,255,.06); --wave-glow: rgba(169,139,255,.14);
+  --grid: rgba(255,255,255,.065); --grid-dot: rgba(205,195,255,.24);
+  --snow: rgba(255,255,255,.55); --snow-2: rgba(220,230,255,.30); --snow-sky: #121a2e; --snow-ground: rgba(200,215,255,.10);
   --bg-dim: rgba(15,14,23,.74);
   --side: #0b0a12; --panel: #17161f; --panel-2: #1d1b27; --panel-3: #272435; --raise: #2d2a3c;
   --line: #25222f; --line-strong: #34303f; --edge: rgba(255,255,255,.05);
   --text: #eef1f6; --muted: #a2aab9; --faint: #6c7486;
-  --good: #3ddc84; --warn: #ffc94d; --bad: #ff6b6b;
+  --good: #3ddc84; --warn: #ffc94d; --bad: #ff6b6b; --on-bad: #2a0606; --on-gold: #2b1d00;
   --hover: rgba(255,255,255,.04); --press: rgba(255,255,255,.07);
   --shadow: 0 16px 40px rgba(0,0,0,.45); --shadow-s: 0 2px 8px rgba(0,0,0,.25);
   color-scheme: dark;
@@ -29,12 +35,18 @@
   --bg: #f5f4f9; --bg-glow: rgba(169,139,255,.12);
   --star: rgba(110,90,200,.38); --star-2: rgba(76,157,255,.30); --star-3: rgba(110,90,200,.16);
   --nebula: rgba(169,139,255,.22); --nebula-2: rgba(255,138,180,.14);
+  --au-1: rgba(17,170,120,.13); --au-2: rgba(76,157,255,.13); --au-3: rgba(169,139,255,.16);
+  --neb-1: rgba(255,92,138,.16); --neb-2: rgba(120,90,255,.20); --neb-3: rgba(34,195,176,.14);
+  --wave: rgba(110,90,200,.07); --wave-2: rgba(76,157,255,.06); --wave-glow: rgba(169,139,255,.12);
+  --grid: rgba(40,40,90,.075); --grid-dot: rgba(110,90,200,.26);
+  --snow: rgba(110,135,190,.40); --snow-2: rgba(110,135,190,.22); --snow-sky: #e9eef8; --snow-ground: rgba(255,255,255,.85);
   --bg-dim: rgba(245,244,249,.80);
   --side: #eceef3; --panel: #ffffff; --panel-2: #f7f8fa; --panel-3: #eef0f4; --raise: #ffffff;
   --line: #e3e6ec; --line-strong: #d2d6de; --edge: rgba(255,255,255,.6);
   --text: #171a21; --muted: #5b6372; --faint: #8b93a3;
   --good: #11934a; --warn: #8a5800; --bad: #d63b3b;  /* warn 用在文字，以及 #boot-notice 的底色和框線；#8a5800 當文字時在頁面底色上有 5:1（WCAG AA） */
-  --sale: #16a34a; --on-sale: #fff; --gold: #d99a00;
+  --sale: #16a34a; --on-sale: #fff; --gold: #d99a00; --on-bad: #fff; --on-gold: #2b1d00;
+  --tag-bg: #e4e1ee; --tag-bg-hover: #d9d5e6; --tag-text: #3f4654;
   --gold-text: #8a6100;   /* gold as text (免費): 5:1 on white; --gold stays the bright fill */
   --hover: rgba(0,0,0,.035); --press: rgba(0,0,0,.06);
   --shadow: 0 16px 40px rgba(20,25,40,.16); --shadow-s: 0 1px 3px rgba(20,25,40,.08);
@@ -56,7 +68,7 @@ a { color: inherit; text-decoration: none; }
 
 #app { position: relative; z-index: 1; display: flex; height: 100vh; }
 
-/* ---------- background, behind everything (data-bg on <html>: stars | plain | custom) ----------
+/* ---------- background, behind everything (data-bg on <html>: stars | aurora | nebula | waves | grid | snow | plain | custom) ----------
    One fixed layer, painted once: scrolling the page moves only what is on top of it. The stars are
    a few small gradients repeated at sizes that do not line up, so no pattern shows; no image file. */
 #backdrop { position: fixed; inset: 0; z-index: 0; pointer-events: none; contain: strict; background: var(--bg); }
@@ -83,6 +95,62 @@ a { color: inherit; text-decoration: none; }
     347px 353px, 347px 353px, 347px 353px, 347px 353px, 521px 457px, 521px 457px,
     157px 173px, 157px 173px, 157px 173px, 157px 173px, auto;
 }
+/* 極光: soft bands of light along the top, fading into the page colour */
+[data-bg="aurora"] #backdrop {
+  background:
+    radial-gradient(70% 34% at 18% 0%, var(--au-1), transparent 72%),
+    radial-gradient(55% 30% at 55% 4%, var(--au-2), transparent 72%),
+    radial-gradient(60% 38% at 92% 0%, var(--au-3), transparent 72%),
+    radial-gradient(90% 26% at 40% 22%, var(--au-1), transparent 75%),
+    var(--bg);
+}
+/* 星雲: two clouds of colour and a few stars (the stars' own tiles, fewer of them) */
+[data-bg="nebula"] #backdrop {
+  background:
+    radial-gradient(2.4px 2.4px at 37px 51px, var(--star) 50%, transparent 52%),
+    radial-gradient(2.0px 2.0px at 263px 187px, var(--star-2) 50%, transparent 52%),
+    radial-gradient(3.0px 3.0px at 141px 301px, var(--star) 50%, transparent 52%),
+    radial-gradient(2.0px 2.0px at 61px 141px, var(--star-3) 50%, transparent 52%),
+    radial-gradient(50% 60% at 85% 8%, var(--neb-2), transparent 70%),
+    radial-gradient(40% 50% at 62% 22%, var(--neb-1), transparent 70%),
+    radial-gradient(50% 50% at 8% 92%, var(--neb-2), transparent 70%),
+    radial-gradient(35% 40% at 22% 78%, var(--neb-3), transparent 70%),
+    var(--bg);
+  background-size: 311px 347px, 311px 347px, 457px 389px, 197px 211px, auto, auto, auto, auto, auto;
+}
+/* 漸層波紋: thin rings spreading from two corners over a soft glow */
+[data-bg="waves"] #backdrop {
+  background:
+    repeating-radial-gradient(circle at 100% 0%, transparent 0 46px, var(--wave) 46px 48px),
+    repeating-radial-gradient(circle at 0% 100%, transparent 0 62px, var(--wave-2) 62px 64px),
+    radial-gradient(60% 60% at 100% 0%, var(--wave-glow), transparent 70%),
+    radial-gradient(60% 60% at 0% 100%, var(--wave-glow), transparent 70%),
+    var(--bg);
+}
+/* 幾何網格: a fine grid with a dot where the lines meet, fading out away from the top */
+[data-bg="grid"] #backdrop {
+  background:
+    radial-gradient(130% 110% at 60% 0%, transparent 40%, var(--bg) 100%),
+    radial-gradient(1.6px 1.6px at 0 0, var(--grid-dot) 50%, transparent 55%),
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px),
+    radial-gradient(70% 50% at 70% -10%, var(--bg-glow), transparent 70%),
+    var(--bg);
+  background-size: auto, 48px 48px, 48px 48px, 48px 48px, auto, auto;
+}
+/* 雪夜: a winter sky, flakes in three sizes and a pale ground at the bottom */
+[data-bg="snow"] #backdrop {
+  background:
+    radial-gradient(130% 22% at 50% 108%, var(--snow-ground), transparent 70%),
+    radial-gradient(3.2px 3.2px at 41px 63px, var(--snow) 50%, transparent 55%),
+    radial-gradient(2.2px 2.2px at 151px 29px, var(--snow-2) 50%, transparent 55%),
+    radial-gradient(2.6px 2.6px at 97px 171px, var(--snow) 50%, transparent 55%),
+    radial-gradient(2.0px 2.0px at 211px 131px, var(--snow-2) 50%, transparent 55%),
+    radial-gradient(4.0px 4.0px at 271px 241px, var(--snow) 50%, transparent 55%),
+    radial-gradient(2.0px 2.0px at 23px 211px, var(--snow-2) 50%, transparent 55%),
+    linear-gradient(180deg, var(--snow-sky), var(--bg) 85%);
+  background-size: auto, 223px 197px, 223px 197px, 307px 283px, 307px 283px, 389px 331px, 389px 331px, auto;
+}
 /* the user's own picture (app.js sets --bg-image), dimmed so the text on it stays readable */
 [data-bg="custom"] #backdrop { background: linear-gradient(var(--bg-dim), var(--bg-dim)), var(--bg-image) center / cover no-repeat, var(--bg); }
 
@@ -96,7 +164,7 @@ a { color: inherit; text-decoration: none; }
 .nav:hover { background: var(--hover); color: var(--text); }
 .nav:active { background: var(--press); }
 .nav.active { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text); font-weight: 600; }
-.nav.active i { color: var(--accent); }
+.nav.active i { color: var(--accent-text); }
 .nav i { width: 20px; height: 20px; display: grid; place-items: center; }
 .nav .count { margin-left: auto; font-size: 11px; font-weight: 700; color: var(--text); background: var(--panel-3);
   min-width: 20px; text-align: center; padding: 0 6px; border-radius: 10px; line-height: 20px; }
@@ -150,11 +218,11 @@ body.boot-failed .nav { opacity: .45; pointer-events: none; }
 .btn:hover { background: var(--panel-3); }
 .btn:active { transform: translateY(1px); }
 .btn.primary { background: var(--accent); border-color: transparent; color: var(--on-accent); }
-.btn.primary:hover { background: color-mix(in srgb, var(--accent) 88%, #fff); }
+.btn.primary:hover { background: var(--accent-hover); }
 .btn.plain { background: transparent; border-color: transparent; color: var(--muted); }
 .btn.plain:hover { background: var(--hover); color: var(--text); }
 .btn.danger { color: var(--bad); }
-.btn.danger-solid { background: var(--bad); border-color: transparent; color: #fff; }
+.btn.danger-solid { background: var(--bad); border-color: transparent; color: var(--on-bad); }
 .btn svg.ic { width: 16px; height: 16px; }
 #scan-btn .spin + svg, #scan-btn.busy svg.ic { display: none; }
 .btn.small { height: 30px; padding: 0 12px; font-size: 12.5px; }
@@ -181,8 +249,8 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
 .switch { position: relative; width: 40px; height: 22px; flex: none; display: inline-block; }
 .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
 .switch span { position: absolute; inset: 0; border-radius: 12px; background: var(--panel-3); border: 1px solid var(--line-strong); cursor: pointer; transition: background .15s; }
-.switch span::after { content: ""; position: absolute; width: 16px; height: 16px; left: 2px; top: 2px; border-radius: 50%; background: #fff;
-  box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: left .15s; }
+.switch span::after { content: ""; position: absolute; width: 16px; height: 16px; left: 2px; top: 2px; border-radius: 50%; background: var(--muted);
+  box-shadow: var(--shadow-s); transition: left .15s; }
 .switch input:checked + span { background: var(--text); border-color: var(--text); }
 .switch input:checked + span::after { left: 20px; background: var(--bg); }
 .switch:hover span { border-color: var(--faint); }
@@ -213,7 +281,7 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
 .free-row > .badge { flex: none; align-self: center; min-width: 84px; justify-content: center; }
 .badge { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; font: 700 11.5px/1 var(--font); letter-spacing: .4px;
   padding: 6px 10px; border-radius: 999px; }
-.badge.free { background: var(--gold); color: #2b1d00; }
+.badge.free { background: var(--gold); color: var(--on-gold); }
 .badge.soon, .badge.owned { background: var(--panel-3); color: var(--muted); }
 
 /* ---------- deals: section + filters ---------- */
@@ -252,7 +320,7 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
 .thumb .off { position: absolute; left: 8px; top: 8px; background: var(--sale); color: var(--on-sale); font: 800 13px/1 var(--font);
   padding: 6px 8px; border-radius: 7px; box-shadow: 0 2px 8px rgba(0,0,0,.3); }
 .thumb .mark { position: absolute; right: 8px; top: 8px; display: flex; gap: 4px; }
-.thumb .mark span { background: rgba(10,12,18,.75); color: #fff; font: 600 11px/1 var(--font); padding: 5px 7px; border-radius: 6px; }
+.thumb .mark span { background: color-mix(in srgb, var(--panel) 84%, transparent); color: var(--text); font: 600 11px/1 var(--font); padding: 5px 7px; border-radius: 6px; }
 /* a see-through backing, so the stars (or the user's picture) never run through the text */
 .card .body { padding: 10px 10px 10px; display: flex; flex-direction: column; gap: 4px; flex: 1;
   background: color-mix(in srgb, var(--bg) 88%, transparent); border-radius: 0 0 var(--r-m) var(--r-m); }
@@ -270,8 +338,8 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
   background: var(--panel-3); color: var(--muted); font: 500 11.5px/1 var(--font); transition: color .12s, border-color .12s; }
 .ctag:hover { color: var(--text); border-color: var(--line-strong); }
 .ctag.on { background: var(--accent); color: var(--on-accent); }
-[data-theme="light"] .ctag:not(.on) { background: #e4e1ee; color: #3f4654; }   /* 8:1, the grey panel-3 was too faint */
-[data-theme="light"] .ctag:not(.on):hover { background: #d9d5e6; color: var(--text); border-color: var(--line-strong); }   /* the rule above outweighs .ctag:hover */
+[data-theme="light"] .ctag:not(.on) { background: var(--tag-bg); color: var(--tag-text); }   /* 8:1, the grey panel-3 was too faint */
+[data-theme="light"] .ctag:not(.on):hover { background: var(--tag-bg-hover); color: var(--text); border-color: var(--line-strong); }   /* the rule above outweighs .ctag:hover */
 .tchip.zero { opacity: .45; cursor: default; }
 .tchip.zero:hover { background: transparent; }
 
@@ -285,6 +353,21 @@ label.check { display: inline-flex; align-items: center; gap: 10px; cursor: poin
 .tb-label { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px 2px; font-weight: 700; font-size: 13px; }
 .tb-label svg.ic { width: 16px; height: 16px; color: var(--muted); }
 .tb-chips { display: flex; flex-direction: column; gap: 2px; }
+/* the tag search: narrows the column only; the picked tags stay above whatever matches */
+.tb-search { position: relative; }
+.tb-search > svg.ic { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); width: 14px; height: 14px; color: var(--faint); pointer-events: none; }
+.tb-search input { width: 100%; height: 32px; padding: 0 30px 0 30px; border-radius: var(--r-s); font-size: 13px; }
+.tb-search input::-webkit-search-cancel-button { display: none; }   /* our own clear button, the same in both themes */
+.tb-clear { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 24px; height: 24px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
+.tb-clear:hover { background: var(--hover); color: var(--text); }
+.tb-clear[hidden] { display: none; }
+.tb-clear svg.ic { width: 14px; height: 14px; }
+.tb-none { padding: 2px 0 4px; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+/* a tag pressed on a card: flashed where it is in the column */
+.tchip.flash { animation: tflash 1.4s ease-out forwards; }
+@media (prefers-reduced-motion: reduce) { .tchip.flash { box-shadow: inset 0 0 0 2px var(--text); } }   /* no fade: a plain ring while it lasts */
+@keyframes tflash { 0%, 35% { box-shadow: inset 0 0 0 2px var(--text); } 100% { box-shadow: inset 0 0 0 2px transparent; } }
 .tchip { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; height: 32px; padding: 0 10px;
   border: 0; border-radius: var(--r-s); background: transparent; color: var(--text); cursor: pointer; text-align: left;
   font: 500 13px/1 var(--font); transition: background .12s; }
@@ -495,7 +578,7 @@ h3.sub { margin: 6px 0 0; font: 700 15px/1.3 var(--display); }
 .qr svg { width: 206px; height: 206px; }
 .steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }
 .steps.guide { gap: 12px; line-height: 1.65; max-width: 580px; }
-.linkish { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; }
+.linkish { border: 0; background: none; padding: 0; color: var(--accent-text); font: inherit; font-weight: 600; cursor: pointer; }
 .linkish:hover { text-decoration: underline; text-underline-offset: 3px; }
 .help-btn { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line-strong); background: var(--panel); color: var(--muted);
   font: 700 13px/1 var(--font); cursor: pointer; display: inline-grid; place-items: center; flex: none; padding: 0; transition: all .12s; }
@@ -610,13 +693,12 @@ button.game:hover, button.game:focus-visible { color: var(--text); text-decorati
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 /* The accent is for the main button, where you are in the menu, links, the picked Steam tags and the
    progress bars. Everything else (switches, chosen chips, counts, charts, game names) is drawn in the text colours.
-   light theme: accent-coloured text needs more contrast than accent fills */
-[data-theme="light"] .linkish:not(.muted), [data-theme="light"] .update-pill { color: color-mix(in srgb, var(--accent) 68%, #000); }
+   Accent-coloured text (links, 有新版) uses --accent-text, which app.js makes readable on either theme's panels. */
 .tile .desc .terms { color: var(--text); margin-top: 2px; }
 .tile .who { color: var(--text); font-size: 12.5px; line-height: 1.5; margin-top: -4px; overflow-wrap: anywhere; }
 .tile .foot select { height: 28px; font-size: 12.5px; padding: 0 6px; }
 .update-pill { display: flex; align-items: center; gap: 8px; margin: 0 10px 6px; padding: 8px 12px; border-radius: var(--r-m);
-  background: var(--panel-2); color: var(--accent); border: 1px solid var(--line-strong);
+  background: var(--panel-2); color: var(--accent-text); border: 1px solid var(--line-strong);
   font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; text-align: left; }
 .update-pill:hover { background: var(--panel-3); }
 .update-pill svg { width: 16px; height: 16px; flex: none; }

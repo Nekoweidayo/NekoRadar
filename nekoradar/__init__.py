@@ -1,5 +1,5 @@
 """NekoRadar: local Steam / Epic deal watcher."""
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 AUTHOR = "Nekoweidayo"
 YEAR = 2026
